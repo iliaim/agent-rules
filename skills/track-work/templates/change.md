@@ -13,7 +13,7 @@ required: ["Objective", "Proposed change", "Success criteria", "Acceptance crite
 <what changes for users or operators — not how to build it>
 
 ## Success criteria
-<the measurable outcome this exists for, and when it will be checked>
+<the measurable outcome this exists for, and when it will be checked. A check that can only happen after release gets its own `new verify --parent <this issue>` child with a Check when>
 
 ## Acceptance criteria
 - [ ] AC1: <yes/no, checkable at delivery>

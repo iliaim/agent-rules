@@ -20,7 +20,9 @@ A repo's own `AGENTS.md` may give a different launch line (for example a pinned 
 - `--dry-run` on any command prints the exact GitHub commands it would run and writes nothing. Use it
   whenever you have been told not to change GitHub, or want to check a command first. It still
   *reads* GitHub (duplicate search, the issue and its comments); if you were told not to contact
-  GitHub at all, write the commands down instead of running them.
+  GitHub at all, write the commands down instead of running them. List them in filing order and
+  stand in for numbers that don't exist yet with a placeholder (`--parent <CHANGE#>`) — never drop a
+  link for want of a number.
 - `--repo owner/name` when you are not inside the repo's checkout.
 - The helper never prompts and never blocks on style: it prints gaps with an exact fix and carries on.
   Exit codes: 0 done · 1 GitHub failed (message says why and what to do) · 2 bad arguments ·
@@ -105,7 +107,8 @@ user could see working, re-split them.
 **Links:** `--parent N` makes a sub-issue; `--blocked-by N,M` records a real dependency; `link N
 --parent M --blocked-by K` adds either to an issue that already exists. Don't list children or "Part
 of #N" in the body or a comment — the sub-issue panel and the blocked badge are the record. Likewise,
-if you would write "depends on …" in a body, make it a `--blocked-by` instead. Loose relations get
+whenever one task can only start after another ("depends on", "after", "follows", "builds on"),
+record it with `--blocked-by` instead of in the text. Loose relations get
 one `Related: #N` line.
 
 ## One home for every fact
