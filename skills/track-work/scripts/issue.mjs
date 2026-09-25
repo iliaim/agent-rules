@@ -1122,7 +1122,8 @@ function cmdReport(args, flags, deps) {
   print(deps.stdout, `Untyped (no type: label): ${untyped.length}`);
   print(deps.stdout, `Verify checks overdue: ${verifyOverdue.length}${list(data.verifyOverdue)}`);
   print(deps.stdout, `Possible duplicates flagged at filing: ${flaggedDuplicates.length}${list(data.possibleDuplicatesFlagged)}`);
-  print(deps.stdout, `Open parents whose children are all closed: ${doneParents.length}${list(data.doneParents)}`);
+  print(deps.stdout, `Open parents whose children are all closed: ${doneParents.length}${list(data.doneParents)}`
+    + (doneParents.length ? "\n  (check each parent's own criteria before closing — closed children don't mean it is done)" : ''));
   print(deps.stdout, `Closed as done (last 7d) with an AC lacking verified evidence: ${acGaps.length}${list(acGaps.map((g) => g.number))}`);
   print(deps.stdout, `Evidence that doesn't belong: ${badEvidence.length}${badEvidence.length ? ' — ' + badEvidence.map((b) => `#${b.issue}(PR #${b.pr}: ${b.reason})`).join(' ') : ''}`);
   print(deps.stdout, `Claimed but quiet ${settings.staleClaimDays}+ days: ${quietClaims.length}${quietClaims.length ? ' — ' + quietClaims.map((q) => `#${q.number}(${q.ageDays}d)`).join(' ') : ''}`);

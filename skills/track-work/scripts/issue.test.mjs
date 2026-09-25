@@ -897,6 +897,8 @@ test('report: flags an open parent whose children are all closed', async () => {
   const code = await run(['report', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.match(stdout.text(), /Open parents whose children are all closed: 1 . #4/);
+  // Closed children are a prompt to check the parent, not proof it is done.
+  assert.match(stdout.text(), /check each parent's own criteria before closing/);
 });
 
 test('report: detects a legacy tracker file at the repo root', async () => {

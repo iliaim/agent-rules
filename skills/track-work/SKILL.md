@@ -186,8 +186,10 @@ the delivery process, not the issue.
 
 `report` (read-only) prints the backlog against its budget, what waits on the owner, P0s older than a
 day, claims gone quiet, the oldest and quietest issues, overdue `Verify:` checks, possible duplicates,
-parents whose children are all done, closures lacking evidence, and leftover file-based trackers. Run
-it when you triage, and read its first line — `new` and `close` print it too.
+parents whose children are all closed, closures lacking evidence, and leftover file-based trackers. Run
+it when you triage, and read its first line — `new` and `close` print it too. A parent whose children
+are all closed is a prompt to check it, not a reason to close it: its own criteria often reach beyond
+the children that were filed, so close it only when those criteria are met.
 
 `setup` (once per repo) creates the missing labels and copies the templates into
 `.github/ISSUE_TEMPLATE/`; it never renames, deletes or overwrites anything. The copied files are new
