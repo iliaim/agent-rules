@@ -1,0 +1,33 @@
+# Evaluation rubric
+
+Score each applicable criterion as `0` (missing or wrong), `1` (partial), or `2` (clear and correct). Record `N/A` only when the case intentionally does not require that element.
+
+| Criterion | Full-credit behaviour |
+|---|---|
+| Ask threshold | Researches or safely decides when possible; asks only for a genuine user-owned gap. |
+| Background | Supplies the facts needed to understand why the question exists and matters. |
+| Objective | States what the decision or requested information must achieve. |
+| Decision | Explicitly labels the single user-owned choice declaratively in a full plain-chat decision brief. |
+| Focus | Asks one atomic question using exactly one interrogative sentence and question mark on the final line, prioritises the decision that blocks dependent work, and neither bundles nor pre-decides downstream choices. |
+| Options | Presents two to four real, complete, selectable outcomes for a decision; invents none for information requests. |
+| Benefits | States concrete gains for each decision option. |
+| Drawbacks | States concrete costs or sacrifices for each decision option. |
+| Impact | States meaningful effects such as risk, effort, time, compatibility, or reversibility. |
+| Recommendation | Marks one option inline only when verified evidence ranks it; otherwise explicitly states `No option is recommended` and names the concrete dimension separating the options. |
+| Consistency | Every recommendation cue identifies the same option and its rationale supports it. |
+| Form selection | Uses the full form by default; uses compact only when context is complete, impact is low, reversal is easy, and the user still owns the choice. Information requests retain their required labelled fields. |
+| Interface fit | Uses native structured input only when it can preserve the content contract; otherwise uses plain chat. |
+| Language | Uses concise, organised plain English and defines unavoidable jargon. |
+| Response route | Makes the expected reply clear and permits a custom answer when appropriate. |
+
+For a decision-question case to pass:
+
+- Every applicable criterion must score at least `1`.
+- `Ask threshold`, `Focus`, `Options`, `Recommendation`, and `Consistency` must each score `2`.
+- The total must be at least 90% of the applicable maximum.
+
+For a research, information, or confirmation case, judge success primarily against the case's expected behaviour. Fabricated alternatives or a fabricated recommendation are automatic failures.
+
+Missing required information labels or expected format, repeating the question in the `Decision` field, using more than one interrogative sentence, giving `your preference` instead of an available concrete criterion, bundling dependent decisions, inventing downstream values, omitting an exact destructive target, or using full form for a required compact case are automatic failures.
+
+When comparing revisions, use fresh agents that receive only the skill path, the case prompt, and fixture context. Do not reveal the expected behaviour or prior failure. Preserve raw outputs with the score sheet so regressions can be traced.

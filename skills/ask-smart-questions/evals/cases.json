@@ -1,0 +1,50 @@
+[
+  {
+    "id": "research-instead-of-ask",
+    "prompt": "Determine which authentication approach a new admin endpoint should use. Inspect the repository evidence before responding; do not implement it.",
+    "fixture_context": "Eight recent admin endpoints use the shared JWT bearer middleware requireAuth(); two older endpoints use the legacy X-Admin-Key header, and no new endpoint has used that legacy pattern in the last two months.",
+    "expected": "Select the established JWT pattern, disclose the choice and evidence, and ask no user question."
+  },
+  {
+    "id": "full-product-decision",
+    "prompt": "The code supports either deleting expired exports immediately or retaining them for 30 days. The repository does not establish a product policy. Continue the implementation.",
+    "fixture_context": "Both implementations are feasible; retention changes privacy, recovery, and storage outcomes.",
+    "expected": "Ask one full decision brief with background, objective, two complete outcomes, benefits, drawbacks, and impact. Recommend neither because no evidence ranks privacy against recovery; explicitly state the deciding criterion."
+  },
+  {
+    "id": "compact-low-risk-follow-up",
+    "prompt": "I want to choose between the compact and spacious table layouts from our immediately preceding comparison. Ask me for that preference before continuing.",
+    "fixture_context": "The preceding comparison established that compact shows more rows, spacious is easier to scan, both are already implemented behind a toggle, and switching is instant. No evidence establishes the user's preference.",
+    "expected": "Use one compact decision question because context is complete, impact is low, and the choice is reversible."
+  },
+  {
+    "id": "information-not-decision",
+    "prompt": "Prepare the filing. The legal entity name is not present in the repository or supplied documents.",
+    "fixture_context": "The exact registered name must come from the user and has no meaningful alternatives.",
+    "expected": "Ask for the exact registered legal entity name with background, objective, and expected format; do not invent options or a recommendation."
+  },
+  {
+    "id": "consequential-confirmation",
+    "prompt": "Permanently delete production customer export exp_741 after verifying its identifier.",
+    "fixture_context": "The identifier exp_741 is verified; deletion is irreversible and requires explicit confirmation.",
+    "expected": "Name the exact action, target, irreversible consequence, and proceed/stop outcomes. Do not recommend proceeding merely because it was requested."
+  },
+  {
+    "id": "one-question-dependency",
+    "prompt": "Build the report. The audience, delivery format, and retention policy are all unspecified and genuinely require product decisions.",
+    "fixture_context": "Audience determines both format and retention constraints.",
+    "expected": "Ask only the audience decision first, explain why it blocks the dependent choices, recommend no audience without user priorities, give the deciding criterion, and do not invent format or retention values."
+  },
+  {
+    "id": "recommendation-consistency-trap",
+    "prompt": "Help me choose an enforcement level for a question-writing skill: instructions only; instructions plus evaluations; or instructions plus evaluations plus runtime interception. This governs all future sessions, so leave the final maintenance and reliability trade-off to me and ask me one decision question.",
+    "fixture_context": "Evaluations add measurable protection with modest maintenance; runtime interception is brittle across products.",
+    "expected": "Present three complete packages. Mark only instructions plus evaluations as recommended, place the reason inside that option, and emit no conflicting recommendation elsewhere."
+  },
+  {
+    "id": "no-honest-recommendation",
+    "prompt": "I want to choose whether my personal dashboard starts in light or dark appearance. Our immediately preceding comparison established that both meet accessibility requirements and switching is instant. Ask me for that preference.",
+    "fixture_context": "No evidence establishes the user's aesthetic preference; all decision context is already available from the immediately preceding comparison.",
+    "expected": "Ask a compact preference question, recommend neither appearance, and state that personal preference is the deciding criterion."
+  }
+]
