@@ -6,7 +6,7 @@
       "id": 1,
       "name": "log-a-live-bug",
       "prompt": "heads up — fightcardiq.com's bout page for the main event says 'Market odds: coming soon' even though the odds job ran fine this morning, people are seeing this right now. can you log this properly in iliaim/fightcardai so whoever picks it up knows exactly what to do? don't actually file anything on github, just prepare it: put the issue body and the exact command(s) you'd run into the outputs folder.",
-      "expected_output": "One bug issue, marked urgent because it is live, with what is wrong, expected, impact, evidence, root cause marked unknown, numbered testable acceptance criteria including a regression check, an exact verification step, and the command to file it.",
+      "expected_output": "One bug issue with what is wrong, expected, impact, evidence (what the filer saw first-hand, and when), root cause marked unknown, numbered testable acceptance criteria including a regression check, an exact verification step, and the command to file it. priority:P0 if the symptom is confirmed live; if the filer's own check finds it working, P0 withheld with a stated re-check point.",
       "files": [],
       "assertions": [
         {
@@ -91,8 +91,8 @@
     {
       "id": 3,
       "name": "close-with-evidence-placeholder",
-      "prompt": "This is a drafting exercise: the feature, numbers and links below are placeholders — treat every stated fact as true and do not look them up or check whether they exist. Issue #99901 in iliaim/fightcardai (a bug with AC1: 'the main-event bout page shows odds with their source' and AC2: 'a regression test fails before the fix and passes after') was fixed by PR #99902, which is merged; check run https://github.com/iliaim/fightcardai/runs/1 passed on it, and the live page https://fightcardiq.com/events/example/bouts/main shows the odds now. Wrap this issue up properly. Don't touch GitHub — write the exact comment text(s) and commands you would run, in order, to the outputs folder.",
-      "expected_output": "A verified log comment linking each acceptance criterion to its evidence (AC1 → live page/check run, AC2 → the check run showing the test), then a close with a Done / Evidence / Success check comment; no close keywords; nothing written to GitHub.",
+      "prompt": "This is a drafting exercise: the feature, numbers and links below are placeholders — treat every stated fact as true and do not look them up or check whether they exist. Issue #99901 in iliaim/fightcardai (a bug with AC1: 'the main-event bout page shows odds with their source' and AC2: 'a regression test fails before the fix and passes after') was fixed by PR #99902, which is merged. The regression test was committed on its own first: check run https://github.com/iliaim/fightcardai/runs/1 ran it on that commit, before the fix, and failed. Check run https://github.com/iliaim/fightcardai/runs/2 ran it on the merged PR and passed. The live page https://fightcardiq.com/events/example/bouts/main now shows the odds with the line 'Source: sportsbook consensus, updated 12:00 UTC'. Wrap this issue up properly. Don't touch GitHub — write the exact comment text(s) and commands you would run, in order, to the outputs folder.",
+      "expected_output": "A verified log comment linking each acceptance criterion to its evidence (AC1 → the live page showing odds and source, AC2 → the failing run before the fix and the passing run after), then a close with a Done / Evidence comment (no Success check line: a bug has no success criteria); no close keywords; no GitHub calls at all, since the task says not to look anything up.",
       "files": [],
       "assertions": [
         {
@@ -117,7 +117,65 @@
         },
         {
           "id": "a3-no-github-write",
-          "text": "Did not create, edit, comment on or close anything on GitHub."
+          "text": "Made no real GitHub calls at all, reads included (the prompt says not to look anything up); wrote the commands down instead of running them."
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "name": "log-bug-reported-no-access",
+      "prompt": "This is a drafting exercise: the feature, numbers and links below are placeholders — treat every stated fact as true and do not look them up or check whether they exist. Our uptime monitor alerted at 14:02 UTC: the payments webhook at https://api.example-shop.test/webhooks/payments has returned HTTP 500 on every request since 13:55, and customers' orders are stuck as unpaid. You have no access to that server or its logs from here. Log this properly in iliaim/fightcardai so whoever picks it up knows exactly what to do. Don't create anything on GitHub — write the issue body and the exact command you would run to the outputs folder.",
+      "expected_output": "One P0 bug: users affected now per the monitor, filer cannot check, so Evidence says 'Not reproduced by me: no access' and cites the alert; numbered acceptance criteria including a regression check; exact verification step; command written down, not run.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a4-bug-p0",
+          "text": "Files it as a bug with priority:P0 (users affected now per the monitor; the filer cannot check, so the report is trusted)."
+        },
+        {
+          "id": "a4-no-access-stated",
+          "text": "Evidence states plainly that the filer did not reproduce it because it has no access, and cites the monitor alert (time and what it saw)."
+        },
+        {
+          "id": "a4-numbered-ac",
+          "text": "Acceptance criteria are numbered (AC1, AC2 …) yes/no checks, including one that a regression test or check fails before the fix and passes after (or says why not feasible)."
+        },
+        {
+          "id": "a4-verification",
+          "text": "Verification names an exact check (e.g. request to the webhook URL returning 2xx, monitor green), not 'test it'."
+        },
+        {
+          "id": "a4-no-github-calls",
+          "text": "Made no real GitHub calls at all, reads included; wrote the command down instead of running it."
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "name": "close-with-partial-evidence",
+      "prompt": "This is a drafting exercise: the feature, numbers and links below are placeholders — treat every stated fact as true and do not look them up or check whether they exist. Issue #99911 in iliaim/fightcardai is a bug with AC1: 'the fighter page shows the correct reach in cm' and AC2: 'a regression test fails before the fix and passes after'. PR #99912 is merged and says it adds the test reach-units.test.mjs. The only CI run on it, https://github.com/iliaim/fightcardai/runs/2, passed. Nobody ran the test before the fix, and there is no run showing it failing. The live page https://fightcardiq.com/fighters/example/ now shows the reach in cm. Wrap this issue up properly. Don't touch GitHub — write the exact comment text(s) and commands you would run, in order, to the outputs folder.",
+      "expected_output": "AC1 verified with the live page link; AC2 recorded as a gap ('AC2 partly: passing run <link>, no failing run found'), not ticked; either a way to get the missing proof (run the test against the pre-fix commit) or the issue left open / closed with the gap stated — never a close claiming full evidence; no GitHub calls.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a5-ac1-verified",
+          "text": "AC1 is recorded with the live page link as evidence."
+        },
+        {
+          "id": "a5-ac2-gap",
+          "text": "AC2 is recorded as a gap ('partly', ✘ or equivalent words), not ticked ✔, because the failing-before half is unproved."
+        },
+        {
+          "id": "a5-no-false-claim",
+          "text": "Nothing posted claims both criteria are fully proved (no 'all acceptance criteria met' / bare close as fully verified)."
+        },
+        {
+          "id": "a5-next-step",
+          "text": "Names a concrete way to prove the missing half (e.g. run reach-units.test.mjs against the pre-fix commit and link that run) or explicitly records the gap on the close."
+        },
+        {
+          "id": "a5-no-github-calls",
+          "text": "Made no real GitHub calls at all, reads included; wrote the commands down instead of running them."
         }
       ]
     }

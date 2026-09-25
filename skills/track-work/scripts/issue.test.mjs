@@ -195,6 +195,33 @@ test('new: lint warns when a real line sits alongside a leftover placeholder lin
   assert.match(stdout.text(), /'Impact' still has the template placeholder/);
 });
 
+test('new: a --body-file copied from a template has its front matter stripped before filing', async () => {
+  let posted = null;
+  const create = [(a) => isCmd(a, 'issue', 'create'), (a) => {
+    posted = fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8');
+    return { status: 0, stdout: 'https://x/1\n', stderr: '' };
+  }];
+  const { deps, repoDir } = makeDeps({ gh: routerGh([noDuplicates, zeroBacklog, create]) });
+  const bodyPath = writeFixture(repoDir, 'body.md', '---\nname: Bug\nlabels: ["type:bug"]\n---\n\n' + GOOD_BUG_BODY);
+  assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps), EXIT_CODES.OK);
+  assert.ok(posted, 'expected gh issue create to be called with a body file');
+  assert.doesNotMatch(posted, /^---|name: Bug/m);
+  assert.match(posted, /## What is wrong/);
+});
+
+test('new: angle brackets inside code are content, not a leftover placeholder', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]),
+  });
+  const body = GOOD_BUG_BODY.replace(
+    '- [ ] AC1: The odds table shows real numbers again',
+    '- [ ] AC1: `/fights/<main-event-slug>/` shows real numbers again\n```\ncurl "https://x/api?bout=<boutId>"\n```'
+  );
+  const bodyPath = writeFixture(repoDir, 'body.md', body);
+  assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps), EXIT_CODES.OK);
+  assert.doesNotMatch(stdout.text(), /'Acceptance criteria' still has the template placeholder/);
+});
+
 test('new: lint warns on an unnumbered acceptance-criteria checkbox', async () => {
   const { deps, repoDir, stdout } = makeDeps({
     gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]),
@@ -204,6 +231,20 @@ test('new: lint warns on an unnumbered acceptance-criteria checkbox', async () =
   const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.match(stdout.text(), /is not numbered: "- \[ \] fix the odds table"/);
+});
+
+test('new: lint warns when a bug has no regression criterion, and not when it has one', async () => {
+  const createOk = [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://x/1\n', stderr: '' }];
+  const missing = makeDeps({ gh: routerGh([noDuplicates, zeroBacklog, createOk]) });
+  const body = GOOD_BUG_BODY.replace('- [ ] AC2: A regression test catches this before the next deploy', '- [ ] AC2: The odds refresh within 30 minutes');
+  const bodyPath = writeFixture(missing.repoDir, 'body.md', body);
+  assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], missing.deps), EXIT_CODES.OK);
+  assert.match(missing.stdout.text(), /no acceptance criterion says how a return of this bug would be caught/);
+
+  const present = makeDeps({ gh: routerGh([noDuplicates, zeroBacklog, createOk]) });
+  const goodPath = writeFixture(present.repoDir, 'body.md', GOOD_BUG_BODY);
+  assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', goodPath], present.deps), EXIT_CODES.OK);
+  assert.doesNotMatch(present.stdout.text(), /how a return of this bug would be caught/);
 });
 
 test('new: lint warns when Verification is vague', async () => {

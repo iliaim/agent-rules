@@ -13,7 +13,7 @@ required: ["What is wrong", "Expected", "Impact", "Acceptance criteria", "Verifi
 <what should happen instead>
 
 ## Impact
-<who or what is affected; is it live for users right now? If yes, add priority:P0>
+<who or what is affected. Broken for users right now (seen by you, or reported and you can't check)? → priority:P0. Checked and working? → no P0; say when it will be re-checked>
 
 ## Evidence
 Checked by me: <time (UTC) and what I saw on the exact page/command reported — or "Not reproduced by me">

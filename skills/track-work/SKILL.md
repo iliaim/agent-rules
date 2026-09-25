@@ -63,7 +63,8 @@ labels beyond the ones above — the issue number is the only ID and the labels 
 `new <kind> "<title>"` without `--body-file` writes the template to a temp file and prints its path and
 the exact line to re-run. Fill it in, then run that line. Keep each section to a few lines; link, don't
 paste logs; write "n/a" rather than deleting a heading. Mark anything you have not verified as
-"(unverified)".
+"(unverified)". When you are only writing commands down (not running the helper), start each body
+from `templates/<kind>.md` beside the script, so no required section is lost.
 
 **For a bug, look for yourself before filing — even when the report seems clear.** Find the exact page,
 command or record the reporter means (match their literal wording, not the closest-looking page), check
@@ -72,13 +73,26 @@ reproduced is still worth filing, but open the Evidence section with "Not reprod
 agent does not start from a symptom that may no longer exist. Reading the code is not a substitute:
 it tells you what *could* happen, not what users are seeing.
 
+Priority follows the best evidence you have:
+- you checked and it is broken for users → `--priority P0`;
+- you checked and it works → no P0; say what you saw, and when it will be re-checked (the next job
+  run, the next deploy) or who to tell if it comes back;
+- you cannot check (no access to that system) and the report says users are affected now → trust it:
+  `--priority P0`, with "Not reproduced by me: no access" in Evidence.
+
 **Acceptance criteria** are numbered yes/no checks: `- [ ] AC1: When <situation>, <observable result>`.
-Someone else must be able to check each one without asking you. A criterion that says "fails before
-and passes after" needs both halves proved, so name where the failing run will be seen (for example
-the test committed before the fix). **Success criteria** (change, epic) are the outcome the work exists
-for, often only visible later — say how and when it will be checked. A `Verify:` task's "Check when"
-is a date or an event anyone can recognise ("the first production deploy after #N merges", "the
-27 Sep event"), never "TBD": an undated check is never flagged as overdue, so it is never done.
+Someone else must be able to check each one without asking you. A bug always keeps one criterion
+for catching its return — a regression test or check that fails before the fix and passes after —
+or says why that is not feasible; without it, "fixed" can't be told apart from "not happening today".
+A criterion that says "fails before and passes after" needs both halves proved, so name where the
+failing run will be seen (for example the test committed before the fix).
+
+**Success criteria** (change, epic) are the outcome the work exists for, often only visible later —
+say how and when it will be checked. When the check can only happen after release (real traffic, the
+next event), file it as a `new verify` child of the change rather than an ordinary task: an ordinary
+task gets closed with the build, and the check is never done. A `Verify:` task's "Check when" is a
+date or an event anyone can recognise ("the first production deploy after #N merges", "the 27 Sep
+event"), never "TBD": an undated check is never flagged as overdue, so it is never done.
 
 **Splitting:** split by outcome — each task must be verifiable on its own (one workflow step, one data
 case, one page). Never split by layer ("the data model", "the UI component", "the integration"): a
@@ -90,8 +104,9 @@ user could see working, re-split them.
 
 **Links:** `--parent N` makes a sub-issue; `--blocked-by N,M` records a real dependency; `link N
 --parent M --blocked-by K` adds either to an issue that already exists. Don't list children or "Part
-of #N" in the body or a comment — the sub-issue panel and the blocked badge are the record. Loose
-relations get one `Related: #N` line.
+of #N" in the body or a comment — the sub-issue panel and the blocked badge are the record. Likewise,
+if you would write "depends on …" in a body, make it a `--blocked-by` instead. Loose relations get
+one `Related: #N` line.
 
 ## One home for every fact
 
@@ -137,6 +152,8 @@ summaries are not evidence. Run the check now rather than recalling an earlier r
 The evidence must prove what the criterion claims. A passing run proves "passes after" but not "fails
 before"; when part of a criterion cannot be proved, say so on its line (`AC2 partly: passing run <link>,
 no failing run found`) instead of ticking it — then either find the missing proof or record the gap.
+A missing "fails before" can usually still be produced after merge: run the new test against the
+commit just before the fix and link that run.
 
 Post it with `log N verified "AC1 ✔ <link>"`, one line per criterion. It goes in a comment, not the
 description: comments are added atomically, while two writers editing a description overwrite each

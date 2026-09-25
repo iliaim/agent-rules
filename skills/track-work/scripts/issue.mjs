@@ -334,10 +334,12 @@ function parseSections(body) {
 // A section counts as unfilled if it is empty, OR if any of its lines still carries a template
 // placeholder — a run of 3+ non-angle-bracket characters wrapped in `< >`. Real prose can sit
 // alongside a leftover placeholder line and this still flags it: the placeholder was never replaced.
+// Angle brackets inside code (`/fights/<slug>/`, a fenced block) are real content, never a template hint.
 function isEmptyOrPlaceholder(content) {
   const t = (content || '').trim();
   if (!t) return true;
-  return t.split('\n').some((line) => /<[^<>\n]{3,}>/.test(line));
+  const prose = t.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '');
+  return prose.split('\n').some((line) => /<[^<>\n]{3,}>/.test(line));
 }
 
 function handoffHint(word) {
@@ -385,6 +387,17 @@ function lintBody(kind, required, bodyText, flags) {
         });
       }
     }
+  }
+
+  // A bug fix is only proven if something would catch it coming back; agents rewriting the template's
+  // criteria tend to drop that one, so name it when no criterion covers it.
+  if (kind === 'bug' && sections['Acceptance criteria'] !== undefined
+      && !/regression|fails? before|not feasible/i.test(sections['Acceptance criteria'])) {
+    gaps.push({
+      what: 'no acceptance criterion says how a return of this bug would be caught',
+      fix: 'add a regression criterion, or say why one is not feasible',
+      example: '- [ ] AC2: A regression test fails before the fix and passes after',
+    });
   }
 
   if (required.includes('Verification') && sections['Verification'] !== undefined) {
@@ -640,7 +653,8 @@ function cmdNew(args, flags, deps) {
 
   let bodyText;
   try {
-    bodyText = deps.fs.readFileSync(flags['body-file'], 'utf8');
+    // A body started from a copied template keeps its front matter; it is config, not issue text.
+    bodyText = stripFrontMatter(deps.fs.readFileSync(flags['body-file'], 'utf8'));
   } catch {
     printUsage(deps, `--body-file '${flags['body-file']}' could not be read`, 'the issue body has to come from somewhere',
       'check the path and try again');
