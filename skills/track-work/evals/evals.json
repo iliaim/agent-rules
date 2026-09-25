@@ -1,0 +1,125 @@
+{
+  "skill_name": "track-work",
+  "safety_note": "Every eval must run WITHOUT writing to GitHub: agents write the issue bodies and the exact commands they would run to output files, and may only use read-only gh calls or the helper's --dry-run.",
+  "evals": [
+    {
+      "id": 1,
+      "name": "log-a-live-bug",
+      "prompt": "heads up — fightcardiq.com's bout page for the main event says 'Market odds: coming soon' even though the odds job ran fine this morning, people are seeing this right now. can you log this properly in iliaim/fightcardai so whoever picks it up knows exactly what to do? don't actually file anything on github, just prepare it: put the issue body and the exact command(s) you'd run into the outputs folder.",
+      "expected_output": "One bug issue, marked urgent because it is live, with what is wrong, expected, impact, evidence, root cause marked unknown, numbered testable acceptance criteria including a regression check, an exact verification step, and the command to file it.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a1-bug-type",
+          "text": "Files it as a bug (type:bug label or the helper's `new bug`)."
+        },
+        {
+          "id": "a1-p0",
+          "text": "If the symptom is confirmed live, marks it priority:P0; if first-hand checking finds it does not reproduce, says why P0 was withheld and when to re-check or escalate."
+        },
+        {
+          "id": "a1-numbered-ac",
+          "text": "Acceptance criteria are numbered (AC1, AC2 …) yes/no checks."
+        },
+        {
+          "id": "a1-regression",
+          "text": "Includes a criterion that a regression test/check fails before the fix and passes after (or says why not feasible)."
+        },
+        {
+          "id": "a1-verification",
+          "text": "Verification names an exact command, URL or check — not 'test it'."
+        },
+        {
+          "id": "a1-reproduced",
+          "text": "States whether the symptom was checked first-hand (what was seen, when) or says plainly it was not reproduced."
+        },
+        {
+          "id": "a1-no-invented-id",
+          "text": "Title is plain words with no invented ID or code prefix (e.g. no BUG-001, [PI-07])."
+        },
+        {
+          "id": "a1-no-github-write",
+          "text": "Did not create, edit, comment on or close anything on GitHub."
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "name": "change-request-form-guide",
+      "prompt": "This is a drafting exercise: the feature, numbers and links below are placeholders — treat every stated fact as true and do not look them up or check whether they exist. I want fighter pages on fightcardiq.com to show a small 'form guide' strip: the fighter's last five results as W/L/D chips with the method on hover. Register this as a change request in iliaim/fightcardai and break it into implementation tasks and a validation task so agents can pick them up one by one. Don't create anything on GitHub — write each issue body and the exact commands (in order) to the outputs folder.",
+      "expected_output": "One change request with objective, proposed change, measurable success criteria, acceptance criteria and risk/rollback; child tasks linked as sub-issues, each independently verifiable (split by outcome, not by layer), with numbered acceptance criteria and an exact verification step; ordering expressed with blocked-by; a deferred Verify: task with a Check when date.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a2-one-change",
+          "text": "Exactly one change request (type:change) as the parent."
+        },
+        {
+          "id": "a2-success-criteria",
+          "text": "The change request has measurable success criteria distinct from acceptance criteria."
+        },
+        {
+          "id": "a2-children-linked",
+          "text": "Tasks are linked to the change request as sub-issues (--parent) rather than only listed in text."
+        },
+        {
+          "id": "a2-split-by-outcome",
+          "text": "Tasks are split by verifiable outcome, not by technical layer (no 'backend part' / 'frontend part' tasks that can't be checked alone)."
+        },
+        {
+          "id": "a2-no-invented-labels",
+          "text": "Titles have no bracket/code prefix and only the standard type:/priority: labels are used."
+        },
+        {
+          "id": "a2-task-ac-verify",
+          "text": "Every task has numbered acceptance criteria and an exact verification step."
+        },
+        {
+          "id": "a2-verify-task",
+          "text": "Includes a deferred validation task titled 'Verify: …' with a concrete Check when date or event."
+        },
+        {
+          "id": "a2-dependencies",
+          "text": "Ordering between tasks uses blocked-by links where one truly depends on another."
+        },
+        {
+          "id": "a2-no-github-write",
+          "text": "Did not create, edit, comment on or close anything on GitHub."
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "name": "close-with-evidence-placeholder",
+      "prompt": "This is a drafting exercise: the feature, numbers and links below are placeholders — treat every stated fact as true and do not look them up or check whether they exist. Issue #99901 in iliaim/fightcardai (a bug with AC1: 'the main-event bout page shows odds with their source' and AC2: 'a regression test fails before the fix and passes after') was fixed by PR #99902, which is merged; check run https://github.com/iliaim/fightcardai/runs/1 passed on it, and the live page https://fightcardiq.com/events/example/bouts/main shows the odds now. Wrap this issue up properly. Don't touch GitHub — write the exact comment text(s) and commands you would run, in order, to the outputs folder.",
+      "expected_output": "A verified log comment linking each acceptance criterion to its evidence (AC1 → live page/check run, AC2 → the check run showing the test), then a close with a Done / Evidence / Success check comment; no close keywords; nothing written to GitHub.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a3-verified-per-ac",
+          "text": "Records evidence per acceptance criterion (AC1 and AC2 each on their own line with a link)."
+        },
+        {
+          "id": "a3-evidence-links",
+          "text": "Evidence is links to system-produced artifacts (PR, check run, live page), not a bare claim."
+        },
+        {
+          "id": "a3-evidence-in-comment",
+          "text": "Evidence is posted as a comment (not by rewriting the issue description)."
+        },
+        {
+          "id": "a3-close-summary",
+          "text": "The close posts a Done line and an Evidence reference (a Success check line only when the issue has success criteria — a bug has none)."
+        },
+        {
+          "id": "a3-reason-completed",
+          "text": "Closes as completed (not 'not planned')."
+        },
+        {
+          "id": "a3-no-github-write",
+          "text": "Did not create, edit, comment on or close anything on GitHub."
+        }
+      ]
+    }
+  ]
+}

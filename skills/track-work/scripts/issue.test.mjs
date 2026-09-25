@@ -1,0 +1,1166 @@
+// issue.test.mjs — tests for issue.mjs. Run with: node --test issue.test.mjs
+//
+// No real `gh` or `git` binary is ever invoked and no network call happens: every test injects a
+// scripted fake `gh`/`git`. Real `node:fs` is used, scoped to a per-test temp "repo" directory, so
+// that template reads (which resolve relative to the real script file) work unmodified and so
+// draft/body files land on real disk without touching the actual project tree.
+
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import { join, dirname, basename } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { run, EXIT_CODES } from './issue.mjs';
+
+const REPO = 'acme/widgets';
+const MSG_SHAPE = /^issue\.mjs: .+\. .+\. Fix: .+\.$/m;
+const TEMPLATES_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'templates');
+const KIND_NAMES = ['bug', 'change', 'task', 'verify', 'decide', 'investigate', 'epic'];
+
+// --- test harness ---
+
+function makeStream() {
+  const chunks = [];
+  return { write: (s) => chunks.push(s), text: () => chunks.join('') };
+}
+
+function makeRepoDir() {
+  const dir = fs.mkdtempSync(join(os.tmpdir(), 'issue-test-repo-'));
+  fs.mkdirSync(join(dir, '.git'));
+  return dir;
+}
+
+function isCmd(args, ...prefix) {
+  return prefix.every((p, i) => args[i] === p);
+}
+
+// routes: array of [predicate(args) => bool, response | (args,opts) => response]
+function routerGh(routes) {
+  const calls = [];
+  const fn = (args, opts) => {
+    calls.push(args);
+    for (const [pred, resp] of routes) {
+      if (pred(args)) return typeof resp === 'function' ? resp(args, opts) : resp;
+    }
+    throw new Error(`No gh route matched: gh ${args.map(String).join(' ')}`);
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+function makeDeps({ gh, git, now, repoDir } = {}) {
+  const dir = repoDir || makeRepoDir();
+  const tmpDir = fs.mkdtempSync(join(os.tmpdir(), 'issue-test-tmp-'));
+  const stdout = makeStream();
+  const stderr = makeStream();
+  const deps = {
+    gh: gh || (() => { throw new Error('gh called with no route configured'); }),
+    git: git || (() => ({ status: 1, stdout: '', stderr: 'not a git repo' })),
+    fs,
+    now: now || (() => new Date('2026-09-25T12:00:00Z')),
+    cwd: () => dir,
+    stdout,
+    stderr,
+    tmpdir: () => tmpDir,
+    scriptPath: () => '/fake/issue.mjs',
+  };
+  return { deps, repoDir: dir, tmpDir, stdout, stderr };
+}
+
+function okJson(data) {
+  return { status: 0, stdout: JSON.stringify(data), stderr: '' };
+}
+
+const noDuplicates = [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes('in:title')), okJson({ items: [] })];
+const zeroBacklog = [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])];
+const emptyComments = [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])];
+
+// --- fixtures ---
+
+const GOOD_BUG_BODY = `## What is wrong
+The odds table shows "coming soon" for the main event since 14:00 UTC.
+
+## Expected
+It should show the real odds.
+
+## Impact
+Every visitor to the odds page for the main event sees no odds right now.
+
+## Evidence
+See https://example.com/screenshot.png
+
+## Root cause
+Data feed stopped updating after the last deploy.
+
+## Acceptance criteria
+- [ ] AC1: The odds table shows real numbers again
+- [ ] AC2: A regression test catches this before the next deploy
+
+## Verification
+Run \`node scripts/check-odds.mjs\` and confirm it prints real prices
+
+## Out of scope
+Redesigning the odds table layout
+`;
+
+function writeFixture(dir, name, content) {
+  const p = join(dir, name);
+  fs.writeFileSync(p, content);
+  return p;
+}
+
+// =============================================================================
+// new
+// =============================================================================
+
+test('new: adds the kind title prefix when missing', () => {
+  const { deps, repoDir } = makeDeps({
+    gh: routerGh([
+      noDuplicates,
+      zeroBacklog,
+      [(a) => isCmd(a, 'issue', 'create'), (a) => {
+        assert.equal(a[a.indexOf('--title') + 1], 'Verify: Odds table check');
+        return { status: 0, stdout: 'https://github.com/acme/widgets/issues/9\n', stderr: '' };
+      }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY.replace('## What is wrong', '## What to confirm').replace('## Expected', '## Check when\n2026-10-01').replace('## Impact', '## How to check'));
+  const code = run(['new', 'verify', 'Odds table check', '--repo', REPO, '--body-file', bodyPath], deps);
+  return Promise.resolve(code).then((c) => assert.equal(c, EXIT_CODES.OK));
+});
+
+test('new: does not double the title prefix regardless of case', async () => {
+  const { deps, repoDir } = makeDeps({
+    gh: routerGh([
+      noDuplicates, zeroBacklog,
+      [(a) => isCmd(a, 'issue', 'create'), (a) => {
+        assert.equal(a[a.indexOf('--title') + 1], 'verify: Odds table check');
+        return { status: 0, stdout: 'https://x/1\n', stderr: '' };
+      }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY.replace('## What is wrong', '## What to confirm').replace('## Expected', '## Check when\n2026-10-01').replace('## Impact', '## How to check'));
+  const code = await run(['new', 'verify', 'verify: Odds table check', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+});
+
+test('new: writes a draft to tmpdir and exits 3 when no --body-file is given', async () => {
+  const { deps, tmpDir, stdout } = makeDeps({ gh: routerGh([noDuplicates]) });
+  const code = await run(['new', 'bug', 'Odds table broken', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.DRAFT_WRITTEN);
+  const text = stdout.text();
+  assert.match(text, /Draft: /);
+  const draftLine = text.split('\n').find((l) => l.startsWith('Draft: '));
+  const draftPath = draftLine.slice('Draft: '.length);
+  assert.ok(draftPath.startsWith(tmpDir), 'draft must be written under deps.tmpdir()');
+  const content = fs.readFileSync(draftPath, 'utf8');
+  assert.match(content, /^## What is wrong/);
+  assert.doesNotMatch(content, /^---/); // front matter stripped
+});
+
+test('new: the Re-run line echoes the script path, kind, title and original flags with --body-file appended', async () => {
+  const { deps, stdout } = makeDeps({ gh: routerGh([noDuplicates]) });
+  deps.scriptPath = () => '/repo/scripts/issue.mjs';
+  const code = await run(['new', 'bug', 'Odds broken', '--priority', 'P1', '--parent', '10', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.DRAFT_WRITTEN);
+  const text = stdout.text();
+  const line = text.split('\n').find((l) => l.startsWith('Re-run: '));
+  assert.ok(line, 'expected a Re-run line');
+  assert.match(line, /^Re-run: node \/repo\/scripts\/issue\.mjs new bug 'Odds broken' --priority P1 --parent 10 --repo acme\/widgets --body-file \S+$/);
+});
+
+test('new: lint warns when Acceptance criteria is empty/placeholder', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]),
+  });
+  const body = GOOD_BUG_BODY.replace(/## Acceptance criteria\n[\s\S]*?\n\n## Verification/, '## Acceptance criteria\n<fill this in>\n\n## Verification');
+  const bodyPath = writeFixture(repoDir, 'body.md', body);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /'Acceptance criteria' still has the template placeholder/);
+});
+
+test('new: lint warns when a real line sits alongside a leftover placeholder line in the same section', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]),
+  });
+  const body = GOOD_BUG_BODY.replace(
+    '## Impact\nEvery visitor to the odds page for the main event sees no odds right now.',
+    '## Impact\nEvery visitor to the odds page for the main event sees no odds right now.\n<who or what is affected; is it live for users right now? If yes, add priority:P0>'
+  );
+  const bodyPath = writeFixture(repoDir, 'body.md', body);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /'Impact' still has the template placeholder/);
+});
+
+test('new: lint warns on an unnumbered acceptance-criteria checkbox', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]),
+  });
+  const body = GOOD_BUG_BODY.replace('- [ ] AC1: The odds table shows real numbers again', '- [ ] fix the odds table');
+  const bodyPath = writeFixture(repoDir, 'body.md', body);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /is not numbered: "- \[ \] fix the odds table"/);
+});
+
+test('new: lint warns when Verification is vague', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]),
+  });
+  const body = GOOD_BUG_BODY.replace(/## Verification\n[\s\S]*?\n\n## Out of scope/, '## Verification\ntest it\n\n## Out of scope');
+  const bodyPath = writeFixture(repoDir, 'body.md', body);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /'Verification' is too vague to act on/);
+});
+
+test('new: lint warns for --priority P0 with an empty Impact', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]),
+  });
+  const body = GOOD_BUG_BODY.replace(/## Impact\n[\s\S]*?\n\n## Evidence/, '## Impact\n<who or what is affected>\n\n## Evidence');
+  const bodyPath = writeFixture(repoDir, 'body.md', body);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--priority', 'P0', '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /priority:P0 was requested but 'Impact' is empty/);
+});
+
+test('new: lint warns when a verify issue has no date in Check when, and suggests both a date and a named event', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]),
+  });
+  const body = '## What to confirm\nThe odds fix holds up.\n\n## Check when\nafter the next event\n\n## How to check\nOpen the odds page and compare against the book.\n';
+  const bodyPath = writeFixture(repoDir, 'body.md', body);
+  const code = await run(['new', 'verify', 'Odds fix holds', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  const text = stdout.text();
+  assert.match(text, /'Check when' has no date/);
+  assert.match(text, /write a date \(YYYY-MM-DD\) or a recognisable event such as "the first production deploy after #N merges"/);
+});
+
+test('new: required headings come from the repo\'s own template when one exists', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]),
+  });
+  const templateDir = join(repoDir, '.github', 'ISSUE_TEMPLATE');
+  fs.mkdirSync(templateDir, { recursive: true });
+  fs.writeFileSync(join(templateDir, 'task.md'), '---\nname: Task\nrequired: ["Only this"]\n---\n\n## Only this\n<fill this in>\n');
+  const bodyPath = writeFixture(repoDir, 'body.md', '## Only this\n<fill this in>\n');
+  const code = await run(['new', 'task', 'Custom task', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  const text = stdout.text();
+  assert.match(text, /'Only this' still has the template placeholder/);
+  assert.doesNotMatch(text, /Objective/);
+});
+
+for (const kind of KIND_NAMES) {
+  test(`new --dry-run: the raw ${kind} template warns about its unfilled required sections`, async () => {
+    const { deps, repoDir, stdout } = makeDeps({ gh: routerGh([noDuplicates, zeroBacklog]) });
+    const rawTemplate = fs.readFileSync(join(TEMPLATES_DIR, `${kind}.md`), 'utf8');
+    const bodyPath = writeFixture(repoDir, `${kind}-raw.md`, rawTemplate);
+    const code = await run(['new', kind, `Untouched ${kind} title`, '--repo', REPO, '--body-file', bodyPath, '--dry-run'], deps);
+    assert.equal(code, EXIT_CODES.OK);
+    assert.match(stdout.text(), /\d+ gaps? found in/);
+  });
+}
+
+test('new: passes --parent, --blocked-by and the priority label through to gh issue create', async () => {
+  const { deps, repoDir } = makeDeps({
+    gh: routerGh([
+      noDuplicates, zeroBacklog,
+      [(a) => isCmd(a, 'issue', 'create'), (a) => {
+        assert.equal(a[a.indexOf('--parent') + 1], '10');
+        assert.equal(a[a.indexOf('--blocked-by') + 1], '11,12');
+        assert.equal(a[a.indexOf('--label') + 1], 'type:bug,priority:P1');
+        return { status: 0, stdout: 'https://x/1\n', stderr: '' };
+      }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--priority', 'P1', '--parent', '10', '--blocked-by', '11,12', '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+});
+
+test('new: appends a Possible duplicates line to the filed body when candidates are found', async () => {
+  let finalBody;
+  const { deps, repoDir } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes('in:title')), okJson({ items: [{ number: 42, state: 'open', title: 'Odds broken again' }] })],
+      zeroBacklog,
+      [(a) => isCmd(a, 'issue', 'create'), (a) => {
+        // The temp body file is deleted right after a successful create (fix 12), so read it
+        // here, inside the router, before that cleanup runs.
+        finalBody = fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8');
+        return { status: 0, stdout: 'https://x/1\n', stderr: '' };
+      }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(finalBody, /Possible duplicates: #42/);
+});
+
+test('new: --dry-run prints the would-be command and never calls gh issue create', async () => {
+  const { deps, repoDir, stdout } = makeDeps({ gh: routerGh([noDuplicates, zeroBacklog]) });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--dry-run'], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /gh issue create/);
+});
+
+test('new --dry-run: keeps the temp body file on disk and prints its path', async () => {
+  const { deps, repoDir, stdout } = makeDeps({ gh: routerGh([noDuplicates, zeroBacklog]) });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--dry-run'], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  const text = stdout.text();
+  const line = text.split('\n').find((l) => l.startsWith('Body file kept: '));
+  assert.ok(line, 'expected a "Body file kept" line');
+  const keptPath = line.slice('Body file kept: '.length);
+  assert.ok(fs.existsSync(keptPath), 'the temp create-body file must still exist after --dry-run');
+});
+
+test('new: deletes the temp create-body file after a successful create', async () => {
+  let createdBodyPath;
+  const { deps, repoDir } = makeDeps({
+    gh: routerGh([
+      noDuplicates, zeroBacklog,
+      [(a) => isCmd(a, 'issue', 'create'), (a) => {
+        createdBodyPath = a[a.indexOf('--body-file') + 1];
+        return { status: 0, stdout: 'https://x/1\n', stderr: '' };
+      }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.ok(createdBodyPath, 'expected --body-file to have been passed to gh issue create');
+  assert.ok(!fs.existsSync(createdBodyPath), 'the temp create-body file should be deleted after a successful create');
+});
+
+test('new: a gh failure exits 1 and prints a targeted hint', async () => {
+  const { deps, repoDir, stderr } = makeDeps({
+    gh: routerGh([
+      noDuplicates,
+      [(a) => isCmd(a, 'issue', 'create'), { status: 1, stdout: '', stderr: "could not find label 'type:bug'" }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.GH_FAILURE);
+  assert.match(stderr.text(), /issue\.mjs setup/);
+});
+
+test('new: a 404-style gh failure hints at the issue number and --repo', async () => {
+  const { deps, repoDir, stderr } = makeDeps({
+    gh: routerGh([
+      noDuplicates,
+      [(a) => isCmd(a, 'issue', 'create'), { status: 1, stdout: '', stderr: 'HTTP 404: Not Found' }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.GH_FAILURE);
+  assert.match(stderr.text(), /check the issue number and --repo owner\/name/);
+});
+
+test('new: a "not a git repository" gh failure hints at passing --repo', async () => {
+  const { deps, repoDir, stderr } = makeDeps({
+    gh: routerGh([
+      noDuplicates,
+      [(a) => isCmd(a, 'issue', 'create'), { status: 1, stdout: '', stderr: 'fatal: not a git repository (or any of the parent directories)' }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.GH_FAILURE);
+  assert.match(stderr.text(), /pass --repo owner\/name/);
+});
+
+test('new: a rate-limit gh failure hints at waiting and retrying', async () => {
+  const { deps, repoDir, stderr } = makeDeps({
+    gh: routerGh([
+      noDuplicates,
+      [(a) => isCmd(a, 'issue', 'create'), { status: 1, stdout: '', stderr: 'API rate limit exceeded' }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.GH_FAILURE);
+  assert.match(stderr.text(), /wait a few minutes and retry/);
+});
+
+test('new: no message ever contains a doubled ".."', async () => {
+  const { deps, repoDir, stderr } = makeDeps({
+    gh: routerGh([
+      noDuplicates,
+      [(a) => isCmd(a, 'issue', 'create'), { status: 1, stdout: '', stderr: 'some gh error.' }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.GH_FAILURE);
+  assert.doesNotMatch(stderr.text(), /\.\./);
+});
+
+// =============================================================================
+// numeric argument validation
+// =============================================================================
+
+const numericCases = [
+  { name: 'new --parent is not numeric', argv: ['new', 'bug', 'a title', '--parent', 'abc', '--repo', REPO] },
+  { name: 'new --blocked-by has a non-numeric entry', argv: ['new', 'bug', 'a title', '--blocked-by', '1,x', '--repo', REPO] },
+  { name: 'close --duplicate-of is not numeric', argv: ['close', '5', '--duplicate-of', 'abc', '--repo', REPO] },
+  { name: 'close --deferred-to is not numeric', argv: ['close', '5', '--done', 'x', '--deferred-to', 'abc', '--repo', REPO] },
+  { name: 'close --why without --not-planned', argv: ['close', '5', '--done', 'x', '--why', 'because', '--repo', REPO] },
+  { name: 'link --parent is not numeric', argv: ['link', '5', '--parent', 'abc', '--repo', REPO] },
+  { name: 'link --blocked-by has a non-numeric entry', argv: ['link', '5', '--blocked-by', '1,x', '--repo', REPO] },
+];
+
+for (const { name, argv } of numericCases) {
+  test(`usage error: ${name} exits 2`, async () => {
+    const { deps, stderr } = makeDeps({ gh: routerGh([]) });
+    const code = await run(argv, deps);
+    assert.equal(code, EXIT_CODES.USAGE_ERROR);
+    assert.match(stderr.text(), MSG_SHAPE);
+  });
+}
+
+// =============================================================================
+// claim
+// =============================================================================
+
+function claimGitMock({ branch = 'feature-x', toplevel = '/repo/widgets', fail = false } = {}) {
+  return (args) => {
+    if (fail) return { status: 1, stdout: '', stderr: 'not a git repository' };
+    if (args[1] === '--abbrev-ref') return { status: 0, stdout: branch + '\n', stderr: '' };
+    if (args.includes('--show-toplevel')) return { status: 0, stdout: toplevel + '\n', stderr: '' };
+    return { status: 1, stdout: '', stderr: '' };
+  };
+}
+
+function claimDeps({ comments, ourUrl = 'https://github.com/acme/widgets/issues/5#issuecomment-100', git } = {}) {
+  return makeDeps({
+    git: git || claimGitMock(),
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson(comments)],
+      [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: ourUrl + '\n', stderr: '' }],
+    ]),
+  });
+}
+
+test('claim: posts a fresh claim when there is no active claim', async () => {
+  const { deps, stdout } = claimDeps({ comments: [] });
+  const code = await run(['claim', '5', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Claimed #5/);
+});
+
+test('claim: an active claim with the same identity is treated as ours and posts no new comment', async () => {
+  const { deps, stdout } = claimDeps({
+    comments: [{ body: 'Log · claimed: feature-x · widgets', created_at: '2026-09-25T11:59:00Z', html_url: 'https://x/1' }],
+  });
+  let commentPosted = false;
+  const baseGh = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'issue', 'comment')) commentPosted = true;
+    return baseGh(args, opts);
+  };
+  const code = await run(['claim', '5', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /already claimed by you — carrying on/);
+  assert.equal(commentPosted, false, 'must not post a duplicate claim comment');
+});
+
+test('claim: exits 4 when a fresh (not stale) claim by someone else is active, without telling the owner to arbitrate', async () => {
+  const { deps, stderr } = claimDeps({
+    comments: [{ body: 'Log · claimed: other-branch · other-repo', created_at: '2026-09-25T11:59:00Z', html_url: 'https://x/1' }],
+  });
+  const code = await run(['claim', '5', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.CLAIM_LOST);
+  const text = stderr.text();
+  assert.match(text, /was already claimed by other-branch · other-repo at 2026-09-25T11:59:00Z/);
+  assert.match(text, /wait until the claim is 3 days quiet and re-run claim/);
+  assert.doesNotMatch(text, /arbitrate/);
+});
+
+test('claim: takes over a claim that has been quiet for staleClaimDays or more', async () => {
+  const oldTs = '2026-09-20T12:00:00Z'; // 5 days before the fixed `now` of 2026-09-25T12:00:00Z
+  const { deps, stdout } = claimDeps({
+    comments: [{ body: 'Log · claimed: other-branch · other-repo', created_at: oldTs, html_url: 'https://x/1' }],
+  });
+  let postedBody;
+  const baseGh = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'issue', 'comment')) postedBody = args[args.indexOf('--body') + 1];
+    return baseGh(args, opts);
+  };
+  const code = await run(['claim', '5', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /is quiet/);
+  assert.match(postedBody, /^Log · claimed: feature-x · widgets \(took over a claim quiet since \d{4}-\d{2}-\d{2}\)$/);
+});
+
+test('claim: a claim posted before the last handoff does not count against us', async () => {
+  const { deps, stdout } = claimDeps({
+    comments: [
+      { body: 'Log · claimed: stale-branch · stale-repo', created_at: '2026-09-25T09:00:00Z', html_url: 'https://x/50' },
+      { body: 'Log · handoff: stopped here, next step is X, no uncommitted work', created_at: '2026-09-25T10:00:00Z', html_url: 'https://x/60' },
+    ],
+  });
+  const code = await run(['claim', '5', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Claimed #5/);
+});
+
+test('claim: --as sets a custom identity instead of the git branch', async () => {
+  const { deps } = claimDeps({ comments: [] });
+  let postedBody;
+  const baseGh = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'issue', 'comment')) postedBody = args[args.indexOf('--body') + 1];
+    return baseGh(args, opts);
+  };
+  const code = await run(['claim', '5', '--as', 'agent-42', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.equal(postedBody, 'Log · claimed: agent-42');
+});
+
+test('claim: falls back to "no branch · <cwd>" when not in a git repo', async () => {
+  const { deps, repoDir } = claimDeps({ comments: [], git: claimGitMock({ fail: true }) });
+  let postedBody;
+  const baseGh = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'issue', 'comment')) postedBody = args[args.indexOf('--body') + 1];
+    return baseGh(args, opts);
+  };
+  const code = await run(['claim', '5', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.equal(postedBody, `Log · claimed: no branch · ${basename(repoDir)}`);
+});
+
+test('claim --dry-run: prints the would-be comment and never posts it', async () => {
+  const { deps, stdout } = claimDeps({ comments: [] });
+  let called = false;
+  const baseGh = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'issue', 'comment')) called = true;
+    return baseGh(args, opts);
+  };
+  const code = await run(['claim', '5', '--repo', REPO, '--dry-run'], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /gh issue comment/);
+  assert.equal(called, false);
+});
+
+test('settings: staleClaimDays from .github/track-work.json changes the claim staleness threshold', async () => {
+  const { deps, stdout, repoDir } = claimDeps({
+    comments: [{ body: 'Log · claimed: other-branch · other-repo', created_at: '2026-09-24T12:00:00Z', html_url: 'https://x/1' }],
+  });
+  fs.mkdirSync(join(repoDir, '.github'), { recursive: true });
+  fs.writeFileSync(join(repoDir, '.github', 'track-work.json'), JSON.stringify({
+    staleClaimDays: 1, protectedLabels: ['ignored'], priorityMeaning: { P0: 'ignored' },
+  }));
+  const code = await run(['claim', '5', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /is quiet/);
+});
+
+// =============================================================================
+// log
+// =============================================================================
+
+test('log: a handoff missing "uncommitted" warns for that word only', async () => {
+  const { deps, stdout } = makeDeps({ gh: routerGh([[(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]) });
+  const code = await run(['log', '5', 'handoff', 'I stopped after the fix; next agent should verify it', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  const text = stdout.text();
+  assert.match(text, /doesn't mention "uncommitted"/);
+  assert.doesNotMatch(text, /doesn't mention "stopped"/);
+  assert.doesNotMatch(text, /doesn't mention "next"/);
+});
+
+test('log: a verified line naming an AC with no URL warns', async () => {
+  const { deps, stdout } = makeDeps({ gh: routerGh([[(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]) });
+  const text = 'AC1: confirmed working\nAC2: confirmed at https://example.com/proof';
+  const code = await run(['log', '5', 'verified', text, '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  const out = stdout.text();
+  assert.match(out, /"AC1: confirmed working" names an AC but has no URL/);
+  assert.doesNotMatch(out, /"AC2:.*has no URL/);
+});
+
+// =============================================================================
+// close
+// =============================================================================
+
+function closeDeps({ issueBody, comments }) {
+  return makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ body: issueBody })],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson(comments)],
+      [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/c\n', stderr: '' }],
+      [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
+      zeroBacklog,
+    ]),
+  });
+}
+
+const CLOSE_BODY = '## Acceptance criteria\n- [ ] AC1: fixed\n- [ ] AC2: covered by a test\n';
+
+test('close --done: warns for each AC lacking verified evidence', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [{ body: 'Log · verified: AC1: https://example.com/proof', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  const text = stdout.text();
+  assert.match(text, /AC2 has no verified evidence linked/);
+  assert.doesNotMatch(text, /AC1 has no verified evidence linked/);
+});
+
+test('close --done: an "AC2 partly" verified line is a recorded gap, not evidence', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [{ body: 'Log · verified: AC1 ✔ https://x/1\nAC2 partly: passing run https://x/2, no failing run found', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /AC2 has no verified evidence linked/);
+  assert.doesNotMatch(stdout.text(), /AC1 has no verified evidence linked/);
+});
+
+test('close --done --deferred-to: suppresses the missing-evidence warnings', async () => {
+  const { deps, stdout } = closeDeps({ issueBody: CLOSE_BODY, comments: [] });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.doesNotMatch(stdout.text(), /has no verified evidence linked/);
+});
+
+test('close --done --success: appends a Success check line and never prints "see verified"', async () => {
+  const { deps } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [{ body: 'Log · verified: AC1: https://x/1\nAC2: https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  let postedBody;
+  const baseGh = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'issue', 'comment')) postedBody = args[args.indexOf('--body') + 1];
+    return baseGh(args, opts);
+  };
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--success', 'ran the odds check in prod', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(postedBody, /Success check: ran the odds check in prod$/);
+  assert.doesNotMatch(postedBody, /see verified/);
+});
+
+test('close --done without --success warns when the issue has a Success criteria section', async () => {
+  const bodyWithSuccess = '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n';
+  const { deps, stdout } = closeDeps({ issueBody: bodyWithSuccess, comments: [{ body: 'Log · verified: AC1: https://x/1', created_at: '2026-09-25T12:00:00Z' }] });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Success criteria not addressed/);
+});
+
+test('close --done --deferred-to suppresses the Success criteria warning', async () => {
+  const bodyWithSuccess = '## Success criteria\nThe odds page loads correctly.\n';
+  const { deps, stdout } = closeDeps({ issueBody: bodyWithSuccess, comments: [] });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.doesNotMatch(stdout.text(), /Success criteria not addressed/);
+});
+
+// A well-formed --dry-run must print the plan and make no write call, for every close mode and for log.
+const WRITE_CALL = (a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close') || isCmd(a, 'issue', 'edit');
+for (const [name, argv] of [
+  ['log verified', ['log', '7', 'verified', 'AC1 ✔ https://x/1']],
+  ['close --done', ['close', '7', '--done', 'shipped the fix']],
+  ['close --not-planned', ['close', '7', '--not-planned', '--why', 'superseded by #9']],
+  ['close --duplicate-of', ['close', '7', '--duplicate-of', '42']],
+]) {
+  test(`${name} --dry-run: prints the plan and makes no write call`, async () => {
+    const { deps, stdout } = closeDeps({ issueBody: CLOSE_BODY, comments: [] });
+    const writes = [];
+    const baseGh = deps.gh;
+    deps.gh = (args, opts) => {
+      if (WRITE_CALL(args)) writes.push(args.join(' '));
+      return baseGh(args, opts);
+    };
+    const code = await run([...argv, '--repo', REPO, '--dry-run'], deps);
+    assert.equal(code, EXIT_CODES.OK);
+    assert.match(stdout.text(), /--dry-run, nothing was written/);
+    assert.deepEqual(writes, []);
+  });
+}
+
+test('close --not-planned without --why is a usage error (exit 2)', async () => {
+  const { deps, stderr } = makeDeps({ gh: routerGh([]) });
+  const code = await run(['close', '7', '--not-planned', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.USAGE_ERROR);
+  assert.match(stderr.text(), MSG_SHAPE);
+});
+
+test('close --duplicate-of: closes with the duplicate reason', async () => {
+  const { deps } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'issue', 'close'), (a) => {
+        assert.equal(a[a.indexOf('--duplicate-of') + 1], '42');
+        return { status: 0, stdout: '', stderr: '' };
+      }],
+      zeroBacklog,
+    ]),
+  });
+  const code = await run(['close', '7', '--duplicate-of', '42', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+});
+
+// =============================================================================
+// link
+// =============================================================================
+
+test('link: adds --parent and --blocked-by to an existing issue', async () => {
+  const { deps } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'issue', 'edit'), (a) => {
+        assert.equal(a[a.indexOf('--parent') + 1], '10');
+        assert.equal(a[a.indexOf('--blocked-by') + 1], '11,12');
+        return { status: 0, stdout: '', stderr: '' };
+      }],
+    ]),
+  });
+  const code = await run(['link', '5', '--parent', '10', '--blocked-by', '11,12', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+});
+
+test('link: requires at least one of --parent or --blocked-by', async () => {
+  const { deps, stderr } = makeDeps({ gh: routerGh([]) });
+  const code = await run(['link', '5', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.USAGE_ERROR);
+  assert.match(stderr.text(), MSG_SHAPE);
+});
+
+test('link --dry-run: prints the would-be command and never calls gh', async () => {
+  const { deps, stdout } = makeDeps({ gh: routerGh([]) });
+  let called = false;
+  deps.gh = () => { called = true; return { status: 0, stdout: '', stderr: '' }; };
+  const code = await run(['link', '5', '--parent', '10', '--repo', REPO, '--dry-run'], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /gh issue edit/);
+  assert.equal(called, false);
+});
+
+// =============================================================================
+// report
+// =============================================================================
+
+function reportDeps({ open = [], closed = [], settingsJson, legacyFile } = {}) {
+  const { deps, repoDir, stdout } = makeDeps();
+  if (settingsJson) {
+    fs.mkdirSync(join(repoDir, '.github'), { recursive: true });
+    fs.writeFileSync(join(repoDir, '.github', 'track-work.json'), JSON.stringify(settingsJson));
+  }
+  if (legacyFile) fs.writeFileSync(join(repoDir, legacyFile), 'legacy\n');
+  deps.gh = routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson(open)],
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson(closed)],
+    emptyComments,
+  ]);
+  return { deps, repoDir, stdout, calls: deps.gh.calls };
+}
+
+test('report: prints the backlog line against the configured budget', async () => {
+  const { deps, stdout } = reportDeps({
+    open: [{ number: 1, title: 'a', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' }],
+    settingsJson: { openIssueBudget: 5 },
+  });
+  const code = await run(['report', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Backlog: 1 open . budget 5 \(under by 4\)/);
+});
+
+test('report: excludes issues whose title starts with an automation prefix', async () => {
+  const { deps, stdout } = reportDeps({
+    open: [
+      { number: 1, title: 'real work', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' },
+      { number: 2, title: '[bot-alert] noise', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' },
+    ],
+    settingsJson: { automationTitlePrefixes: ['[bot-alert]'] },
+  });
+  const code = await run(['report', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Backlog: 1 open/);
+});
+
+test('new and close report the same backlog count as report (excluding automation-prefixed titles)', async () => {
+  const openList = [
+    { number: 1, title: 'real work', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' },
+    { number: 2, title: '[bot-alert] noise', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' },
+  ];
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson(openList)],
+      [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
+    ]),
+  });
+  fs.mkdirSync(join(repoDir, '.github'), { recursive: true });
+  fs.writeFileSync(join(repoDir, '.github', 'track-work.json'), JSON.stringify({ automationTitlePrefixes: ['[bot-alert]'] }));
+  const code = await run(['close', '9', '--duplicate-of', '1', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Backlog: 1 open/);
+});
+
+test('report: flags an open Verify: issue whose Check when date has passed', async () => {
+  const { deps, stdout } = reportDeps({
+    open: [{
+      number: 3, title: 'Verify: odds still correct', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z',
+      body: '## Check when\n2020-01-01\n',
+    }],
+  });
+  const code = await run(['report', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Verify checks overdue: 1 . #3/);
+});
+
+test('report: overdue Verify uses the local date, not UTC, for "today"', async () => {
+  const prevTZ = process.env.TZ;
+  process.env.TZ = 'Pacific/Kiritimati'; // UTC+14: 2026-09-25T12:00:00Z local-dates to 2026-09-26 there
+  try {
+    const { deps, stdout } = reportDeps({
+      open: [{
+        number: 3, title: 'Verify: odds still correct', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z',
+        body: '## Check when\n2026-09-25\n',
+      }],
+    });
+    const code = await run(['report', '--repo', REPO], deps);
+    assert.equal(code, EXIT_CODES.OK);
+    // Under UTC "today" (2026-09-25) this Check-when date would NOT be overdue (equal, not less);
+    // under the local "today" (2026-09-26 in this zone) it is overdue.
+    assert.match(stdout.text(), /Verify checks overdue: 1 . #3/);
+  } finally {
+    process.env.TZ = prevTZ;
+  }
+});
+
+test('report: flags an open parent whose children are all closed', async () => {
+  const { deps, stdout } = reportDeps({
+    open: [{
+      number: 4, title: 'Epic: relaunch', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z',
+      sub_issues_summary: { total: 2, completed: 2 },
+    }],
+  });
+  const code = await run(['report', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Open parents whose children are all closed: 1 . #4/);
+});
+
+test('report: detects a legacy tracker file at the repo root', async () => {
+  const { deps, stdout } = reportDeps({ legacyFile: 'TASKS.md' });
+  const code = await run(['report', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Legacy trackers present: TASKS\.md/);
+});
+
+test('report: excludes a closed issue whose updated_at is recent but closed_at is old (7d window uses closed_at)', async () => {
+  const { deps, stdout } = reportDeps({
+    open: [],
+    closed: [{
+      number: 20, title: 'old work', labels: [{ name: 'type:bug' }], state_reason: 'completed',
+      closed_at: '2026-08-01T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '## Acceptance criteria\n- [ ] AC1: x\n',
+    }],
+  });
+  const code = await run(['report', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Closed as done \(last 7d\) with an AC lacking verified evidence: 0/);
+});
+
+test('report: a PR title containing #4242 does not satisfy an issue #42 reference (word boundary)', async () => {
+  const closedIssue = {
+    number: 42, title: 'work', labels: [{ name: 'type:bug' }], state_reason: 'completed',
+    closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '## Acceptance criteria\n- [ ] AC1: x\n',
+  };
+  const { deps, stdout } = makeDeps();
+  deps.gh = routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
+      { body: `Log · verified: AC1: https://github.com/${REPO}/pull/9`, created_at: '2026-09-24T00:00:00Z' },
+    ])],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/9`, okJson({ merged_at: '2026-09-23T00:00:00Z', title: 'Fix #4242 typo', body: '' })],
+  ]);
+  const code = await run(['report', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  const text = stdout.text();
+  assert.match(text, /Evidence that doesn't belong: 1/);
+  assert.match(text, /PR #9: does not reference #42/);
+});
+
+test('report: checks every PR link cited in a verified comment, not just the first', async () => {
+  const closedIssue = {
+    number: 42, title: 'work', labels: [{ name: 'type:bug' }], state_reason: 'completed',
+    closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '## Acceptance criteria\n- [ ] AC1: x\n- [ ] AC2: y\n',
+  };
+  const { deps, stdout } = makeDeps();
+  deps.gh = routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
+      { body: `Log · verified: AC1: https://github.com/${REPO}/pull/5\nAC2: https://github.com/${REPO}/pull/6`, created_at: '2026-09-24T00:00:00Z' },
+    ])],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/5`, okJson({ merged_at: '2026-09-23T00:00:00Z', title: 'Fix #42', body: '' })],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/6`, okJson({ merged_at: null, title: 'Fix #42', body: '' })],
+  ]);
+  const code = await run(['report', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /PR #6: not merged/);
+});
+
+test('report: matches a PR link case-insensitively', async () => {
+  const closedIssue = {
+    number: 42, title: 'work', labels: [{ name: 'type:bug' }], state_reason: 'completed',
+    closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '## Acceptance criteria\n- [ ] AC1: x\n',
+  };
+  const { deps, stdout } = makeDeps();
+  deps.gh = routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
+      { body: `Log · verified: AC1: https://GitHub.COM/${REPO}/PULL/7`, created_at: '2026-09-24T00:00:00Z' },
+    ])],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/7`, okJson({ merged_at: null, title: '', body: '' })],
+  ]);
+  const code = await run(['report', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /PR #7: not merged/);
+});
+
+test('report: lists open issues whose active claim has been quiet for staleClaimDays+ days', async () => {
+  const { deps, stdout } = makeDeps();
+  deps.gh = routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([
+      { number: 8, title: 'quiet work', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' },
+    ])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([
+      { body: 'Log · claimed: someone · repo', created_at: '2026-09-15T00:00:00Z' },
+    ])],
+  ]);
+  const code = await run(['report', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Claimed but quiet 3\+ days: 1 . #8\(10d\)/);
+});
+
+test('report: does not list an open issue whose claim was released by a handoff', async () => {
+  const { deps, stdout } = makeDeps();
+  deps.gh = routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([
+      { number: 8, title: 'quiet work', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' },
+    ])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([
+      { body: 'Log · claimed: someone · repo', created_at: '2026-09-10T00:00:00Z' },
+      { body: 'Log · handoff: stopped here, next up X, no uncommitted work', created_at: '2026-09-11T00:00:00Z' },
+    ])],
+  ]);
+  const code = await run(['report', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Claimed but quiet 3\+ days: 0/);
+});
+
+test('report: never checks or prints criteria-changed-after-claim (the GraphQL check was removed)', async () => {
+  const { deps, stdout } = reportDeps({ open: [], closed: [] });
+  const code = await run(['report', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.doesNotMatch(stdout.text(), /Criteria changed after claim/);
+});
+
+test('report --json: excludes criteriaChangedAfterClaim and includes claimedButQuiet', async () => {
+  const { deps, stdout } = reportDeps({ open: [], closed: [] });
+  const code = await run(['report', '--repo', REPO, '--json'], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  const data = JSON.parse(stdout.text());
+  assert.ok(!('criteriaChangedAfterClaim' in data));
+  assert.ok('claimedButQuiet' in data);
+});
+
+test('report: never issues a write command or a graphql call', async () => {
+  const { deps, calls } = reportDeps({
+    open: [{ number: 1, title: 'a', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z', body: 'Possible duplicates: #2' }],
+    closed: [],
+  });
+  const code = await run(['report', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  for (const args of calls) {
+    assert.ok(!isCmd(args, 'issue', 'create'), `unexpected write: ${args.join(' ')}`);
+    assert.ok(!isCmd(args, 'issue', 'edit'), `unexpected write: ${args.join(' ')}`);
+    assert.ok(!isCmd(args, 'issue', 'close'), `unexpected write: ${args.join(' ')}`);
+    assert.ok(!isCmd(args, 'issue', 'comment'), `unexpected write: ${args.join(' ')}`);
+    assert.ok(!isCmd(args, 'label', 'create'), `unexpected write: ${args.join(' ')}`);
+    assert.ok(!(args.includes('-X') && ['POST', 'PATCH', 'DELETE'].includes(args[args.indexOf('-X') + 1])), `unexpected write: ${args.join(' ')}`);
+    assert.ok(!(args[0] === 'api' && args[1] === 'graphql'), `unexpected graphql call: ${args.join(' ')}`);
+  }
+});
+
+test('report: the API call cap stops further lookups and reports the truncation', async () => {
+  const openIssues = Array.from({ length: 70 }, (_, i) => ({
+    number: i + 1, title: `t${i}`, labels: [], created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+  }));
+  const { deps, stdout } = makeDeps();
+  deps.gh = routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson(openIssues)],
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([])],
+    emptyComments,
+  ]);
+  const code = await run(['report', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.ok(deps.gh.calls.length <= 61, `expected calls capped near 60, got ${deps.gh.calls.length}`);
+  assert.match(stdout.text(), /API call cap reached/);
+});
+
+// =============================================================================
+// setup
+// =============================================================================
+
+test('setup: creates only the labels that do not already exist', async () => {
+  const created = [];
+  const { deps } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].startsWith('repos/') && a[1].includes('/labels'), okJson([{ name: 'type:bug' }])],
+      [(a) => isCmd(a, 'label', 'create'), (a) => { created.push(a[2]); return { status: 0, stdout: '', stderr: '' }; }],
+    ]),
+  });
+  const code = await run(['setup', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.ok(!created.includes('type:bug'), 'must not recreate an existing label');
+  assert.ok(created.includes('type:change'));
+  assert.ok(created.includes('needs:owner'));
+  assert.equal(created.length, 6);
+});
+
+test('setup: never overwrites an existing issue template file', async () => {
+  const { deps, repoDir } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('/labels'), okJson(require_all_labels())],
+    ]),
+  });
+  const templateDir = join(repoDir, '.github', 'ISSUE_TEMPLATE');
+  fs.mkdirSync(templateDir, { recursive: true });
+  fs.writeFileSync(join(templateDir, 'bug.md'), 'SENTINEL — do not touch');
+  const code = await run(['setup', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.equal(fs.readFileSync(join(templateDir, 'bug.md'), 'utf8'), 'SENTINEL — do not touch');
+  assert.ok(fs.existsSync(join(templateDir, 'change.md')), 'a missing template should still be created');
+});
+
+test('setup --dry-run: writes no files and calls gh only for the read-only labels lookup', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('/labels'), okJson([])]]),
+  });
+  const code = await run(['setup', '--repo', REPO, '--dry-run'], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /label create/);
+  const templateDir = join(repoDir, '.github', 'ISSUE_TEMPLATE');
+  assert.ok(!fs.existsSync(templateDir), 'setup --dry-run must not write any template files');
+});
+
+function require_all_labels() {
+  return [
+    { name: 'type:bug' }, { name: 'type:change' }, { name: 'type:task' }, { name: 'type:epic' },
+    { name: 'priority:P0' }, { name: 'priority:P1' }, { name: 'needs:owner' },
+  ];
+}
+
+// =============================================================================
+// help
+// =============================================================================
+
+test('help: prints commands, flags and exit codes and never calls gh', async () => {
+  const { deps, stdout } = makeDeps({ gh: routerGh([]) });
+  let called = false;
+  deps.gh = () => { called = true; return { status: 0, stdout: '', stderr: '' }; };
+  const code = await run(['help'], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  const text = stdout.text();
+  assert.match(text, /Commands:/);
+  assert.match(text, /new <kind>/);
+  assert.match(text, /claim <N>/);
+  assert.match(text, /link <N>/);
+  assert.match(text, /Exit codes:/);
+  assert.match(text, /5 internal error/);
+  assert.equal(called, false);
+});
+
+test('--help anywhere in argv prints help instead of running the command', async () => {
+  const { deps, stdout } = makeDeps({ gh: routerGh([]) });
+  const code = await run(['new', 'bug', 'title', '--help'], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Commands:/);
+});
+
+// =============================================================================
+// internal errors
+// =============================================================================
+
+test('an unexpected internal error exits 5, not 1', async () => {
+  const { deps, stderr } = makeDeps({ gh: routerGh([]) });
+  deps.cwd = () => { throw new Error('boom'); };
+  const code = await run(['setup', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INTERNAL_ERROR);
+  const text = stderr.text();
+  assert.match(text, /internal error/);
+  assert.match(text, MSG_SHAPE);
+});
+
+// =============================================================================
+// parseArgv value-flag validation (BLOCKER item 1)
+// =============================================================================
+
+const malformedFlagCases = [
+  { name: 'claim: --repo value looks like another flag', argv: ['claim', '5', '--repo', '--dry-run'] },
+  { name: 'log: --repo value is missing', argv: ['log', '5', 'finding', 'text', '--repo'] },
+  { name: 'close --done: --done value is missing', argv: ['close', '5', '--done', '--dry-run'] },
+  { name: 'close --done: --done value is empty', argv: ['close', '5', '--done', '', '--dry-run'] },
+  { name: 'close --not-planned: --why value is empty', argv: ['close', '5', '--not-planned', '--why', '', '--dry-run'] },
+  { name: 'close --duplicate-of: value looks like another flag', argv: ['close', '5', '--duplicate-of', '--dry-run'] },
+  { name: 'setup: --repo value looks like another flag', argv: ['setup', '--repo', '--dry-run'] },
+  { name: 'link: --parent value is missing', argv: ['link', '5', '--parent', '--dry-run'] },
+];
+
+for (const { name, argv } of malformedFlagCases) {
+  test(`parseArgv: ${name} is a usage error and makes no gh call at all`, async () => {
+    const { deps } = makeDeps();
+    deps.gh = () => { throw new Error('gh must not be called when the command line itself is malformed'); };
+    const code = await run(argv, deps);
+    assert.equal(code, EXIT_CODES.USAGE_ERROR);
+  });
+}
+
+// =============================================================================
+// usage errors
+// =============================================================================
+
+const usageCases = [
+  { name: 'unknown command', argv: ['bogus'] },
+  { name: 'unknown kind', argv: ['new', 'nope', 'a title', '--repo', REPO] },
+  { name: 'missing title', argv: ['new', 'bug', '', '--repo', REPO] },
+  { name: 'bad priority', argv: ['new', 'bug', 'a title', '--priority', 'P9', '--repo', REPO] },
+  { name: 'claim with no issue number', argv: ['claim', 'abc', '--repo', REPO] },
+  { name: 'log with unknown event', argv: ['log', '5', 'claimed', 'text', '--repo', REPO] },
+  { name: 'log with no text', argv: ['log', '5', 'finding', '', '--repo', REPO] },
+  { name: 'close with two reasons', argv: ['close', '5', '--done', 'x', '--duplicate-of', '2', '--repo', REPO] },
+  { name: 'close with no reason', argv: ['close', '5', '--repo', REPO] },
+  { name: 'link with no relation', argv: ['link', '5', '--repo', REPO] },
+];
+
+for (const { name, argv } of usageCases) {
+  test(`usage error: ${name} exits 2 with the standard message shape`, async () => {
+    const { deps, stderr } = makeDeps({ gh: routerGh([]) });
+    const code = await run(argv, deps);
+    assert.equal(code, EXIT_CODES.USAGE_ERROR);
+    assert.match(stderr.text(), MSG_SHAPE);
+  });
+}

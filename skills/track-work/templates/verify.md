@@ -1,0 +1,19 @@
+---
+name: Verify (deferred check)
+about: A check that can only happen later — after the next run, event or real traffic
+title: "Verify: "
+labels: ["type:task"]
+required: ["What to confirm", "Check when", "How to check"]
+---
+
+## What to confirm
+<the success or acceptance criterion this proves, with a link to its issue>
+
+## Check when
+<YYYY-MM-DD, or a recognisable event such as "the first production deploy after #N merges" — only a date gets flagged overdue>
+
+## How to check
+<exact command / URL / observation, and what "pass" looks like>
+
+## If it fails
+<file a bug linked to the original issue — the closed record stays as it was>

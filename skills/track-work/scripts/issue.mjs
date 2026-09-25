@@ -1,0 +1,1258 @@
+#!/usr/bin/env node
+// issue.mjs — zero-dependency GitHub issue CLI for the track-work skill.
+//
+// Usage:
+//   node issue.mjs new <kind> "<title>" [--parent N] [--blocked-by N,M] [--priority P0|P1]
+//                     [--body-file F] [--dry-run] [--repo O/R]
+//   node issue.mjs claim <N> [--as "<identity>"] [--dry-run] [--repo O/R]
+//   node issue.mjs log <N> <finding|handoff|verified|blocked> "<text>" [--dry-run] [--repo O/R]
+//   node issue.mjs close <N> --done "<text>" [--success "<text>"] [--deferred-to M] [--dry-run] [--repo O/R]
+//   node issue.mjs close <N> --not-planned --why "<text>" [--dry-run] [--repo O/R]
+//   node issue.mjs close <N> --duplicate-of M [--dry-run] [--repo O/R]
+//   node issue.mjs link <N> [--parent M] [--blocked-by M,K] [--dry-run] [--repo O/R]
+//   node issue.mjs report [--json] [--repo O/R]
+//   node issue.mjs setup [--dry-run] [--repo O/R]
+//   node issue.mjs help | --help
+//
+// All GitHub access goes through `gh`. Content gaps (missing sections, vague verification, ...)
+// are printed as advisory warnings and never stop a command — only bad arguments and real `gh`
+// failures do. Exit codes: 0 success · 1 `gh` failure · 2 usage error ·
+// 3 draft written, nothing filed (`new` with no --body-file) · 4 `claim` lost the race ·
+// 5 internal error.
+//
+// Exports `run(argv, deps)` so tests inject a fake `gh`/`git`/`fs`/clock/cwd/tmpdir/scriptPath — no
+// network access and no real `gh` or `git` calls happen in tests.
+
+import { spawnSync } from 'node:child_process';
+import * as nodeFs from 'node:fs';
+import * as os from 'node:os';
+import { join, dirname, basename, parse as parsePath } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+// --- Constants ---
+
+export const EXIT_CODES = { OK: 0, GH_FAILURE: 1, USAGE_ERROR: 2, DRAFT_WRITTEN: 3, CLAIM_LOST: 4, INTERNAL_ERROR: 5 };
+
+const LABELS = [
+  { name: 'type:bug', color: 'd73a4a', description: 'Something is broken or wrong' },
+  { name: 'type:change', color: 'a2eeef', description: 'A new capability, improvement, removal or refactor' },
+  { name: 'type:task', color: '7057ff', description: 'One unit of work an agent can pick up cold' },
+  { name: 'type:epic', color: '5319e7', description: 'A multi-issue initiative with a measurable outcome' },
+  { name: 'priority:P0', color: 'b60205', description: 'Live impact right now — drop other work' },
+  { name: 'priority:P1', color: 'd93f0b', description: 'Important, but not on fire' },
+  { name: 'needs:owner', color: 'fbca04', description: 'Blocked on a decision only the owner can make' },
+];
+
+const KINDS = {
+  bug: { template: 'bug.md', labels: ['type:bug'], titlePrefix: '' },
+  change: { template: 'change.md', labels: ['type:change'], titlePrefix: '' },
+  task: { template: 'task.md', labels: ['type:task'], titlePrefix: '' },
+  verify: { template: 'verify.md', labels: ['type:task'], titlePrefix: 'Verify: ' },
+  decide: { template: 'decide.md', labels: ['type:task', 'needs:owner'], titlePrefix: 'Decide: ' },
+  investigate: { template: 'investigate.md', labels: ['type:task'], titlePrefix: 'Investigate: ' },
+  epic: { template: 'epic.md', labels: ['type:epic'], titlePrefix: '' },
+};
+
+const LOG_EVENTS = new Set(['finding', 'handoff', 'verified', 'blocked']);
+const STOPWORDS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'for', 'is', 'are',
+  'with', 'this', 'that', 'it', 'be', 'as', 'at', 'by', 'from',
+]);
+const LEGACY_TRACKER_PATHS = [
+  '.tasks', 'tasks', 'TASKS.md', '.pm', join('.claude', 'tasks-system'), join('.claude', 'TASKS.md'),
+];
+const DEFAULT_SETTINGS = { openIssueBudget: 100, automationTitlePrefixes: [], staleClaimDays: 3 };
+const VALUE_FLAGS = new Set([
+  '--parent', '--blocked-by', '--priority', '--body-file', '--repo',
+  '--done', '--deferred-to', '--why', '--duplicate-of', '--as', '--success',
+]);
+const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned']);
+const REPORT_API_CALL_CAP = 60;
+const DAY = 86400000;
+
+const SKILL_TEMPLATES_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'templates');
+
+// --- Small utilities ---
+
+function print(stream, text) {
+  stream.write(text + '\n');
+}
+
+function stripTrailingDots(s) {
+  return String(s).replace(/\.+$/, '');
+}
+
+function msg(what, why, fix) {
+  return `issue.mjs: ${stripTrailingDots(what)}. ${stripTrailingDots(why)}. Fix: ${stripTrailingDots(fix)}.`;
+}
+
+function printUsage(deps, what, why, fix) {
+  print(deps.stderr, msg(what, why, fix));
+}
+
+function shQuote(arg) {
+  const s = String(arg);
+  if (/^[A-Za-z0-9_\-.,:/@=]+$/.test(s)) return s;
+  return `'${s.replace(/'/g, `'\\''`)}'`;
+}
+
+function shJoin(args) {
+  return args.map(shQuote).join(' ');
+}
+
+function printDryRun(deps, commandArrays) {
+  print(deps.stdout, 'issue.mjs: --dry-run, nothing was written. These commands would run:');
+  for (const args of commandArrays) print(deps.stdout, `  gh ${shJoin(args)}`);
+}
+
+function parseJson(text, fallback) {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return fallback;
+  }
+}
+
+function parseIssueNumber(raw) {
+  if (raw === undefined || !/^\d+$/.test(raw)) return null;
+  return parseInt(raw, 10);
+}
+
+function isNumeric(raw) {
+  return /^\d+$/.test(String(raw));
+}
+
+function isNumericList(raw) {
+  const parts = String(raw).split(',').map((s) => s.trim());
+  return parts.length > 0 && parts.every((p) => /^\d+$/.test(p));
+}
+
+function escapeRegex(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function localDateString(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+// --- Argument parsing ---
+
+function parseArgv(argv) {
+  const positional = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const tok = argv[i];
+    if (tok.startsWith('--')) {
+      if (VALUE_FLAGS.has(tok)) {
+        const val = argv[i + 1];
+        if (val === undefined || val.startsWith('--') || val === '') {
+          return { error: `'${tok}' needs a value` };
+        }
+        flags[tok.slice(2)] = val;
+        i++;
+      } else if (BOOL_FLAGS.has(tok)) {
+        flags[tok.slice(2)] = true;
+      } else {
+        return { error: `unknown flag '${tok}'` };
+      }
+    } else {
+      positional.push(tok);
+    }
+  }
+  return { positional, flags };
+}
+
+// --- gh command execution and failure reporting ---
+
+function reportGhFailure(deps, args, result) {
+  const stderrText = (result.stderr || '').trim();
+  let hint = 'run `gh auth status` to confirm you are signed in, then retry';
+  if (/label.*(not found|does not exist)|could not find label/i.test(stderrText)) {
+    hint = 'run `issue.mjs setup` to create the missing labels';
+  } else if (/(404|could not resolve to an issue|not found)/i.test(stderrText)) {
+    hint = 'check the issue number and --repo owner/name';
+  } else if (/not a git repository/i.test(stderrText)) {
+    hint = 'pass --repo owner/name';
+  } else if (/(not logged in|authentication|credentials)/i.test(stderrText)) {
+    hint = 'run `gh auth status`';
+  } else if (/(403|429|rate limit|secondary rate)/i.test(stderrText)) {
+    hint = 'wait a few minutes and retry';
+  }
+  print(deps.stderr, msg('a GitHub command failed', 'the action could not be completed', hint));
+  print(deps.stderr, `  Command: gh ${shJoin(args)}`);
+  if (stderrText) print(deps.stderr, `  gh said: ${stderrText}`);
+}
+
+function execGh(deps, args, opts) {
+  const r = deps.gh(args, opts);
+  if (r.status !== 0) {
+    reportGhFailure(deps, args, r);
+    return null;
+  }
+  return r;
+}
+
+function resolveRepo(flags, deps) {
+  if (flags.repo) return { ok: true, repo: flags.repo };
+  const args = ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'];
+  const r = deps.gh(args);
+  if (r.status !== 0) return { ok: false, args, result: r };
+  return { ok: true, repo: r.stdout.trim() };
+}
+
+// Resolves --repo (or `gh repo view`) and reports a GH_FAILURE on the caller's behalf.
+// Returns the repo string, or null after already printing the failure.
+function repoOrFail(flags, deps) {
+  const r = resolveRepo(flags, deps);
+  if (r.ok) return r.repo;
+  reportGhFailure(deps, r.args, r.result);
+  return null;
+}
+
+// --- Repo root / repo settings / templates ---
+
+function findRepoRoot(deps) {
+  let dir = deps.cwd();
+  const { root } = parsePath(dir);
+  for (;;) {
+    if (deps.fs.existsSync(join(dir, '.git'))) return dir;
+    if (dir === root) return deps.cwd();
+    dir = dirname(dir);
+  }
+}
+
+function loadRepoSettings(deps, repoRoot) {
+  const settingsPath = join(repoRoot, '.github', 'track-work.json');
+  if (!deps.fs.existsSync(settingsPath)) return { ...DEFAULT_SETTINGS };
+  try {
+    const parsed = JSON.parse(deps.fs.readFileSync(settingsPath, 'utf8'));
+    return {
+      openIssueBudget: typeof parsed.openIssueBudget === 'number' ? parsed.openIssueBudget : DEFAULT_SETTINGS.openIssueBudget,
+      automationTitlePrefixes: Array.isArray(parsed.automationTitlePrefixes) ? parsed.automationTitlePrefixes : DEFAULT_SETTINGS.automationTitlePrefixes,
+      staleClaimDays: typeof parsed.staleClaimDays === 'number' ? parsed.staleClaimDays : DEFAULT_SETTINGS.staleClaimDays,
+    };
+  } catch {
+    print(deps.stdout, msg(
+      `.github/track-work.json is not valid JSON`,
+      'repo settings could not be read, so defaults are used',
+      'fix the JSON or remove the file'
+    ));
+    return { ...DEFAULT_SETTINGS };
+  }
+}
+
+function stripFrontMatter(text) {
+  if (!text.startsWith('---')) return text;
+  const lines = text.split('\n');
+  if (lines[0].trim() !== '---') return text;
+  let end = -1;
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i].trim() === '---') {
+      end = i;
+      break;
+    }
+  }
+  if (end === -1) return text;
+  return lines.slice(end + 1).join('\n').replace(/^\n+/, '');
+}
+
+// Parses the leading `---`-delimited YAML-ish front matter into a plain object. Only understands
+// simple `key: value` lines and `key: [...]` JSON arrays — everything else is kept as a raw string
+// (or skipped). Unknown keys are tolerated on purpose: a repo's own template may carry extra fields.
+function parseFrontMatter(text) {
+  if (!text.startsWith('---')) return {};
+  const lines = text.split('\n');
+  if (lines[0].trim() !== '---') return {};
+  let end = -1;
+  for (let i = 1; i < lines.length; i++) {
+    if (lines[i].trim() === '---') {
+      end = i;
+      break;
+    }
+  }
+  if (end === -1) return {};
+  const result = {};
+  for (const line of lines.slice(1, end)) {
+    const m = line.match(/^([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$/);
+    if (!m) continue;
+    const key = m[1];
+    let val = m[2].trim();
+    if (/^\[.*\]$/.test(val)) {
+      const parsed = parseJson(val, null);
+      if (parsed !== null) val = parsed;
+    } else if (/^".*"$/.test(val)) {
+      val = val.slice(1, -1);
+    }
+    result[key] = val;
+  }
+  return result;
+}
+
+function resolveTemplatePath(kind, repoRoot, deps) {
+  const file = KINDS[kind].template;
+  const repoTemplate = join(repoRoot, '.github', 'ISSUE_TEMPLATE', file);
+  if (deps.fs.existsSync(repoTemplate)) return repoTemplate;
+  return join(SKILL_TEMPLATES_DIR, file);
+}
+
+// Reads the `required:` front-matter array off whichever template file `new`/`link` would actually
+// use (the repo's own copy once one exists, else the skill's). No hard-coded fallback list: once a
+// template drops its `required:` field, that section stops being lint-required — the repo owns it.
+function requiredHeadingsFor(kind, repoRoot, deps) {
+  const templatePath = resolveTemplatePath(kind, repoRoot, deps);
+  const raw = deps.fs.readFileSync(templatePath, 'utf8');
+  const fm = parseFrontMatter(raw);
+  return Array.isArray(fm.required) ? fm.required : [];
+}
+
+function findLegacyTrackers(deps, repoRoot) {
+  return LEGACY_TRACKER_PATHS.filter((p) => deps.fs.existsSync(join(repoRoot, p)));
+}
+
+// --- Body parsing and linting ---
+
+function parseSections(body) {
+  const lines = (body || '').split('\n');
+  const sections = {};
+  let current = null;
+  for (const line of lines) {
+    const m = line.match(/^##\s+(.+?)\s*$/);
+    if (m) {
+      current = m[1].trim();
+      sections[current] = [];
+    } else if (current !== null) {
+      sections[current].push(line);
+    }
+  }
+  for (const k of Object.keys(sections)) sections[k] = sections[k].join('\n').trim();
+  return sections;
+}
+
+// A section counts as unfilled if it is empty, OR if any of its lines still carries a template
+// placeholder — a run of 3+ non-angle-bracket characters wrapped in `< >`. Real prose can sit
+// alongside a leftover placeholder line and this still flags it: the placeholder was never replaced.
+function isEmptyOrPlaceholder(content) {
+  const t = (content || '').trim();
+  if (!t) return true;
+  return t.split('\n').some((line) => /<[^<>\n]{3,}>/.test(line));
+}
+
+function handoffHint(word) {
+  if (word === 'stopped') return "say exactly what you stopped doing";
+  if (word === 'next') return 'say what to do next';
+  return 'say what uncommitted work, if any, is sitting in the tree';
+}
+
+function verifyHint(n, ac) {
+  return `run "issue.mjs log ${n} verified 'AC${ac}: <url>'" first, or close with --deferred-to <issue>`;
+}
+
+function lintBody(kind, required, bodyText, flags) {
+  const gaps = [];
+  const sections = parseSections(bodyText);
+
+  for (const heading of required) {
+    const content = sections[heading];
+    if (content === undefined) {
+      gaps.push({
+        what: `the '${heading}' section is missing`,
+        fix: `add a '## ${heading}' heading with real content`,
+        example: `## ${heading}\n<fill this in>`,
+      });
+      continue;
+    }
+    if (isEmptyOrPlaceholder(content)) {
+      gaps.push({
+        what: `'${heading}' still has the template placeholder (or is empty)`,
+        fix: `replace the <...> placeholder under '## ${heading}' with real content`,
+        example: `## ${heading}\nActual details go here, not the <angle-bracket> hint.`,
+      });
+    }
+  }
+
+  if (required.includes('Acceptance criteria') && sections['Acceptance criteria'] !== undefined) {
+    for (const rawLine of sections['Acceptance criteria'].split('\n')) {
+      const line = rawLine.trim();
+      if (!line.startsWith('- [')) continue;
+      if (!/^- \[[ xX]\] AC\d+:/.test(line)) {
+        gaps.push({
+          what: `an acceptance-criteria line is not numbered: "${line}"`,
+          fix: 'use the form `- [ ] AC<n>: <text>`',
+          example: '- [ ] AC1: the fix stops the crash on reload',
+        });
+      }
+    }
+  }
+
+  if (required.includes('Verification') && sections['Verification'] !== undefined) {
+    const v = sections['Verification'].trim();
+    if (v.length < 15 || /^(test it|check it)\.?$/i.test(v)) {
+      gaps.push({
+        what: "'Verification' is too vague to act on",
+        fix: 'name the exact command, URL or check that proves it',
+        example: 'run `npm test -- odds.spec.js` and confirm it passes',
+      });
+    }
+  }
+
+  if (flags && flags.priority === 'P0' && required.includes('Impact')) {
+    if (isEmptyOrPlaceholder(sections['Impact'])) {
+      gaps.push({
+        what: "priority:P0 was requested but 'Impact' is empty",
+        fix: 'describe who is affected right now, or drop --priority P0',
+        example: 'Every checkout on the odds page shows "coming soon" since 14:00 UTC.',
+      });
+    }
+  }
+
+  if (kind === 'verify' && sections['Check when'] !== undefined) {
+    if (!/\d{4}-\d{2}-\d{2}/.test(sections['Check when'])) {
+      gaps.push({
+        what: "'Check when' has no date",
+        fix: 'write a date (YYYY-MM-DD) or a recognisable event such as "the first production deploy after #N merges" — only a date gets flagged overdue',
+        example: '## Check when\n2026-10-02\n(or: the first production deploy after #42 merges)',
+      });
+    }
+  }
+
+  return gaps;
+}
+
+function formatGapsReport(file, gaps) {
+  if (gaps.length === 0) return '';
+  const lines = [msg(
+    `${gaps.length} gap${gaps.length === 1 ? '' : 's'} found in ${file}`,
+    'advisory — the issue will still be filed',
+    'see each item below'
+  )];
+  gaps.forEach((g, i) => {
+    lines.push(`  ${i + 1}. ${g.what}`);
+    lines.push(`     Fix: ${g.fix}`);
+    if (g.example) lines.push(`     Example: ${g.example}`);
+  });
+  return lines.join('\n');
+}
+
+function significantWords(title) {
+  const cleaned = title.toLowerCase().replace(/^(verify|decide|investigate):\s*/i, '');
+  const words = cleaned.split(/[^a-z0-9]+/i).filter(Boolean);
+  const significant = words.filter((w) => w.length > 2 && !STOPWORDS.has(w));
+  return (significant.length ? significant : words).slice(0, 6);
+}
+
+function duplicateQuery(repo, title) {
+  const words = significantWords(title);
+  return `repo:${repo} is:issue in:title ${words.length ? words.join(' ') : title}`;
+}
+
+// --- Acceptance-criteria / evidence helpers (shared by `close` and `report`) ---
+
+function extractACNumbers(body) {
+  const set = new Set();
+  const re = /^- \[[ xX]\] AC(\d+):/gm;
+  let m;
+  while ((m = re.exec(body || ''))) set.add(m[1]);
+  return set;
+}
+
+function extractVerifiedEvidence(comments) {
+  const verifiedACs = new Set();
+  const verifiedComments = [];
+  for (const c of comments) {
+    const body = c.body || '';
+    if (!body.startsWith('Log · verified')) continue;
+    let matched = false;
+    for (const line of body.split('\n')) {
+      const m = line.match(/AC(\d+)/);
+      // "AC2 partly: …" or "AC2 ✘ …" records a known gap, so it is not evidence the criterion is met.
+      const gap = /AC\d+\s*(partly|✘)/i.test(line);
+      if (m && !gap && /https?:\/\/\S+/.test(line)) {
+        verifiedACs.add(m[1]);
+        matched = true;
+      }
+    }
+    if (matched) verifiedComments.push(c);
+  }
+  return { verifiedACs, verifiedComments };
+}
+
+function labelName(l) {
+  return typeof l === 'string' ? l : (l && l.name) || '';
+}
+function hasLabel(issue, name) {
+  return (issue.labels || []).some((l) => labelName(l) === name);
+}
+
+// --- Backlog counting (shared by `new`, `close` and `report` so they never disagree) ---
+
+function isTrackedIssue(it) {
+  return !it.pull_request;
+}
+function isAutomationIssue(it, settings) {
+  return settings.automationTitlePrefixes.some((p) => (it.title || '').startsWith(p));
+}
+function countedOpenIssues(items, settings) {
+  return items.filter(isTrackedIssue).filter((it) => !isAutomationIssue(it, settings));
+}
+
+function backlogStatusLine(n, budget) {
+  const diff = n - budget;
+  const status = diff > 0 ? `over by ${diff}` : diff < 0 ? `under by ${-diff}` : 'at budget';
+  return { diff, status };
+}
+
+// Fetches the exact same open-issue count `report` computes. Returns null on a `gh` failure.
+function fetchOpenBacklogCount(deps, repo, settings) {
+  const args = ['api', `repos/${repo}/issues?state=open&per_page=100`, '--paginate'];
+  const r = deps.gh(args);
+  if (r.status !== 0) return null;
+  return countedOpenIssues(parseJson(r.stdout, []), settings).length;
+}
+
+function printBacklogLine(deps, repo, settings) {
+  const n = fetchOpenBacklogCount(deps, repo, settings);
+  if (n === null) {
+    print(deps.stdout, msg('the backlog line could not be computed', 'the open-issue count could not be fetched', 'run `issue.mjs report` to retry'));
+    return;
+  }
+  const { status } = backlogStatusLine(n, settings.openIssueBudget);
+  print(deps.stdout, `Backlog: ${n} open · budget ${settings.openIssueBudget} (${status})`);
+}
+
+// --- Claim identity / staleness (shared by `claim` and `report`) ---
+
+function computeIdentity(flags, deps) {
+  if (flags.as) return flags.as;
+  const branchResult = deps.git(['rev-parse', '--abbrev-ref', 'HEAD']);
+  const topResult = deps.git(['rev-parse', '--show-toplevel']);
+  if (branchResult.status !== 0 || topResult.status !== 0) {
+    return `no branch · ${basename(deps.cwd())}`;
+  }
+  const branch = branchResult.stdout.trim() || 'no branch';
+  const top = topResult.stdout.trim();
+  return `${branch} · ${basename(top)}`;
+}
+
+function claimIdentityFromBody(body) {
+  const m = (body || '').match(/^Log · claimed: (.+)$/);
+  if (!m) return null;
+  return m[1].replace(/ \(took over a claim quiet since [^)]+\)$/, '');
+}
+
+// Returns null when the issue has no active (unreleased) claim, else
+// { identity, earliest (the claim comment), lastCommentAt (ms epoch) }.
+function activeClaimStatus(comments) {
+  const handoffs = comments.filter((c) => (c.body || '').startsWith('Log · handoff'));
+  const lastHandoffTime = handoffs.length ? new Date(handoffs[handoffs.length - 1].created_at).getTime() : -Infinity;
+  const claims = comments
+    .filter((c) => (c.body || '').startsWith('Log · claimed'))
+    .filter((c) => new Date(c.created_at).getTime() > lastHandoffTime)
+    .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+  if (!claims.length) return null;
+  const earliest = claims[0];
+  const lastCommentAt = comments.reduce((max, c) => Math.max(max, new Date(c.created_at).getTime()), 0);
+  return { identity: claimIdentityFromBody(earliest.body), earliest, lastCommentAt };
+}
+
+// --- Command line reconstruction (for the `new` draft's "Re-run" line) ---
+
+function reconstructFlags(flags, skip) {
+  const parts = [];
+  for (const [k, v] of Object.entries(flags)) {
+    if (skip.has(k)) continue;
+    if (v === true) parts.push(`--${k}`);
+    else parts.push(`--${k}`, String(v));
+  }
+  return parts;
+}
+
+// --- Commands ---
+
+function cmdNew(args, flags, deps) {
+  const [kind, title] = args;
+  if (!kind || !KINDS[kind]) {
+    printUsage(deps, `'${kind ?? ''}' is not a known issue kind`, 'each issue must use one of the defined templates',
+      `use one of: ${Object.keys(KINDS).join(', ')}`);
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  if (!title || !title.trim()) {
+    printUsage(deps, 'no title was given', 'GitHub issues need a title', `run \`issue.mjs new ${kind} "<title>"\``);
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  if (flags.priority && !['P0', 'P1'].includes(flags.priority)) {
+    printUsage(deps, `--priority '${flags.priority}' is not valid`, 'only P0 and P1 are defined priorities',
+      'pass --priority P0 or --priority P1');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  if (flags.parent !== undefined && !isNumeric(flags.parent)) {
+    printUsage(deps, `--parent '${flags.parent}' is not a valid issue number`, 'a parent link needs a numeric issue number',
+      'pass --parent <N>');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  if (flags['blocked-by'] !== undefined && !isNumericList(flags['blocked-by'])) {
+    printUsage(deps, `--blocked-by '${flags['blocked-by']}' is not a valid issue list`, 'each blocker needs a numeric issue number',
+      'pass --blocked-by <N> or --blocked-by <N,M>');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+
+  const repo = repoOrFail(flags, deps);
+  if (!repo) return EXIT_CODES.GH_FAILURE;
+  const repoRoot = findRepoRoot(deps);
+  const settings = loadRepoSettings(deps, repoRoot);
+  const kindDef = KINDS[kind];
+
+  let finalTitle = title.trim();
+  if (kindDef.titlePrefix) {
+    const already = finalTitle.slice(0, kindDef.titlePrefix.length).toLowerCase() === kindDef.titlePrefix.toLowerCase();
+    if (!already) finalTitle = kindDef.titlePrefix + finalTitle;
+  }
+
+  const dupArgs = ['api', '-X', 'GET', 'search/issues', '-f', `q=${duplicateQuery(repo, finalTitle)}`, '-f', 'per_page=5'];
+  const dupRaw = deps.gh(dupArgs);
+  let duplicates = [];
+  if (dupRaw.status === 0) {
+    const data = parseJson(dupRaw.stdout, { items: [] });
+    duplicates = (data.items || []).map((it) => ({ number: it.number, state: it.state, title: it.title }));
+    if (duplicates.length) {
+      print(deps.stdout, 'Possible duplicates found (not blocking):');
+      for (const d of duplicates) print(deps.stdout, `  #${d.number} [${d.state}] ${d.title}`);
+    }
+  } else {
+    print(deps.stdout, msg('the duplicate search failed', 'it only checks for existing issues, so filing continues without it',
+      'run `gh issue list --search "<title words>"` manually if duplicates matter here'));
+  }
+
+  if (!flags['body-file']) {
+    const templatePath = resolveTemplatePath(kind, repoRoot, deps);
+    const stripped = stripFrontMatter(deps.fs.readFileSync(templatePath, 'utf8'));
+    const draftPath = join(deps.tmpdir(), `track-work-${kind}-${deps.now().getTime()}.md`);
+    deps.fs.writeFileSync(draftPath, stripped);
+    print(deps.stdout, msg('draft written, nothing filed yet', 'fill in the template before it becomes a real issue',
+      `re-run with --body-file ${draftPath}`));
+    print(deps.stdout, `Draft: ${draftPath}`);
+    const reRunArgs = [deps.scriptPath(), 'new', kind, finalTitle, ...reconstructFlags(flags, new Set(['body-file', 'dry-run'])), '--body-file', draftPath];
+    print(deps.stdout, `Re-run: node ${shJoin(reRunArgs)}`);
+    return EXIT_CODES.DRAFT_WRITTEN;
+  }
+
+  let bodyText;
+  try {
+    bodyText = deps.fs.readFileSync(flags['body-file'], 'utf8');
+  } catch {
+    printUsage(deps, `--body-file '${flags['body-file']}' could not be read`, 'the issue body has to come from somewhere',
+      'check the path and try again');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+
+  const required = requiredHeadingsFor(kind, repoRoot, deps);
+  const gaps = lintBody(kind, required, bodyText, flags);
+  const gapsReport = formatGapsReport(flags['body-file'], gaps);
+  if (gapsReport) print(deps.stdout, gapsReport);
+
+  let finalBody = bodyText;
+  if (duplicates.length) {
+    finalBody = finalBody.replace(/\s*$/, '') + `\n\nPossible duplicates: ${duplicates.map((d) => '#' + d.number).join(' ')}\n`;
+  }
+  const createBodyPath = join(deps.tmpdir(), `track-work-${kind}-create-${deps.now().getTime()}.md`);
+  deps.fs.writeFileSync(createBodyPath, finalBody);
+
+  const labels = [...kindDef.labels];
+  if (flags.priority) labels.push(`priority:${flags.priority}`);
+
+  const createArgs = ['issue', 'create', '--repo', repo, '--title', finalTitle, '--body-file', createBodyPath, '--label', labels.join(',')];
+  if (flags.parent) createArgs.push('--parent', flags.parent);
+  if (flags['blocked-by']) createArgs.push('--blocked-by', flags['blocked-by']);
+
+  if (flags['dry-run']) {
+    printDryRun(deps, [createArgs]);
+    print(deps.stdout, `Body file kept: ${createBodyPath}`);
+    printBacklogLine(deps, repo, settings);
+    return EXIT_CODES.OK;
+  }
+
+  const created = execGh(deps, createArgs);
+  if (!created) return EXIT_CODES.GH_FAILURE;
+  try { deps.fs.unlinkSync(createBodyPath); } catch { /* best effort cleanup */ }
+  print(deps.stdout, created.stdout.trim());
+  printBacklogLine(deps, repo, settings);
+  return EXIT_CODES.OK;
+}
+
+function cmdClaim(args, flags, deps) {
+  const n = parseIssueNumber(args[0]);
+  if (n === null) {
+    printUsage(deps, `'${args[0] ?? ''}' is not a valid issue number`, 'claim needs a specific issue',
+      'run `issue.mjs claim <number>`');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+
+  const repo = repoOrFail(flags, deps);
+  if (!repo) return EXIT_CODES.GH_FAILURE;
+  const settings = loadRepoSettings(deps, findRepoRoot(deps));
+  const identity = computeIdentity(flags, deps);
+
+  const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate'];
+  const commentsResult = execGh(deps, commentsArgs);
+  if (!commentsResult) return EXIT_CODES.GH_FAILURE;
+  const comments = parseJson(commentsResult.stdout, []);
+  const active = activeClaimStatus(comments);
+
+  let body = `Log · claimed: ${identity}`;
+
+  if (active) {
+    if (active.identity === identity) {
+      print(deps.stdout, `#${n} is already claimed by you — carrying on.`);
+      return EXIT_CODES.OK;
+    }
+    const quietMs = deps.now().getTime() - active.lastCommentAt;
+    const staleMs = settings.staleClaimDays * DAY;
+    if (quietMs < staleMs) {
+      print(deps.stderr, msg(
+        `#${n} was already claimed by ${active.identity} at ${active.earliest.created_at}`,
+        'two agents working the same issue waste effort and can conflict',
+        `pick another issue, or wait until the claim is ${settings.staleClaimDays} days quiet and re-run claim`
+      ));
+      return EXIT_CODES.CLAIM_LOST;
+    }
+    const quietSince = localDateString(new Date(active.lastCommentAt));
+    print(deps.stdout, msg(
+      `the claim on #${n} by ${active.identity} (since ${active.earliest.created_at}) is quiet`,
+      `no comment since ${quietSince}, which is >= ${settings.staleClaimDays} days`,
+      'it is being taken over'
+    ));
+    body = `Log · claimed: ${identity} (took over a claim quiet since ${quietSince})`;
+  }
+
+  const commentArgs = ['issue', 'comment', String(n), '--repo', repo, '--body', body];
+  if (flags['dry-run']) {
+    printDryRun(deps, [commentArgs]);
+    return EXIT_CODES.OK;
+  }
+
+  const posted = execGh(deps, commentArgs);
+  if (!posted) return EXIT_CODES.GH_FAILURE;
+  print(deps.stdout, `Claimed #${n}: ${posted.stdout.trim()}`);
+  return EXIT_CODES.OK;
+}
+
+function lintLogText(event, text) {
+  const warnings = [];
+  const lower = text.toLowerCase();
+  if (event === 'handoff') {
+    for (const word of ['stopped', 'next', 'uncommitted']) {
+      if (!lower.includes(word)) {
+        warnings.push(msg(`the handoff doesn't mention "${word}"`,
+          'the next agent needs to know exactly where things stand', handoffHint(word)));
+      }
+    }
+  } else if (event === 'verified') {
+    for (const line of text.split('\n')) {
+      if (/AC\d+/.test(line) && !/https?:\/\/\S+/.test(line)) {
+        warnings.push(msg(`"${line.trim()}" names an AC but has no URL`,
+          'verified evidence without a link cannot be checked later',
+          'put the proof URL on the same line as the AC number'));
+      }
+    }
+  } else if (event === 'blocked') {
+    const mentionsExternal = /(waiting on|blocked by|depends on|pending|#\d+|https?:\/\/)/i.test(text);
+    if (!mentionsExternal) {
+      warnings.push(msg("the blocked note doesn't name what it's waiting on",
+        'a blocked entry with no named blocker cannot be chased down',
+        'say what outside thing it is waiting on (a PR, an owner decision, another issue)'));
+    }
+  }
+  return warnings;
+}
+
+function cmdLog(args, flags, deps) {
+  const [nRaw, event, text] = args;
+  const n = parseIssueNumber(nRaw);
+  if (n === null) {
+    printUsage(deps, `'${nRaw ?? ''}' is not a valid issue number`, 'log needs a specific issue',
+      'run `issue.mjs log <number> <event> "<text>"`');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  if (!LOG_EVENTS.has(event)) {
+    printUsage(deps, `'${event ?? ''}' is not a loggable event`,
+      "'claimed' goes through `issue.mjs claim`; only finding, handoff, verified and blocked are logged directly",
+      `use one of: ${[...LOG_EVENTS].join(', ')}`);
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  if (!text || !text.trim()) {
+    printUsage(deps, 'no text was given for this log entry', 'a log entry with no content helps nobody',
+      `run \`issue.mjs log ${n} ${event} "<text>"\``);
+    return EXIT_CODES.USAGE_ERROR;
+  }
+
+  for (const warning of lintLogText(event, text)) print(deps.stdout, warning);
+
+  const repo = repoOrFail(flags, deps);
+  if (!repo) return EXIT_CODES.GH_FAILURE;
+  const commentArgs = ['issue', 'comment', String(n), '--repo', repo, '--body', `Log · ${event}: ${text}`];
+
+  if (flags['dry-run']) {
+    printDryRun(deps, [commentArgs]);
+    return EXIT_CODES.OK;
+  }
+
+  const posted = execGh(deps, commentArgs);
+  if (!posted) return EXIT_CODES.GH_FAILURE;
+  print(deps.stdout, `Logged on #${n}: ${posted.stdout.trim()}`);
+  return EXIT_CODES.OK;
+}
+
+function cmdClose(args, flags, deps) {
+  const n = parseIssueNumber(args[0]);
+  if (n === null) {
+    printUsage(deps, `'${args[0] ?? ''}' is not a valid issue number`, 'close needs a specific issue',
+      'run `issue.mjs close <number> --done "<text>"` (or --not-planned --why, or --duplicate-of)');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  if (flags['duplicate-of'] !== undefined && !isNumeric(flags['duplicate-of'])) {
+    printUsage(deps, `--duplicate-of '${flags['duplicate-of']}' is not a valid issue number`,
+      'a duplicate link needs a numeric issue number', 'pass --duplicate-of <N>');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  if (flags['deferred-to'] !== undefined && !isNumeric(flags['deferred-to'])) {
+    printUsage(deps, `--deferred-to '${flags['deferred-to']}' is not a valid issue number`,
+      'a deferred check needs a numeric Verify issue number', 'pass --deferred-to <N>');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  if (flags.why !== undefined && !flags['not-planned']) {
+    printUsage(deps, '--why was given without --not-planned', '--why only makes sense when closing as not planned',
+      'add --not-planned, or drop --why');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+
+  const modeFlags = ['done', 'not-planned', 'duplicate-of'].filter((k) => flags[k] !== undefined);
+  if (modeFlags.length !== 1) {
+    printUsage(deps,
+      modeFlags.length === 0 ? 'no close reason was given' : `more than one close reason was given (${modeFlags.join(', ')})`,
+      'an issue can only be closed one way at a time',
+      'pass exactly one of: --done "<text>", --not-planned --why "<text>", or --duplicate-of <N>');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  if (flags['not-planned'] && !flags.why) {
+    printUsage(deps, '--not-planned was given without --why', 'closing as not planned needs a reason for the record',
+      'add --why "<original purpose and why it no longer applies>"');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+
+  const repo = repoOrFail(flags, deps);
+  if (!repo) return EXIT_CODES.GH_FAILURE;
+  const settings = loadRepoSettings(deps, findRepoRoot(deps));
+  const writeCommands = [];
+
+  if (flags.done !== undefined) {
+    const issueArgs = ['api', `repos/${repo}/issues/${n}`];
+    const issueResult = deps.gh(issueArgs);
+    if (issueResult.status !== 0) {
+      reportGhFailure(deps, issueArgs, issueResult);
+      return EXIT_CODES.GH_FAILURE;
+    }
+    const issue = parseJson(issueResult.stdout, {});
+    const requiredACs = extractACNumbers(issue.body || '');
+
+    const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate'];
+    const commentsResult = deps.gh(commentsArgs);
+    if (commentsResult.status !== 0) {
+      reportGhFailure(deps, commentsArgs, commentsResult);
+      return EXIT_CODES.GH_FAILURE;
+    }
+    const comments = parseJson(commentsResult.stdout, []);
+    const { verifiedACs, verifiedComments } = extractVerifiedEvidence(comments);
+
+    if (!flags['deferred-to']) {
+      for (const ac of requiredACs) {
+        if (!verifiedACs.has(ac)) {
+          print(deps.stdout, msg(`AC${ac} has no verified evidence linked`,
+            'closing without proof makes the record unreliable', verifyHint(n, ac)));
+        }
+      }
+    }
+
+    const hasSuccessSection = parseSections(issue.body || '')['Success criteria'] !== undefined;
+    if (!flags.success && !flags['deferred-to'] && hasSuccessSection) {
+      print(deps.stdout, msg('Success criteria not addressed',
+        'the issue defines success criteria but nothing here confirms them',
+        'add --success "..." or --deferred-to <Verify issue>'));
+    }
+
+    const evidenceLine = verifiedComments.length ? verifiedComments.map((c) => c.html_url).join(', ') : 'none recorded';
+    let closingBody = `Done: ${flags.done}\nEvidence: ${evidenceLine}`;
+    if (flags.success) closingBody += `\nSuccess check: ${flags.success}`;
+    writeCommands.push(
+      ['issue', 'comment', String(n), '--repo', repo, '--body', closingBody],
+      ['issue', 'close', String(n), '--repo', repo, '--reason', 'completed']
+    );
+  } else if (flags['not-planned']) {
+    writeCommands.push(
+      ['issue', 'comment', String(n), '--repo', repo, '--body', `Closed as not planned: ${flags.why}`],
+      ['issue', 'close', String(n), '--repo', repo, '--reason', 'not planned']
+    );
+  } else {
+    writeCommands.push(['issue', 'close', String(n), '--repo', repo, '--duplicate-of', flags['duplicate-of']]);
+  }
+
+  if (flags['dry-run']) {
+    printDryRun(deps, writeCommands);
+    printBacklogLine(deps, repo, settings);
+    return EXIT_CODES.OK;
+  }
+
+  for (const cmdArgs of writeCommands) {
+    const r = execGh(deps, cmdArgs);
+    if (!r) return EXIT_CODES.GH_FAILURE;
+  }
+  print(deps.stdout, `Closed #${n}.`);
+  printBacklogLine(deps, repo, settings);
+  return EXIT_CODES.OK;
+}
+
+function cmdLink(args, flags, deps) {
+  const n = parseIssueNumber(args[0]);
+  if (n === null) {
+    printUsage(deps, `'${args[0] ?? ''}' is not a valid issue number`, 'link needs a specific issue',
+      'run `issue.mjs link <number> --parent M` or `--blocked-by M,K`');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  if (flags.parent === undefined && flags['blocked-by'] === undefined) {
+    printUsage(deps, 'no relation was given', 'link needs at least one of --parent or --blocked-by',
+      'pass --parent <N> and/or --blocked-by <N,M>');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  if (flags.parent !== undefined && !isNumeric(flags.parent)) {
+    printUsage(deps, `--parent '${flags.parent}' is not a valid issue number`, 'a parent link needs a numeric issue number',
+      'pass --parent <N>');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  if (flags['blocked-by'] !== undefined && !isNumericList(flags['blocked-by'])) {
+    printUsage(deps, `--blocked-by '${flags['blocked-by']}' is not a valid issue list`, 'each blocker needs a numeric issue number',
+      'pass --blocked-by <N> or --blocked-by <N,M>');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+
+  const repo = repoOrFail(flags, deps);
+  if (!repo) return EXIT_CODES.GH_FAILURE;
+
+  const editArgs = ['issue', 'edit', String(n), '--repo', repo];
+  if (flags.parent) editArgs.push('--parent', flags.parent);
+  if (flags['blocked-by']) editArgs.push('--blocked-by', flags['blocked-by']);
+
+  if (flags['dry-run']) {
+    printDryRun(deps, [editArgs]);
+    return EXIT_CODES.OK;
+  }
+
+  const edited = execGh(deps, editArgs);
+  if (!edited) return EXIT_CODES.GH_FAILURE;
+  print(deps.stdout, `Linked #${n}.`);
+  return EXIT_CODES.OK;
+}
+
+function isVerifyOverdue(body, today) {
+  const checkWhen = parseSections(body)['Check when'];
+  if (!checkWhen) return false;
+  const m = checkWhen.match(/\d{4}-\d{2}-\d{2}/);
+  return Boolean(m) && m[0] < today;
+}
+
+function cmdReport(args, flags, deps) {
+  const repo = repoOrFail(flags, deps);
+  if (!repo) return EXIT_CODES.GH_FAILURE;
+  const repoRoot = findRepoRoot(deps);
+  const settings = loadRepoSettings(deps, repoRoot);
+
+  let calls = 0;
+  const truncated = new Set();
+  const callGh = (cmdArgs) => {
+    calls++;
+    return deps.gh(cmdArgs);
+  };
+
+  const openArgs = ['api', `repos/${repo}/issues?state=open&per_page=100`, '--paginate'];
+  const openResult = callGh(openArgs);
+  if (openResult.status !== 0) {
+    reportGhFailure(deps, openArgs, openResult);
+    return EXIT_CODES.GH_FAILURE;
+  }
+  const openIssues = countedOpenIssues(parseJson(openResult.stdout, []), settings);
+
+  const now = deps.now();
+  const nowMs = now.getTime();
+  const today = localDateString(now);
+
+  const n = openIssues.length;
+  const { status: backlogStatus } = backlogStatusLine(n, settings.openIssueBudget);
+
+  const waiting = openIssues.filter((it) => hasLabel(it, 'needs:owner'));
+  const p0Old = openIssues.filter((it) => hasLabel(it, 'priority:P0') && nowMs - new Date(it.created_at).getTime() > DAY);
+  const oldest = [...openIssues]
+    .sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
+    .slice(0, 3)
+    .map((it) => ({ number: it.number, title: it.title, ageDays: Math.floor((nowMs - new Date(it.created_at).getTime()) / DAY) }));
+  const stale = openIssues.filter((it) => nowMs - new Date(it.updated_at).getTime() > 30 * DAY);
+  const untyped = openIssues.filter((it) => !(it.labels || []).some((l) => labelName(l).startsWith('type:')));
+  const verifyOverdue = openIssues.filter((it) => (it.title || '').startsWith('Verify:') && isVerifyOverdue(it.body, today));
+  const flaggedDuplicates = openIssues.filter((it) => (it.body || '').includes('Possible duplicates:'));
+  const doneParents = openIssues.filter((it) => it.sub_issues_summary && it.sub_issues_summary.total > 0 && it.sub_issues_summary.completed === it.sub_issues_summary.total);
+
+  const sinceDate = new Date(nowMs - 7 * DAY).toISOString();
+  const closedArgs = ['api', `repos/${repo}/issues?state=closed&since=${sinceDate}&per_page=100`, '--paginate'];
+  const closedResult = callGh(closedArgs);
+  let recentlyClosed = [];
+  if (closedResult.status === 0) {
+    recentlyClosed = parseJson(closedResult.stdout, [])
+      .filter((it) => !it.pull_request)
+      .filter((it) => it.state_reason === 'completed')
+      .filter((it) => (it.labels || []).some((l) => labelName(l).startsWith('type:')))
+      // `since` filters on updated_at, not closed_at — a comment on an old closure would otherwise
+      // slip into "this week's" review, so re-check the actual close time here.
+      .filter((it) => it.closed_at && it.closed_at >= sinceDate)
+      .slice(0, 30);
+  } else {
+    truncated.add('closed-as-done review');
+  }
+
+  const acGaps = [];
+  const badEvidence = [];
+
+  for (const issue of recentlyClosed) {
+    if (calls >= REPORT_API_CALL_CAP) {
+      truncated.add('closed-as-done review');
+      break;
+    }
+    const requiredACs = extractACNumbers(issue.body || '');
+    const commentsResult = callGh(['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate']);
+    if (commentsResult.status !== 0) {
+      truncated.add('closed-as-done review');
+      continue;
+    }
+    const comments = parseJson(commentsResult.stdout, []);
+    const { verifiedACs, verifiedComments } = extractVerifiedEvidence(comments);
+    const missing = [...requiredACs].filter((ac) => !verifiedACs.has(ac));
+    if (missing.length) acGaps.push({ number: issue.number, missing });
+
+    const prNumbers = [];
+    const prRe = new RegExp(`github\\.com/${escapeRegex(repo)}/pull/(\\d+)`, 'gi');
+    for (const c of verifiedComments) {
+      let m;
+      while ((m = prRe.exec(c.body))) prNumbers.push(m[1]);
+    }
+    for (const prNum of prNumbers) {
+      if (calls >= REPORT_API_CALL_CAP) {
+        truncated.add('evidence check');
+        break;
+      }
+      const prResult = callGh(['api', `repos/${repo}/pulls/${prNum}`]);
+      if (prResult.status !== 0) continue;
+      const pr = parseJson(prResult.stdout, {});
+      const mentionsIssue = new RegExp(`#${issue.number}\\b`).test(`${pr.title || ''} ${pr.body || ''}`);
+      if (!pr.merged_at || !mentionsIssue) {
+        badEvidence.push({ issue: issue.number, pr: prNum, reason: !pr.merged_at ? 'not merged' : `does not reference #${issue.number}` });
+      }
+    }
+  }
+
+  const quietClaims = [];
+  for (const issue of openIssues) {
+    if (calls >= REPORT_API_CALL_CAP) {
+      truncated.add('quiet-claims review');
+      break;
+    }
+    const commentsResult = callGh(['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate']);
+    if (commentsResult.status !== 0) {
+      truncated.add('quiet-claims review');
+      continue;
+    }
+    const comments = parseJson(commentsResult.stdout, []);
+    const active = activeClaimStatus(comments);
+    if (!active) continue;
+    const ageDays = Math.floor((nowMs - active.lastCommentAt) / DAY);
+    if (ageDays >= settings.staleClaimDays) quietClaims.push({ number: issue.number, ageDays });
+  }
+
+  const legacyFound = findLegacyTrackers(deps, repoRoot);
+
+  const data = {
+    backlog: { open: n, budget: settings.openIssueBudget, status: backlogStatus },
+    waitingOnYou: waiting.map((i) => i.number),
+    p0OpenOver24h: p0Old.map((i) => i.number),
+    oldestOpen: oldest,
+    noActivity30dCount: stale.length,
+    untypedCount: untyped.length,
+    verifyOverdue: verifyOverdue.map((i) => i.number),
+    possibleDuplicatesFlagged: flaggedDuplicates.map((i) => i.number),
+    doneParents: doneParents.map((i) => i.number),
+    closedWithMissingEvidence: acGaps,
+    evidenceThatDoesNotBelong: badEvidence,
+    claimedButQuiet: quietClaims,
+    legacyTrackers: legacyFound,
+    truncatedSections: [...truncated],
+  };
+
+  if (flags.json) {
+    print(deps.stdout, JSON.stringify(data, null, 2));
+    return EXIT_CODES.OK;
+  }
+
+  const list = (nums) => (nums.length ? ' — ' + nums.map((x) => '#' + x).join(' ') : '');
+  print(deps.stdout, `Backlog: ${n} open · budget ${settings.openIssueBudget} (${backlogStatus})`);
+  print(deps.stdout, `Waiting on you (needs:owner): ${waiting.length}${list(data.waitingOnYou)}`);
+  print(deps.stdout, `P0 open more than 24h: ${p0Old.length}${list(data.p0OpenOver24h)}`);
+  print(deps.stdout, `Oldest open work: ${oldest.length ? oldest.map((o) => `#${o.number} ${o.title} (${o.ageDays}d)`).join('; ') : 'none'}`);
+  print(deps.stdout, `No activity for 30+ days: ${stale.length}`);
+  print(deps.stdout, `Untyped (no type: label): ${untyped.length}`);
+  print(deps.stdout, `Verify checks overdue: ${verifyOverdue.length}${list(data.verifyOverdue)}`);
+  print(deps.stdout, `Possible duplicates flagged at filing: ${flaggedDuplicates.length}${list(data.possibleDuplicatesFlagged)}`);
+  print(deps.stdout, `Open parents whose children are all closed: ${doneParents.length}${list(data.doneParents)}`);
+  print(deps.stdout, `Closed as done (last 7d) with an AC lacking verified evidence: ${acGaps.length}${list(acGaps.map((g) => g.number))}`);
+  print(deps.stdout, `Evidence that doesn't belong: ${badEvidence.length}${badEvidence.length ? ' — ' + badEvidence.map((b) => `#${b.issue}(PR #${b.pr}: ${b.reason})`).join(' ') : ''}`);
+  print(deps.stdout, `Claimed but quiet ${settings.staleClaimDays}+ days: ${quietClaims.length}${quietClaims.length ? ' — ' + quietClaims.map((q) => `#${q.number}(${q.ageDays}d)`).join(' ') : ''}`);
+  print(deps.stdout, `Legacy trackers present: ${legacyFound.length ? legacyFound.join(', ') + ' — migrate or retire' : 'none'}`);
+  if (truncated.size) print(deps.stdout, `Note: some sections were truncated (API call cap reached): ${[...truncated].join('; ')}`);
+
+  return EXIT_CODES.OK;
+}
+
+function cmdSetup(args, flags, deps) {
+  const repo = repoOrFail(flags, deps);
+  if (!repo) return EXIT_CODES.GH_FAILURE;
+  const repoRoot = findRepoRoot(deps);
+
+  const labelsArgs = ['api', `repos/${repo}/labels?per_page=100`, '--paginate'];
+  const existingResult = deps.gh(labelsArgs);
+  if (existingResult.status !== 0) {
+    reportGhFailure(deps, labelsArgs, existingResult);
+    return EXIT_CODES.GH_FAILURE;
+  }
+  const existingNames = new Set(parseJson(existingResult.stdout, []).map((l) => l.name));
+  const missingLabels = LABELS.filter((l) => !existingNames.has(l.name));
+  const labelCommands = missingLabels.map((l) => ['label', 'create', l.name, '--repo', repo, '--color', l.color, '--description', l.description]);
+
+  const templateDir = join(repoRoot, '.github', 'ISSUE_TEMPLATE');
+  const toCopy = [];
+  const skipped = [];
+  for (const kind of Object.keys(KINDS)) {
+    const file = KINDS[kind].template;
+    const target = join(templateDir, file);
+    if (deps.fs.existsSync(target)) skipped.push(file);
+    else toCopy.push({ file, source: join(SKILL_TEMPLATES_DIR, file), target });
+  }
+
+  if (flags['dry-run']) {
+    printDryRun(deps, labelCommands);
+    for (const t of toCopy) print(deps.stdout, `  create ${t.target}`);
+    if (skipped.length) print(deps.stdout, `Templates already present, left untouched: ${skipped.join(', ')}`);
+    printLegacyLine(deps, repoRoot);
+    return EXIT_CODES.OK;
+  }
+
+  for (const cmdArgs of labelCommands) {
+    const r = execGh(deps, cmdArgs);
+    if (!r) return EXIT_CODES.GH_FAILURE;
+  }
+  if (toCopy.length && deps.fs.mkdirSync) deps.fs.mkdirSync(templateDir, { recursive: true });
+  for (const t of toCopy) deps.fs.writeFileSync(t.target, deps.fs.readFileSync(t.source, 'utf8'));
+
+  print(deps.stdout, `Labels created: ${missingLabels.length} (already had ${LABELS.length - missingLabels.length}).`);
+  print(deps.stdout, `Templates created: ${toCopy.map((t) => t.file).join(', ') || 'none'}.`);
+  if (skipped.length) print(deps.stdout, `Templates already present, left untouched: ${skipped.join(', ')}.`);
+  printLegacyLine(deps, repoRoot);
+  return EXIT_CODES.OK;
+}
+
+function printLegacyLine(deps, repoRoot) {
+  const found = findLegacyTrackers(deps, repoRoot);
+  print(deps.stdout, found.length ? `Legacy trackers present: ${found.join(', ')} — migrate or retire.` : 'Legacy trackers present: none.');
+}
+
+function printHelp(deps) {
+  const lines = [
+    'issue.mjs — zero-dependency GitHub issue CLI for the track-work skill.',
+    '',
+    'Commands:',
+    '  new <kind> "<title>" [--parent N] [--blocked-by N,M] [--priority P0|P1] [--body-file F] [--dry-run] [--repo O/R]',
+    '  claim <N> [--as "<identity>"] [--dry-run] [--repo O/R]',
+    '  log <N> <finding|handoff|verified|blocked> "<text>" [--dry-run] [--repo O/R]',
+    '  close <N> --done "<text>" [--success "<text>"] [--deferred-to M] [--dry-run] [--repo O/R]',
+    '  close <N> --not-planned --why "<text>" [--dry-run] [--repo O/R]',
+    '  close <N> --duplicate-of M [--dry-run] [--repo O/R]',
+    '  link <N> [--parent M] [--blocked-by M,K] [--dry-run] [--repo O/R]',
+    '  report [--json] [--repo O/R]',
+    '  setup [--dry-run] [--repo O/R]',
+    '  help | --help',
+    '',
+    `Kinds: ${Object.keys(KINDS).join(', ')}`,
+    '',
+    'Exit codes:',
+    '  0 ok',
+    '  1 GitHub failed',
+    '  2 usage error',
+    '  3 draft written — fill it in and re-run',
+    '  4 claimed by someone else',
+    '  5 internal error',
+  ];
+  for (const l of lines) print(deps.stdout, l);
+}
+
+// --- Dispatch ---
+
+const COMMANDS = { new: cmdNew, claim: cmdClaim, log: cmdLog, close: cmdClose, link: cmdLink, report: cmdReport, setup: cmdSetup };
+
+export async function run(argv, deps) {
+  if (argv[0] === 'help' || argv.includes('--help')) {
+    printHelp(deps);
+    return EXIT_CODES.OK;
+  }
+  const parsed = parseArgv(argv);
+  if (parsed.error) {
+    printUsage(deps, parsed.error, 'the command line could not be understood',
+      'check the flag spelling and its value');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  const { positional, flags } = parsed;
+  const command = positional[0];
+  const handler = COMMANDS[command];
+  if (!handler) {
+    printUsage(deps, `'${command ?? ''}' is not a known command`, 'issue.mjs only understands a fixed set of commands',
+      `use one of: ${Object.keys(COMMANDS).join(', ')}`);
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  try {
+    return handler(positional.slice(1), flags, deps);
+  } catch (e) {
+    print(deps.stderr, msg('an internal error occurred', String((e && e.message) || e),
+      'report this with the command you ran'));
+    return EXIT_CODES.INTERNAL_ERROR;
+  }
+}
+
+// --- CLI entry ---
+
+function runProcess(cmd, args, opts = {}) {
+  const r = spawnSync(cmd, args, { encoding: 'utf8', input: opts.input });
+  return { status: r.status === null ? 1 : r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  const realDeps = {
+    gh: (args, opts) => runProcess('gh', args, opts),
+    git: (args, opts) => runProcess('git', args, opts),
+    fs: nodeFs,
+    now: () => new Date(),
+    cwd: () => process.cwd(),
+    stdout: process.stdout,
+    stderr: process.stderr,
+    tmpdir: () => os.tmpdir(),
+    scriptPath: () => {
+      try { return nodeFs.realpathSync(process.argv[1]); } catch { return process.argv[1] || 'issue.mjs'; }
+    },
+  };
+  run(process.argv.slice(2), realDeps).then((code) => {
+    process.exitCode = code;
+  });
+}
