@@ -19,7 +19,10 @@ required: ["Background", "Decision", "Options"]
 - A — <complete outcome> · benefits · drawbacks · impact
 - B — <complete outcome> (recommended) · benefits · drawbacks · impact · why recommended
 
+## Conflicts and authority
+<conflicting requirements or sources, the authority/precedence used, and the requirement explicitly displaced — or "none">
+
 ## Blocked until answered
 <which issues or work wait on this>
 
-Answer: <filled when decided — link to the owner's comment, and to the decision record if one was written>
+Answer: <filled when decided — link to the owner's comment, decision record if one was written, decider/date, and reconsideration trigger>

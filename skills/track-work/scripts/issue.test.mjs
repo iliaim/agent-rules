@@ -633,16 +633,24 @@ test('log: a verified line naming an AC with no URL warns', async () => {
   const out = stdout.text();
   assert.match(out, /"AC1: confirmed working" names an AC but has no URL/);
   assert.doesNotMatch(out, /"AC2:.*has no URL/);
+  assert.match(out, /"AC2: confirmed at https:\/\/example\.com\/proof" names an AC without a pass marker/);
 });
 
 // =============================================================================
 // close
 // =============================================================================
 
-function closeDeps({ issueBody, comments }) {
+function closeDeps({ issueBody, comments, deferredIssue } = {}) {
+  const verify = deferredIssue || {
+    number: 99,
+    state: 'open',
+    title: 'Verify: post-deploy check',
+    body: '## What to confirm\nAC1 and AC2 for #7\n\n## Check when\n2026-10-01\n\n## How to check\nCheck the deployed revision and record pass, fail or inconclusive.\n',
+  };
   return makeDeps({
     gh: routerGh([
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ body: issueBody })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99`, okJson(verify)],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson(comments)],
       [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/c\n', stderr: '' }],
       [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
@@ -653,16 +661,17 @@ function closeDeps({ issueBody, comments }) {
 
 const CLOSE_BODY = '## Acceptance criteria\n- [ ] AC1: fixed\n- [ ] AC2: covered by a test\n';
 
-test('close --done: warns for each AC lacking verified evidence', async () => {
+test('close --done: refuses closure when an AC lacks verified evidence', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1: https://example.com/proof', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed at https://example.com/proof', created_at: '2026-09-25T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
-  assert.equal(code, EXIT_CODES.OK);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
   const text = stdout.text();
   assert.match(text, /AC2 has no verified evidence linked/);
   assert.doesNotMatch(text, /AC1 has no verified evidence linked/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
 });
 
 test('close --done: an "AC2 partly" verified line is a recorded gap, not evidence', async () => {
@@ -671,9 +680,29 @@ test('close --done: an "AC2 partly" verified line is a recorded gap, not evidenc
     comments: [{ body: 'Log · verified: AC1 ✔ https://x/1\nAC2 partly: passing run https://x/2, no failing run found', created_at: '2026-09-25T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
-  assert.equal(code, EXIT_CODES.OK);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /AC2 has no verified evidence linked/);
   assert.doesNotMatch(stdout.text(), /AC1 has no verified evidence linked/);
+});
+
+test('close --done: a later partial verification invalidates an earlier pass', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [
+      { body: 'Log · verified: AC1 ✔ earlier check https://x/old\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' },
+      { body: 'Log · verified: AC1 partly later check https://x/new', created_at: '2026-09-25T13:00:00Z' },
+    ],
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /AC1 has no verified evidence linked/);
+});
+
+test('close --done: malformed acceptance criteria cannot pass vacuously', async () => {
+  const { deps, stdout } = closeDeps({ issueBody: '## Acceptance criteria\n- [ ] this is not numbered\n', comments: [] });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /no parseable acceptance criteria/);
 });
 
 test('close --done --deferred-to: suppresses the missing-evidence warnings', async () => {
@@ -683,10 +712,38 @@ test('close --done --deferred-to: suppresses the missing-evidence warnings', asy
   assert.doesNotMatch(stdout.text(), /has no verified evidence linked/);
 });
 
+test('close --done --deferred-to: refuses an incomplete Verify issue', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [],
+    deferredIssue: { number: 99, state: 'open', title: 'Verify: later check', body: '## What to confirm\n<fill this in>\n' },
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /deferred Verify #99 is not ready/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
+});
+
+test('close --done --deferred-to: refuses a generic Verify issue that names no missing criterion', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [],
+    deferredIssue: {
+      number: 99,
+      state: 'open',
+      title: 'Verify: generic follow-up',
+      body: '## What to confirm\nThe eventual outcome for #7\n\n## Check when\n2026-10-01\n\n## How to check\nRecord pass, fail or inconclusive after the next deploy.\n',
+    },
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /does not identify a missing criterion/);
+});
+
 test('close --done --success: appends a Success check line and never prints "see verified"', async () => {
   const { deps } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1: https://x/1\nAC2: https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
   });
   let postedBody;
   const baseGh = deps.gh;
@@ -694,23 +751,70 @@ test('close --done --success: appends a Success check line and never prints "see
     if (isCmd(args, 'issue', 'comment')) postedBody = args[args.indexOf('--body') + 1];
     return baseGh(args, opts);
   };
-  const code = await run(['close', '7', '--done', 'shipped the fix', '--success', 'ran the odds check in prod', '--repo', REPO], deps);
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--success', 'ran the odds check in prod https://x/prod-check', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
-  assert.match(postedBody, /Success check: ran the odds check in prod$/);
+  assert.match(postedBody, /Success check: ran the odds check in prod https:\/\/x\/prod-check$/);
   assert.doesNotMatch(postedBody, /see verified/);
+});
+
+test('close --done --success: refuses a free-text success assertion without a pointer', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--success', 'ran the odds check in prod', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /Success check has no durable evidence pointer/);
+});
+
+function verifyCloseDeps() {
+  return makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99`, okJson({
+        state: 'open', title: 'Verify: post-deploy check', body: '## What to confirm\nSuccess criteria for #7\n## Check when\n2026-10-01\n## How to check\nRecord pass, fail or inconclusive.\n',
+      })],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
+      [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/c\n', stderr: '' }],
+      [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
+      zeroBacklog,
+    ]),
+  });
+}
+
+test('close --done: Verify issues require a terminal result and evidence pointer', async () => {
+  const { deps, stdout } = verifyCloseDeps();
+  const code = await run(['close', '99', '--done', 'checked it', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /Verify closure has no terminal result/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
+});
+
+test('close --done: a Verify issue can close with an explicit result and pointer', async () => {
+  const { deps } = verifyCloseDeps();
+  const code = await run(['close', '99', '--done', 'pass: https://x/check', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
 });
 
 test('close --done without --success warns when the issue has a Success criteria section', async () => {
   const bodyWithSuccess = '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n';
-  const { deps, stdout } = closeDeps({ issueBody: bodyWithSuccess, comments: [{ body: 'Log · verified: AC1: https://x/1', created_at: '2026-09-25T12:00:00Z' }] });
+  const { deps, stdout } = closeDeps({ issueBody: bodyWithSuccess, comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }] });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
-  assert.equal(code, EXIT_CODES.OK);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /Success criteria not addressed/);
 });
 
 test('close --done --deferred-to suppresses the Success criteria warning', async () => {
   const bodyWithSuccess = '## Success criteria\nThe odds page loads correctly.\n';
-  const { deps, stdout } = closeDeps({ issueBody: bodyWithSuccess, comments: [] });
+  const { deps, stdout } = closeDeps({
+    issueBody: bodyWithSuccess,
+    comments: [],
+    deferredIssue: {
+      number: 99,
+      state: 'open',
+      title: 'Verify: post-deploy success check',
+      body: '## What to confirm\nSuccess criteria for #7\n\n## Check when\n2026-10-01\n\n## How to check\nRecord pass, fail or inconclusive after checking the deployed page.\n',
+    },
+  });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.doesNotMatch(stdout.text(), /Success criteria not addressed/);
@@ -725,7 +829,10 @@ for (const [name, argv] of [
   ['close --duplicate-of', ['close', '7', '--duplicate-of', '42']],
 ]) {
   test(`${name} --dry-run: prints the plan and makes no write call`, async () => {
-    const { deps, stdout } = closeDeps({ issueBody: CLOSE_BODY, comments: [] });
+    const comments = name === 'close --done'
+      ? [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }]
+      : [];
+    const { deps, stdout } = closeDeps({ issueBody: CLOSE_BODY, comments });
     const writes = [];
     const baseGh = deps.gh;
     deps.gh = (args, opts) => {
@@ -769,7 +876,7 @@ test('link: adds --parent and --blocked-by to an existing issue', async () => {
     gh: routerGh([
       [(a) => isCmd(a, 'issue', 'edit'), (a) => {
         assert.equal(a[a.indexOf('--parent') + 1], '10');
-        assert.equal(a[a.indexOf('--blocked-by') + 1], '11,12');
+        assert.equal(a[a.indexOf('--add-blocked-by') + 1], '11,12');
         return { status: 0, stdout: '', stderr: '' };
       }],
     ]),
@@ -931,7 +1038,7 @@ test('report: a PR title containing #4242 does not satisfy an issue #42 referenc
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
-      { body: `Log · verified: AC1: https://github.com/${REPO}/pull/9`, created_at: '2026-09-24T00:00:00Z' },
+      { body: `Log · verified: AC1 ✔ PR proof https://github.com/${REPO}/pull/9`, created_at: '2026-09-24T00:00:00Z' },
     ])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/9`, okJson({ merged_at: '2026-09-23T00:00:00Z', title: 'Fix #4242 typo', body: '' })],
   ]);
@@ -952,7 +1059,7 @@ test('report: checks every PR link cited in a verified comment, not just the fir
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
-      { body: `Log · verified: AC1: https://github.com/${REPO}/pull/5\nAC2: https://github.com/${REPO}/pull/6`, created_at: '2026-09-24T00:00:00Z' },
+      { body: `Log · verified: AC1 ✔ PR proof https://github.com/${REPO}/pull/5\nAC2 ✔ PR proof https://github.com/${REPO}/pull/6`, created_at: '2026-09-24T00:00:00Z' },
     ])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/5`, okJson({ merged_at: '2026-09-23T00:00:00Z', title: 'Fix #42', body: '' })],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/6`, okJson({ merged_at: null, title: 'Fix #42', body: '' })],
@@ -972,7 +1079,7 @@ test('report: matches a PR link case-insensitively', async () => {
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
-      { body: `Log · verified: AC1: https://GitHub.COM/${REPO}/PULL/7`, created_at: '2026-09-24T00:00:00Z' },
+      { body: `Log · verified: AC1 ✔ PR proof https://GitHub.COM/${REPO}/PULL/7`, created_at: '2026-09-24T00:00:00Z' },
     ])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/7`, okJson({ merged_at: null, title: '', body: '' })],
   ]);
@@ -1059,7 +1166,7 @@ test('report: the API call cap stops further lookups and reports the truncation'
     emptyComments,
   ]);
   const code = await run(['report', '--repo', REPO], deps);
-  assert.equal(code, EXIT_CODES.OK);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.ok(deps.gh.calls.length <= 61, `expected calls capped near 60, got ${deps.gh.calls.length}`);
   assert.match(stdout.text(), /API call cap reached/);
 });
@@ -1134,6 +1241,7 @@ test('help: prints commands, flags and exit codes and never calls gh', async () 
   assert.match(text, /link <N>/);
   assert.match(text, /Exit codes:/);
   assert.match(text, /5 internal error/);
+  assert.match(text, /6 incomplete proof or coverage/);
   assert.equal(called, false);
 });
 

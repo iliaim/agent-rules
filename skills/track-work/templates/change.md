@@ -13,13 +13,20 @@ required: ["Objective", "Proposed change", "Success criteria", "Acceptance crite
 <what changes for users or operators — not how to build it>
 
 ## Success criteria
-<the measurable outcome this exists for, and when it will be checked. A check that can only happen after release gets its own `new verify --parent <this issue>` child with a Check when>
+<target or explicit decision rule, evidence source, observation window and when it will be checked. A check that depends materially on production data/configuration, migrations, external services, traffic, performance or monitoring gets its own `new verify --parent <this issue>` child with a Check when, target version, pass/fail/inconclusive rule and failure route>
 
 ## Acceptance criteria
-- [ ] AC1: <yes/no, checkable at delivery>
+- [ ] AC1: Given <material precondition/input and scope>, when <actor/action>, then <one observable result> meets <threshold/pass rule>.
+- [ ] AC2: <applicable negative, boundary, permission, state, retry, accessibility or recovery case — or n/a with a reason>
 
 ## Risk and rollback
-<what could go wrong; how to undo it (usually: revert the PR)>
+<what could go wrong; rollback trigger and exact mechanism, including data/configuration implications and the forward-fix path. A PR revert is not universal>
+
+## Epistemic status (only if applicable)
+Assumed: <assumption, owner and consequence if false>
+Decided: <chosen interpretation, decider/date/link>
+Open: <question or blocker and resolution trigger>
+Evidence limits: <what the current evidence cannot establish>
 
 ## Out of scope
 <what this change must not touch>
