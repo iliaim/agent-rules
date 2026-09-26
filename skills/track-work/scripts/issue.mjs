@@ -849,13 +849,26 @@ function hasConcreteDeferredTarget(text, parentNumber, parentSuccessText) {
   return parentWordSet.size > 0 && sharedWords.length >= Math.min(2, parentWordSet.size);
 }
 
+function isPlaceholderLocator(value) {
+  return /^(?:tbd|todo|later|next|future|pending|<[^>]+>|(?:the\s+)?(?:command|check|page|url|target|revision))$/i.test(value.trim());
+}
+
 function hasConcreteCheckInstruction(text) {
   const hasAction = /\b(?:run|execute|check(?:ing)?|inspect|observe|review|query|open|compare|measure|monitor|use)\b/i.test(text);
   const inlineTargets = [...String(text).matchAll(/`([^`]+)`/g)]
     .map(([, target]) => target.trim())
+    .filter((target) => !isPlaceholderLocator(target))
     .filter((target) => /^(?:https?:\/\/|\/|(?:node|npm|pnpm|yarn|curl|gh|git)\s+|[0-9a-f]{7,40}$|[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i.test(target));
-  const hasTarget = /(https?:\/\/\S+|(?:^|\s)\/[^\s]+|\b(?:node|npm|pnpm|yarn|curl|gh|git)\s+\S+|\b(?:revision|deployment|deploy)\s+(?!(?:tbd|todo|later|next|future|pending)\b)[0-9a-z][\w.-]*)/i.test(text)
-    || inlineTargets.length > 0;
+  const commandTargets = [...String(text).matchAll(/\b(?:node|npm|pnpm|yarn|curl|gh|git)\s+([^\s;]+)/gi)]
+    .map(([, target]) => target)
+    .filter((target) => !isPlaceholderLocator(target));
+  const namedTargets = [...String(text).matchAll(/\b(?:revision|deployment|deploy)\s+([0-9a-z][\w.-]*)/gi)]
+    .map(([, target]) => target)
+    .filter((target) => !isPlaceholderLocator(target));
+  const hasTarget = /(https?:\/\/\S+|(?:^|\s)\/[^\s]+)/i.test(text)
+    || inlineTargets.length > 0
+    || commandTargets.length > 0
+    || namedTargets.length > 0;
   return hasAction && hasTarget;
 }
 
