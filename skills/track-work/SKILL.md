@@ -120,6 +120,9 @@ performance or monitoring, file it as a `new verify` child rather than an ordina
 task's "Check when" is a date or an event anyone can recognise, never "TBD"; define the target version,
 observation window, expected signal, minimum sample when material, and what counts as fail or
 inconclusive.
+Its "What to confirm" names the exact missing criterion or concrete success target, and "How to
+check" names an actionable check plus its concrete target (such as a command, URL, page, revision,
+deployment, log or metric), not only the words pass/fail/inconclusive.
 
 For material uncertainty, add a compact epistemic-status block (only non-empty lines):
 

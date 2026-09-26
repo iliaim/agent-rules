@@ -831,6 +831,12 @@ function hasConcreteDeferredTarget(text, parentNumber) {
   return words.length >= 2;
 }
 
+function hasConcreteCheckInstruction(text) {
+  const hasAction = /\b(?:run|execute|check(?:ing)?|inspect|observe|review|query|open|compare|measure|monitor|use)\b/i.test(text);
+  const hasTarget = /(https?:\/\/\S+|`[^`]+`|\b(?:command|page|endpoint|revision|deployment|deploy|log|metric|environment|output|database|dashboard)\b)/i.test(text);
+  return hasAction && hasTarget;
+}
+
 function cmdLog(args, flags, deps) {
   const [nRaw, event, text] = args;
   const n = parseIssueNumber(nRaw);
@@ -900,6 +906,9 @@ function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, h
     || !/\bfail(?:ed)?\b/i.test(sections['How to check'] || '')
     || !/\binconclusive\b/i.test(sections['How to check'] || '')) {
     problems.push("'How to check' must define pass, fail and inconclusive outcomes");
+  }
+  if (!hasConcreteCheckInstruction(sections['How to check'] || '')) {
+    problems.push("'How to check' must name a concrete action and target");
   }
   const parentRef = new RegExp(`(?:#${parentNumber}(?:\\D|$)|/issues/${parentNumber}(?:\\D|$))`);
   if (!parentRef.test(body)) problems.push(`the body does not link back to #${parentNumber}`);

@@ -774,6 +774,22 @@ test('close --done --deferred-to: refuses generic success wording without a conc
   assert.match(stdout.text(), /names only generic success criteria/);
 });
 
+test('close --done --deferred-to: refuses boilerplate How to check text without an action and target', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [],
+    deferredIssue: {
+      number: 99,
+      state: 'open',
+      title: 'Verify: boilerplate follow-up',
+      body: '## What to confirm\nAC1 and AC2 for #7\n\n## Check when\n2026-10-01\n\n## How to check\nRecord pass, fail or inconclusive.\n',
+    },
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /must name a concrete action and target/);
+});
+
 test('close --done --success: appends a Success check line and never prints "see verified"', async () => {
   const { deps } = closeDeps({
     issueBody: CLOSE_BODY,
