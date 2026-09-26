@@ -52,6 +52,7 @@ These are global defaults for every coding agent that loads this file — Codex 
 * Complete requested implementation and fixes through the normal end-to-end delivery path — commit, push, PR, merge, and deploy when applicable — using project checks and result verification. Respect explicit review-only, prepare-only, or PR-only scope.
 * Do not run destructive commands (`rm -rf`, resets, cleanups, database wipes, credential rotation, irreversible migrations) without explicit confirmation.
 * Before finishing, review the diff for accidental edits, secrets, unrelated churn, and generated artifacts that should not be committed.
+* File, claim, update, hand off and close GitHub issues with the `track-work` skill, which owns how issues are written and closed; a project's own `AGENTS.md` may add its labels, priorities or launch line.
 
 ## Communication
 

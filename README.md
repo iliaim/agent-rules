@@ -13,7 +13,7 @@ Skills:
 | Skill | State |
 |---|---|
 | `ask-smart-questions` | Active — linked into `~/.agents/skills/` and referenced from `engineering.md` |
-| `track-work` | Built and tested, **not switched on**: not linked into any agent's skills folder and not referenced from `engineering.md`. Run its tests with `node --test skills/track-work/scripts/issue.test.mjs` |
+| `track-work` | Active — linked into `~/.agents/skills/` and referenced from `engineering.md` (switched on 2026-09-26). Run its tests with `node --test skills/track-work/scripts/issue.test.mjs` |
 
 Setting up another Mac (the repo is private, so sign in with `gh auth login` first):
 
@@ -22,11 +22,13 @@ gh repo clone iliaim/agent-rules ~/agent-rules
 mkdir -p ~/.agents/skills ~/.claude/skills
 ln -s ~/agent-rules/skills/ask-smart-questions ~/.agents/skills/ask-smart-questions
 ln -s ../../.agents/skills/ask-smart-questions ~/.claude/skills/ask-smart-questions
+ln -s ~/agent-rules/skills/track-work ~/.agents/skills/track-work
+ln -s ../../.agents/skills/track-work ~/.claude/skills/track-work
 ln -s ~/agent-rules/engineering.md "${CODEX_HOME:-$HOME/.codex}/AGENTS.md"
 ```
 
-Then add the line `@~/agent-rules/engineering.md` to `~/.claude/CLAUDE.md`. Link each other active skill
-the same way as `ask-smart-questions`. Pull with `git -C ~/agent-rules pull` to pick up changes.
+Then add the line `@~/agent-rules/engineering.md` to `~/.claude/CLAUDE.md`. A skill added later is linked
+the same two ways. Pull with `git -C ~/agent-rules pull` to pick up changes.
 
 Rules:
 
