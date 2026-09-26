@@ -818,7 +818,7 @@ function lintLogText(event, text) {
   return warnings;
 }
 
-function hasConcreteDeferredTarget(text, parentNumber) {
+function hasConcreteDeferredTarget(text, parentNumber, parentSuccessText) {
   const withoutBoilerplate = String(text)
     .replace(/success\s+criteria/gi, ' ')
     .replace(new RegExp(`#${parentNumber}\\b`, 'gi'), ' ')
@@ -828,12 +828,18 @@ function hasConcreteDeferredTarget(text, parentNumber) {
   const words = withoutBoilerplate
     .split(/\s+/)
     .filter((word) => word.length > 1 && !STOPWORDS.has(word.toLowerCase()));
-  return words.length >= 2;
+  if (words.length < 2) return false;
+  const parentWords = String(parentSuccessText || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, ' ')
+    .split(/\s+/)
+    .filter((word) => word.length > 1 && !STOPWORDS.has(word));
+  return !parentWords.length || words.some((word) => parentWords.includes(word.toLowerCase()));
 }
 
 function hasConcreteCheckInstruction(text) {
   const hasAction = /\b(?:run|execute|check(?:ing)?|inspect|observe|review|query|open|compare|measure|monitor|use)\b/i.test(text);
-  const hasTarget = /(https?:\/\/\S+|`[^`]+`|\b(?:command|page|endpoint|revision|deployment|deploy|log|metric|environment|output|database|dashboard)\b)/i.test(text);
+  const hasTarget = /(https?:\/\/\S+|`[^`]+`|(?:^|\s)\/[^\s]+|\b(?:node|npm|pnpm|yarn|curl|gh|git)\s+\S+|\b(?:revision|deployment|deploy)\s+[0-9a-z][\w.-]*)/i.test(text);
   return hasAction && hasTarget;
 }
 
@@ -874,7 +880,7 @@ function cmdLog(args, flags, deps) {
   return EXIT_CODES.OK;
 }
 
-function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, hasSuccessSection, deps) {
+function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, hasSuccessSection, parentSuccessText, deps) {
   const issueArgs = ['api', `repos/${repo}/issues/${deferredNumber}`];
   const issueResult = deps.gh(issueArgs);
   if (issueResult.status !== 0) {
@@ -891,15 +897,13 @@ function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, h
   for (const heading of ['What to confirm', 'Check when', 'How to check']) {
     if (isEmptyOrPlaceholder(sections[heading])) problems.push(`'${heading}' is missing or still a placeholder`);
   }
-  if (missingACs.length && !missingACs.some((ac) => new RegExp(`\\bAC${ac}\\b`, 'i').test(sections['What to confirm'] || ''))) {
-    problems.push(`'What to confirm' does not identify a missing criterion (expected one of ${missingACs.map((ac) => `AC${ac}`).join(', ')})`);
+  if (missingACs.length && !missingACs.every((ac) => new RegExp(`\\bAC${ac}\\b`, 'i').test(sections['What to confirm'] || ''))) {
+    problems.push(`'What to confirm' does not identify every missing criterion (expected ${missingACs.map((ac) => `AC${ac}`).join(', ')})`);
   }
   if (!missingACs.length && hasSuccessSection) {
     const whatToConfirm = sections['What to confirm'] || '';
-    if (!/success criteria/i.test(whatToConfirm)) {
-      problems.push("'What to confirm' does not identify the deferred success criteria");
-    } else if (!hasConcreteDeferredTarget(whatToConfirm, parentNumber)) {
-      problems.push("'What to confirm' names only generic success criteria, not the concrete target being checked");
+    if (!hasConcreteDeferredTarget(whatToConfirm, parentNumber, parentSuccessText)) {
+      problems.push("'What to confirm' does not identify the concrete deferred success target");
     }
   }
   if (!/\bpass(?:ed)?\b/i.test(sections['How to check'] || '')
@@ -1008,7 +1012,7 @@ function cmdClose(args, flags, deps) {
     const missingACs = [...requiredACs].filter((ac) => !verifiedACs.has(ac));
     if (flags['deferred-to'] !== undefined) {
       const hasSuccessSection = sections['Success criteria'] !== undefined;
-      const deferred = validateDeferredIssue(repo, n, flags['deferred-to'], missingACs, hasSuccessSection, deps);
+      const deferred = validateDeferredIssue(repo, n, flags['deferred-to'], missingACs, hasSuccessSection, sections['Success criteria'] || '', deps);
       if (deferred.status === 'gh-failure') return EXIT_CODES.GH_FAILURE;
       if (deferred.status === 'incomplete') return EXIT_CODES.INCOMPLETE;
     } else {
