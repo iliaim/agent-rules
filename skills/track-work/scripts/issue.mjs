@@ -854,7 +854,7 @@ function hasConcreteCheckInstruction(text) {
   const inlineTargets = [...String(text).matchAll(/`([^`]+)`/g)]
     .map(([, target]) => target.trim())
     .filter((target) => /^(?:https?:\/\/|\/|(?:node|npm|pnpm|yarn|curl|gh|git)\s+|[0-9a-f]{7,40}$|[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i.test(target));
-  const hasTarget = /(https?:\/\/\S+|(?:^|\s)\/[^\s]+|\b(?:node|npm|pnpm|yarn|curl|gh|git)\s+\S+|\b(?:revision|deployment|deploy)\s+[0-9a-z][\w.-]*)/i.test(text)
+  const hasTarget = /(https?:\/\/\S+|(?:^|\s)\/[^\s]+|\b(?:node|npm|pnpm|yarn|curl|gh|git)\s+\S+|\b(?:revision|deployment|deploy)\s+(?!(?:tbd|todo|later|next|future|pending)\b)[0-9a-z][\w.-]*)/i.test(text)
     || inlineTargets.length > 0;
   return hasAction && hasTarget;
 }

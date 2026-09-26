@@ -892,6 +892,22 @@ test('close --done --deferred-to: rejects placeholder revision targets', async (
   assert.match(stdout.text(), /must name a concrete action and target/);
 });
 
+test('close --done --deferred-to: rejects placeholder revision tokens', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [],
+    deferredIssue: {
+      number: 99,
+      state: 'open',
+      title: 'Verify: placeholder revision token follow-up',
+      body: '## What to confirm\nAC1 and AC2 for #7\n\n## Check when\n2026-10-01\n\n## How to check\nRun revision TBD and observe the page; record pass, fail or inconclusive.\n',
+    },
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /must name a concrete action and target/);
+});
+
 test('close --done --success: appends a Success check line and never prints "see verified"', async () => {
   const { deps } = closeDeps({
     issueBody: CLOSE_BODY,
