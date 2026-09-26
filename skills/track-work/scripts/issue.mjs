@@ -64,6 +64,7 @@ const EVIDENCE_SIGNAL_WORDS = new Set([
   'returns', 'returned', 'match', 'matches', 'matched', 'run', 'ran', 'measure', 'measured',
   'find', 'found', 'missing', 'blocked', 'inconclusive',
 ]);
+const EVIDENCE_PLACEHOLDER_WORDS = new Set(['tbd', 'todo', 'unknown', 'placeholder', 'pending', 'n/a', 'na']);
 const LEGACY_TRACKER_PATHS = [
   '.tasks', 'tasks', 'TASKS.md', '.pm', join('.claude', 'tasks-system'), join('.claude', 'TASKS.md'),
 ];
@@ -488,7 +489,7 @@ function evidenceContextWords(line) {
 }
 
 function hasEvidenceContext(line) {
-  const words = evidenceContextWords(line);
+  const words = evidenceContextWords(line).filter((word) => !EVIDENCE_PLACEHOLDER_WORDS.has(word.toLowerCase()));
   return words.length >= 2 && words.some((word) => EVIDENCE_SIGNAL_WORDS.has(word.toLowerCase()));
 }
 
@@ -852,7 +853,7 @@ function hasConcreteCheckInstruction(text) {
   const hasAction = /\b(?:run|execute|check(?:ing)?|inspect|observe|review|query|open|compare|measure|monitor|use)\b/i.test(text);
   const inlineTargets = [...String(text).matchAll(/`([^`]+)`/g)]
     .map(([, target]) => target.trim())
-    .filter((target) => !/^(?:the\s+)?(?:command|check|page|url|target)$/i.test(target));
+    .filter((target) => /^(?:https?:\/\/|\/|(?:node|npm|pnpm|yarn|curl|gh|git)\s+|[0-9a-f]{7,40}$|[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i.test(target));
   const hasTarget = /(https?:\/\/\S+|(?:^|\s)\/[^\s]+|\b(?:node|npm|pnpm|yarn|curl|gh|git)\s+\S+|\b(?:revision|deployment|deploy)\s+[0-9a-z][\w.-]*)/i.test(text)
     || inlineTargets.length > 0;
   return hasAction && hasTarget;
@@ -1025,17 +1026,17 @@ function cmdClose(args, flags, deps) {
     const { verifiedACs, verifiedComments } = extractVerifiedEvidence(comments);
 
     const missingACs = [...requiredACs].filter((ac) => !verifiedACs.has(ac));
-  if (flags['deferred-to'] !== undefined) {
-    const hasSuccessSection = sections['Success criteria'] !== undefined;
-    if (!requiredACs.size && !hasSuccessSection) {
-      print(deps.stdout, msg(
-        'the issue has neither acceptance criteria nor success criteria to defer',
-        'a Verify issue cannot supply a closing contract that the parent does not define',
-        'add numbered acceptance criteria or a concrete Success criteria section before deferring'
-      ));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    const deferred = validateDeferredIssue(repo, n, flags['deferred-to'], missingACs, hasSuccessSection, sections['Success criteria'] || '', deps);
+    if (flags['deferred-to'] !== undefined) {
+      const hasSuccessSection = sections['Success criteria'] !== undefined;
+      if (!missingACs.length && !hasSuccessSection) {
+        print(deps.stdout, msg(
+          'the issue has no unresolved acceptance criteria or success criteria to defer',
+          'a Verify issue cannot supply a closing contract after the parent is otherwise complete',
+          'add a concrete Success criteria section or remove --deferred-to'
+        ));
+        return EXIT_CODES.INCOMPLETE;
+      }
+      const deferred = validateDeferredIssue(repo, n, flags['deferred-to'], missingACs, hasSuccessSection, sections['Success criteria'] || '', deps);
       if (deferred.status === 'gh-failure') return EXIT_CODES.GH_FAILURE;
       if (deferred.status === 'incomplete') return EXIT_CODES.INCOMPLETE;
     } else {

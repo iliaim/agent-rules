@@ -714,6 +714,17 @@ test('close --done: arbitrary words with a URL are not observation context', asy
   assert.doesNotMatch(stdout.text(), /AC2 has no verified evidence linked/);
 });
 
+test('close --done: placeholder evidence context is not observation context', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [{ body: 'Log · verified: AC1 ✔ passed TBD https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /AC1 has no verified evidence linked/);
+  assert.doesNotMatch(stdout.text(), /AC2 has no verified evidence linked/);
+});
+
 test('close --done: a later partial verification invalidates an earlier pass', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
@@ -814,7 +825,7 @@ test('close --done --deferred-to: requires a parent contract when no AC is missi
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
-  assert.match(stdout.text(), /neither acceptance criteria nor success criteria/);
+  assert.match(stdout.text(), /no unresolved acceptance criteria or success criteria/);
 });
 
 test('close --done --deferred-to: refuses boilerplate How to check text without an action and target', async () => {
@@ -858,6 +869,22 @@ test('close --done --deferred-to: rejects placeholder inline targets', async () 
       state: 'open',
       title: 'Verify: placeholder check follow-up',
       body: '## What to confirm\nAC1 and AC2 for #7\n\n## Check when\n2026-10-01\n\n## How to check\nRun `the command` and observe the page; record pass, fail or inconclusive.\n',
+    },
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /must name a concrete action and target/);
+});
+
+test('close --done --deferred-to: rejects placeholder revision targets', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [],
+    deferredIssue: {
+      number: 99,
+      state: 'open',
+      title: 'Verify: placeholder revision follow-up',
+      body: '## What to confirm\nAC1 and AC2 for #7\n\n## Check when\n2026-10-01\n\n## How to check\nRun `the revision` and observe the page; record pass, fail or inconclusive.\n',
     },
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);
