@@ -214,7 +214,8 @@ commit just before the fix and link that run.
 
 Post it with `log N verified "AC1 ✔ scenario/result/context <link>"`, one line per atomic criterion.
 For a passing line, include at least two descriptive words for the observed scenario, result or
-context; `AC1 ✔ <link>` is not evidence. It
+context, including an observation or result signal such as `checked`, `passed`, `failed`, `observed`,
+or `rendered`; `AC1 ✔ <link>` is not evidence. It
 goes in a comment, not the description: comments are added atomically, while two writers editing a
 description overwrite each other. Ticking the checkbox in the description is fine as a convenience,
 but the verified comment is what counts. For medium/high-risk work, the verifier must be distinct from

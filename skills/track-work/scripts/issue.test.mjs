@@ -703,6 +703,17 @@ test('close --done: a passing AC with only a URL is not evidence', async () => {
   assert.doesNotMatch(stdout.text(), /AC2 has no verified evidence linked/);
 });
 
+test('close --done: arbitrary words with a URL are not observation context', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [{ body: 'Log · verified: AC1 ✔ foo bar https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /AC1 has no verified evidence linked/);
+  assert.doesNotMatch(stdout.text(), /AC2 has no verified evidence linked/);
+});
+
 test('close --done: a later partial verification invalidates an earlier pass', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
@@ -790,6 +801,22 @@ test('close --done --deferred-to: refuses generic success wording without a conc
   assert.match(stdout.text(), /does not identify the concrete deferred success target/);
 });
 
+test('close --done --deferred-to: requires a parent contract when no AC is missing', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: '## Notes\nNo completion contract here.\n',
+    comments: [],
+    deferredIssue: {
+      number: 99,
+      state: 'open',
+      title: 'Verify: unscoped follow-up',
+      body: '## What to confirm\nSomething later for #7\n\n## Check when\n2026-10-01\n\n## How to check\nOpen https://example.com and record pass, fail or inconclusive.\n',
+    },
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /neither acceptance criteria nor success criteria/);
+});
+
 test('close --done --deferred-to: refuses boilerplate How to check text without an action and target', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
@@ -815,6 +842,22 @@ test('close --done --deferred-to: rejects generic action and target wording', as
       state: 'open',
       title: 'Verify: vague check follow-up',
       body: '## What to confirm\nAC1 and AC2 for #7\n\n## Check when\n2026-10-01\n\n## How to check\nRun the command and observe the page; record pass, fail or inconclusive.\n',
+    },
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /must name a concrete action and target/);
+});
+
+test('close --done --deferred-to: rejects placeholder inline targets', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [],
+    deferredIssue: {
+      number: 99,
+      state: 'open',
+      title: 'Verify: placeholder check follow-up',
+      body: '## What to confirm\nAC1 and AC2 for #7\n\n## Check when\n2026-10-01\n\n## How to check\nRun `the command` and observe the page; record pass, fail or inconclusive.\n',
     },
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);
@@ -1128,7 +1171,7 @@ test('report: a PR title containing #4242 does not satisfy an issue #42 referenc
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
-      { body: `Log · verified: AC1 ✔ PR proof https://github.com/${REPO}/pull/9`, created_at: '2026-09-24T00:00:00Z' },
+      { body: `Log · verified: AC1 ✔ PR proof passed https://github.com/${REPO}/pull/9`, created_at: '2026-09-24T00:00:00Z' },
     ])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/9`, okJson({ merged_at: '2026-09-23T00:00:00Z', title: 'Fix #4242 typo', body: '' })],
   ]);
@@ -1149,7 +1192,7 @@ test('report: checks every PR link cited in a verified comment, not just the fir
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
-      { body: `Log · verified: AC1 ✔ PR proof https://github.com/${REPO}/pull/5\nAC2 ✔ PR proof https://github.com/${REPO}/pull/6`, created_at: '2026-09-24T00:00:00Z' },
+      { body: `Log · verified: AC1 ✔ PR proof passed https://github.com/${REPO}/pull/5\nAC2 ✔ PR proof passed https://github.com/${REPO}/pull/6`, created_at: '2026-09-24T00:00:00Z' },
     ])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/5`, okJson({ merged_at: '2026-09-23T00:00:00Z', title: 'Fix #42', body: '' })],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/6`, okJson({ merged_at: null, title: 'Fix #42', body: '' })],
@@ -1169,7 +1212,7 @@ test('report: matches a PR link case-insensitively', async () => {
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
-      { body: `Log · verified: AC1 ✔ PR proof https://GitHub.COM/${REPO}/PULL/7`, created_at: '2026-09-24T00:00:00Z' },
+      { body: `Log · verified: AC1 ✔ PR proof passed https://GitHub.COM/${REPO}/PULL/7`, created_at: '2026-09-24T00:00:00Z' },
     ])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/7`, okJson({ merged_at: null, title: '', body: '' })],
   ]);
