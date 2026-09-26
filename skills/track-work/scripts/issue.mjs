@@ -57,6 +57,14 @@ const STOPWORDS = new Set([
   'a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'for', 'is', 'are',
   'with', 'this', 'that', 'it', 'be', 'as', 'at', 'by', 'from',
 ]);
+const EVIDENCE_SIGNAL_WORDS = new Set([
+  'pass', 'passed', 'passes', 'fail', 'failed', 'fails', 'check', 'checked', 'checks',
+  'observe', 'observed', 'confirm', 'confirmed', 'reproduce', 'reproduced', 'render',
+  'renders', 'rendered', 'load', 'loads', 'loaded', 'show', 'shows', 'showed', 'return',
+  'returns', 'returned', 'match', 'matches', 'matched', 'run', 'ran', 'measure', 'measured',
+  'find', 'found', 'missing', 'blocked', 'inconclusive',
+]);
+const EVIDENCE_PLACEHOLDER_WORDS = new Set(['tbd', 'todo', 'unknown', 'placeholder', 'pending', 'n/a', 'na']);
 const LEGACY_TRACKER_PATHS = [
   '.tasks', 'tasks', 'TASKS.md', '.pm', join('.claude', 'tasks-system'), join('.claude', 'TASKS.md'),
 ];
@@ -470,6 +478,21 @@ function extractACNumbers(body) {
   return set;
 }
 
+function evidenceContextWords(line) {
+  return String(line)
+    .replace(/^.*?AC\d+\s*✔/i, ' ')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/[^A-Za-z0-9_-]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((word) => word.length > 1 && !STOPWORDS.has(word.toLowerCase()));
+}
+
+function hasEvidenceContext(line) {
+  const words = evidenceContextWords(line).filter((word) => !EVIDENCE_PLACEHOLDER_WORDS.has(word.toLowerCase()));
+  return words.length >= 2 && words.some((word) => EVIDENCE_SIGNAL_WORDS.has(word.toLowerCase()));
+}
+
 function extractVerifiedEvidence(comments) {
   const states = new Map();
   const ordered = comments.map((comment, index) => ({ comment, index })).sort((a, b) => {
@@ -490,7 +513,10 @@ function extractVerifiedEvidence(comments) {
       // record a known gap, so they are never evidence that the criterion is met. Even a later
       // gap without a URL invalidates an older pass.
       if (!m) continue;
-      states.set(m[1], { passed: Boolean(pass && /https?:\/\/\S+/.test(line)), comment: c });
+      states.set(m[1], {
+        passed: Boolean(pass && /https?:\/\/\S+/.test(line) && hasEvidenceContext(line)),
+        comment: c,
+      });
     }
   }
 
@@ -784,6 +810,10 @@ function lintLogText(event, text) {
         warnings.push(msg(`"${line.trim()}" names an AC without a pass marker`,
           'a URL alone does not establish that the criterion passed',
           'use `AC1 ✔ scenario/result/context <url>` or record the gap as partly/✘'));
+      } else if (/AC\d+\s*✔/.test(line) && !hasEvidenceContext(line)) {
+        warnings.push(msg(`"${line.trim()}" has no observation context`,
+          'a marker and URL alone do not say what was observed',
+          'add at least two descriptive words for the scenario, result or context before the URL'));
       }
     }
   } else if (event === 'blocked') {
@@ -795,6 +825,51 @@ function lintLogText(event, text) {
     }
   }
   return warnings;
+}
+
+function hasConcreteDeferredTarget(text, parentNumber, parentSuccessText) {
+  const withoutBoilerplate = String(text)
+    .replace(/success\s+criteria/gi, ' ')
+    .replace(new RegExp(`#${parentNumber}\\b`, 'gi'), ' ')
+    .replace(/\b(?:for|the|eventual|outcome|criterion|criteria|target|check|confirm)\b/gi, ' ')
+    .replace(/[^A-Za-z0-9_-]+/g, ' ')
+    .trim();
+  const words = withoutBoilerplate
+    .split(/\s+/)
+    .filter((word) => word.length > 1 && !STOPWORDS.has(word.toLowerCase()));
+  if (words.length < 2) return false;
+  const parentWords = String(parentSuccessText || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, ' ')
+    .split(/\s+/)
+    .filter((word) => word.length > 1 && !STOPWORDS.has(word));
+  const targetWords = new Set(words.map((word) => word.toLowerCase()));
+  const parentWordSet = new Set(parentWords);
+  const sharedWords = [...targetWords].filter((word) => parentWordSet.has(word));
+  return parentWordSet.size > 0 && sharedWords.length >= Math.min(2, parentWordSet.size);
+}
+
+function isPlaceholderLocator(value) {
+  return /^(?:tbd|todo|later|next|future|pending|<[^>]+>|(?:the\s+)?(?:command|check|page|url|target|revision))$/i.test(value.trim());
+}
+
+function hasConcreteCheckInstruction(text) {
+  const hasAction = /\b(?:run|execute|check(?:ing)?|inspect|observe|review|query|open|compare|measure|monitor|use)\b/i.test(text);
+  const inlineTargets = [...String(text).matchAll(/`([^`]+)`/g)]
+    .map(([, target]) => target.trim())
+    .filter((target) => !isPlaceholderLocator(target))
+    .filter((target) => /^(?:https?:\/\/|\/|(?:node|npm|pnpm|yarn|curl|gh|git)\s+|[0-9a-f]{7,40}$|[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/i.test(target));
+  const commandTargets = [...String(text).matchAll(/\b(?:node|npm|pnpm|yarn|curl|gh|git)\s+([^\s;]+)/gi)]
+    .map(([, target]) => target)
+    .filter((target) => !isPlaceholderLocator(target));
+  const namedTargets = [...String(text).matchAll(/\b(?:revision|deployment|deploy)\s+([0-9a-z][\w.-]*)/gi)]
+    .map(([, target]) => target)
+    .filter((target) => !isPlaceholderLocator(target));
+  const hasTarget = /(https?:\/\/\S+|(?:^|\s)\/[^\s]+)/i.test(text)
+    || inlineTargets.length > 0
+    || commandTargets.length > 0
+    || namedTargets.length > 0;
+  return hasAction && hasTarget;
 }
 
 function cmdLog(args, flags, deps) {
@@ -834,7 +909,7 @@ function cmdLog(args, flags, deps) {
   return EXIT_CODES.OK;
 }
 
-function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, hasSuccessSection, deps) {
+function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, hasSuccessSection, parentSuccessText, deps) {
   const issueArgs = ['api', `repos/${repo}/issues/${deferredNumber}`];
   const issueResult = deps.gh(issueArgs);
   if (issueResult.status !== 0) {
@@ -851,16 +926,22 @@ function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, h
   for (const heading of ['What to confirm', 'Check when', 'How to check']) {
     if (isEmptyOrPlaceholder(sections[heading])) problems.push(`'${heading}' is missing or still a placeholder`);
   }
-  if (missingACs.length && !missingACs.some((ac) => new RegExp(`\\bAC${ac}\\b`, 'i').test(sections['What to confirm'] || ''))) {
-    problems.push(`'What to confirm' does not identify a missing criterion (expected one of ${missingACs.map((ac) => `AC${ac}`).join(', ')})`);
+  if (missingACs.length && !missingACs.every((ac) => new RegExp(`\\bAC${ac}\\b`, 'i').test(sections['What to confirm'] || ''))) {
+    problems.push(`'What to confirm' does not identify every missing criterion (expected ${missingACs.map((ac) => `AC${ac}`).join(', ')})`);
   }
-  if (!missingACs.length && hasSuccessSection && !/success criteria/i.test(sections['What to confirm'] || '')) {
-    problems.push("'What to confirm' does not identify the deferred success criteria");
+  if (!missingACs.length && hasSuccessSection) {
+    const whatToConfirm = sections['What to confirm'] || '';
+    if (!hasConcreteDeferredTarget(whatToConfirm, parentNumber, parentSuccessText)) {
+      problems.push("'What to confirm' does not identify the concrete deferred success target");
+    }
   }
   if (!/\bpass(?:ed)?\b/i.test(sections['How to check'] || '')
     || !/\bfail(?:ed)?\b/i.test(sections['How to check'] || '')
     || !/\binconclusive\b/i.test(sections['How to check'] || '')) {
     problems.push("'How to check' must define pass, fail and inconclusive outcomes");
+  }
+  if (!hasConcreteCheckInstruction(sections['How to check'] || '')) {
+    problems.push("'How to check' must name a concrete action and target");
   }
   const parentRef = new RegExp(`(?:#${parentNumber}(?:\\D|$)|/issues/${parentNumber}(?:\\D|$))`);
   if (!parentRef.test(body)) problems.push(`the body does not link back to #${parentNumber}`);
@@ -960,7 +1041,15 @@ function cmdClose(args, flags, deps) {
     const missingACs = [...requiredACs].filter((ac) => !verifiedACs.has(ac));
     if (flags['deferred-to'] !== undefined) {
       const hasSuccessSection = sections['Success criteria'] !== undefined;
-      const deferred = validateDeferredIssue(repo, n, flags['deferred-to'], missingACs, hasSuccessSection, deps);
+      if (!missingACs.length && !hasSuccessSection) {
+        print(deps.stdout, msg(
+          'the issue has no unresolved acceptance criteria or success criteria to defer',
+          'a Verify issue cannot supply a closing contract after the parent is otherwise complete',
+          'add a concrete Success criteria section or remove --deferred-to'
+        ));
+        return EXIT_CODES.INCOMPLETE;
+      }
+      const deferred = validateDeferredIssue(repo, n, flags['deferred-to'], missingACs, hasSuccessSection, sections['Success criteria'] || '', deps);
       if (deferred.status === 'gh-failure') return EXIT_CODES.GH_FAILURE;
       if (deferred.status === 'incomplete') return EXIT_CODES.INCOMPLETE;
     } else {
@@ -984,11 +1073,12 @@ function cmdClose(args, flags, deps) {
         'include the check URL or linked issue in --success, or defer it to a Verify issue'));
       return EXIT_CODES.INCOMPLETE;
     }
-    if (isVerifyIssue && !/\bpass(?:ed)?\b|\bfail(?:ed)?\b|\binconclusive\b/i.test(flags.done)) {
+    const terminalResult = /^\s*(pass|fail|inconclusive)\s*[:\-–—]/i.test(flags.done);
+    if (isVerifyIssue && !terminalResult) {
       print(deps.stdout, msg(
         'Verify closure has no terminal result',
         'a deferred check must record pass, fail or inconclusive',
-        'include one of those results in --done and link its evidence'
+        'start --done with `pass:`, `fail:` or `inconclusive:` and link its evidence'
       ));
       return EXIT_CODES.INCOMPLETE;
     }
