@@ -10,7 +10,7 @@ required: ["Outcome", "Success criteria"]
 <what will be true when this is done, and why it matters>
 
 ## Success criteria
-<measurable; the epic closes when these are met or explicitly dropped>
+<measurable target or explicit decision rule, evidence source and observation window; the epic closes when these are met or explicitly dropped>
 
 ## Scope
 In: <…>

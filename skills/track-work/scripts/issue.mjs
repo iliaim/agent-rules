@@ -14,11 +14,10 @@
 //   node issue.mjs setup [--dry-run] [--repo O/R]
 //   node issue.mjs help | --help
 //
-// All GitHub access goes through `gh`. Content gaps (missing sections, vague verification, ...)
-// are printed as advisory warnings and never stop a command — only bad arguments and real `gh`
-// failures do. Exit codes: 0 success · 1 `gh` failure · 2 usage error ·
-// 3 draft written, nothing filed (`new` with no --body-file) · 4 `claim` lost the race ·
-// 5 internal error.
+// All GitHub access goes through `gh`. Filing gaps (missing sections, vague verification, ...)
+// are advisory, but a done-close is fail-closed when required evidence is missing. Exit codes:
+// 0 success · 1 `gh` failure · 2 usage error · 3 draft written, nothing filed (`new` with no
+// --body-file) · 4 `claim` lost the race · 5 internal error · 6 incomplete proof or coverage.
 //
 // Exports `run(argv, deps)` so tests inject a fake `gh`/`git`/`fs`/clock/cwd/tmpdir/scriptPath — no
 // network access and no real `gh` or `git` calls happen in tests.
@@ -31,7 +30,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // --- Constants ---
 
-export const EXIT_CODES = { OK: 0, GH_FAILURE: 1, USAGE_ERROR: 2, DRAFT_WRITTEN: 3, CLAIM_LOST: 4, INTERNAL_ERROR: 5 };
+export const EXIT_CODES = { OK: 0, GH_FAILURE: 1, USAGE_ERROR: 2, DRAFT_WRITTEN: 3, CLAIM_LOST: 4, INTERNAL_ERROR: 5, INCOMPLETE: 6 };
 
 const LABELS = [
   { name: 'type:bug', color: 'd73a4a', description: 'Something is broken or wrong' },
@@ -349,7 +348,7 @@ function handoffHint(word) {
 }
 
 function verifyHint(n, ac) {
-  return `run "issue.mjs log ${n} verified 'AC${ac}: <url>'" first, or close with --deferred-to <issue>`;
+  return `run "issue.mjs log ${n} verified 'AC${ac} ✔ scenario/result/context <url>'" first, or close with --deferred-to <issue>`;
 }
 
 function lintBody(kind, required, bodyText, flags) {
@@ -479,8 +478,9 @@ function extractVerifiedEvidence(comments) {
     if (!body.startsWith('Log · verified')) continue;
     let matched = false;
     for (const line of body.split('\n')) {
-      const m = line.match(/AC(\d+)/);
-      // "AC2 partly: …" or "AC2 ✘ …" records a known gap, so it is not evidence the criterion is met.
+      const m = line.match(/AC(\d+)\s*✔/);
+      // A verified line needs an explicit pass marker and a durable pointer. "partly" and "✘"
+      // record a known gap, so they are never evidence that the criterion is met.
       const gap = /AC\d+\s*(partly|✘)/i.test(line);
       if (m && !gap && /https?:\/\/\S+/.test(line)) {
         verifiedACs.add(m[1]);
@@ -768,6 +768,10 @@ function lintLogText(event, text) {
         warnings.push(msg(`"${line.trim()}" names an AC but has no URL`,
           'verified evidence without a link cannot be checked later',
           'put the proof URL on the same line as the AC number'));
+      } else if (/AC\d+/.test(line) && !/AC\d+\s*✔/.test(line)) {
+        warnings.push(msg(`"${line.trim()}" names an AC without a pass marker`,
+          'a URL alone does not establish that the criterion passed',
+          'use `AC1 ✔ scenario/result/context <url>` or record the gap as partly/✘'));
       }
     }
   } else if (event === 'blocked') {
@@ -818,6 +822,37 @@ function cmdLog(args, flags, deps) {
   return EXIT_CODES.OK;
 }
 
+function validateDeferredIssue(repo, parentNumber, deferredNumber, deps) {
+  const issueArgs = ['api', `repos/${repo}/issues/${deferredNumber}`];
+  const issueResult = deps.gh(issueArgs);
+  if (issueResult.status !== 0) {
+    reportGhFailure(deps, issueArgs, issueResult);
+    return { status: 'gh-failure' };
+  }
+
+  const issue = parseJson(issueResult.stdout, null);
+  const problems = [];
+  if (!issue || issue.state !== 'open') problems.push('the Verify issue is not open');
+  if (!issue || !/^Verify:\s+/i.test(issue.title || '')) problems.push('the issue title does not start with "Verify:"');
+  const body = issue?.body || '';
+  const sections = parseSections(body);
+  for (const heading of ['What to confirm', 'Check when', 'How to check']) {
+    if (isEmptyOrPlaceholder(sections[heading])) problems.push(`'${heading}' is missing or still a placeholder`);
+  }
+  const parentRef = new RegExp(`(?:#${parentNumber}(?:\\D|$)|/issues/${parentNumber}(?:\\D|$))`);
+  if (!parentRef.test(body)) problems.push(`the body does not link back to #${parentNumber}`);
+
+  if (problems.length) {
+    print(deps.stdout, msg(
+      `deferred Verify #${deferredNumber} is not ready`,
+      problems.join('; '),
+      `complete the Verify issue before closing #${parentNumber}`
+    ));
+    return { status: 'incomplete' };
+  }
+  return { status: 'ok', issue };
+}
+
 function cmdClose(args, flags, deps) {
   const n = parseIssueNumber(args[0]);
   if (n === null) {
@@ -838,6 +873,11 @@ function cmdClose(args, flags, deps) {
   if (flags.why !== undefined && !flags['not-planned']) {
     printUsage(deps, '--why was given without --not-planned', '--why only makes sense when closing as not planned',
       'add --not-planned, or drop --why');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  if (flags['deferred-to'] !== undefined && flags.done === undefined) {
+    printUsage(deps, '--deferred-to was given without --done', 'a deferred verification only applies to a completed implementation',
+      'add --done "..." or remove --deferred-to');
     return EXIT_CODES.USAGE_ERROR;
   }
 
@@ -879,25 +919,45 @@ function cmdClose(args, flags, deps) {
     const comments = parseJson(commentsResult.stdout, []);
     const { verifiedACs, verifiedComments } = extractVerifiedEvidence(comments);
 
-    if (!flags['deferred-to']) {
-      for (const ac of requiredACs) {
-        if (!verifiedACs.has(ac)) {
-          print(deps.stdout, msg(`AC${ac} has no verified evidence linked`,
-            'closing without proof makes the record unreliable', verifyHint(n, ac)));
-        }
+    const missingACs = [...requiredACs].filter((ac) => !verifiedACs.has(ac));
+    if (flags['deferred-to'] !== undefined) {
+      const deferred = validateDeferredIssue(repo, n, flags['deferred-to'], deps);
+      if (deferred.status === 'gh-failure') return EXIT_CODES.GH_FAILURE;
+      if (deferred.status === 'incomplete') return EXIT_CODES.INCOMPLETE;
+    } else {
+      for (const ac of missingACs) {
+        print(deps.stdout, msg(`AC${ac} has no verified evidence linked`,
+          'closing without proof makes the record unreliable', verifyHint(n, ac)));
       }
+      if (missingACs.length) return EXIT_CODES.INCOMPLETE;
     }
 
     const hasSuccessSection = parseSections(issue.body || '')['Success criteria'] !== undefined;
-    if (!flags.success && !flags['deferred-to'] && hasSuccessSection) {
+    if (!flags.success && flags['deferred-to'] === undefined && hasSuccessSection) {
       print(deps.stdout, msg('Success criteria not addressed',
         'the issue defines success criteria but nothing here confirms them',
         'add --success "..." or --deferred-to <Verify issue>'));
+      return EXIT_CODES.INCOMPLETE;
+    }
+    if (flags.success && hasSuccessSection && !/(https?:\/\/\S+|#\d+)/.test(flags.success)) {
+      print(deps.stdout, msg('Success check has no durable evidence pointer',
+        'a free-text assertion cannot be checked later',
+        'include the check URL or linked issue in --success, or defer it to a Verify issue'));
+      return EXIT_CODES.INCOMPLETE;
+    }
+
+    if (flags['deferred-to'] !== undefined && missingACs.length) {
+      print(deps.stdout, msg(
+        `AC evidence is deferred to Verify #${flags['deferred-to']}`,
+        'the parent has not yet collected direct proof for every acceptance criterion',
+        `make the Verify issue prove the missing criteria and close it according to its result`
+      ));
     }
 
     const evidenceLine = verifiedComments.length ? verifiedComments.map((c) => c.html_url).join(', ') : 'none recorded';
     let closingBody = `Done: ${flags.done}\nEvidence: ${evidenceLine}`;
     if (flags.success) closingBody += `\nSuccess check: ${flags.success}`;
+    if (flags['deferred-to'] !== undefined) closingBody += `\nVerification deferred to #${flags['deferred-to']}`;
     writeCommands.push(
       ['issue', 'comment', String(n), '--repo', repo, '--body', closingBody],
       ['issue', 'close', String(n), '--repo', repo, '--reason', 'completed']
@@ -954,7 +1014,7 @@ function cmdLink(args, flags, deps) {
 
   const editArgs = ['issue', 'edit', String(n), '--repo', repo];
   if (flags.parent) editArgs.push('--parent', flags.parent);
-  if (flags['blocked-by']) editArgs.push('--blocked-by', flags['blocked-by']);
+  if (flags['blocked-by']) editArgs.push('--add-blocked-by', flags['blocked-by']);
 
   if (flags['dry-run']) {
     printDryRun(deps, [editArgs]);
@@ -1110,7 +1170,7 @@ function cmdReport(args, flags, deps) {
 
   if (flags.json) {
     print(deps.stdout, JSON.stringify(data, null, 2));
-    return EXIT_CODES.OK;
+    return truncated.size ? EXIT_CODES.INCOMPLETE : EXIT_CODES.OK;
   }
 
   const list = (nums) => (nums.length ? ' — ' + nums.map((x) => '#' + x).join(' ') : '');
@@ -1130,7 +1190,7 @@ function cmdReport(args, flags, deps) {
   print(deps.stdout, `Legacy trackers present: ${legacyFound.length ? legacyFound.join(', ') + ' — migrate or retire' : 'none'}`);
   if (truncated.size) print(deps.stdout, `Note: some sections were truncated (API call cap reached): ${[...truncated].join('; ')}`);
 
-  return EXIT_CODES.OK;
+  return truncated.size ? EXIT_CODES.INCOMPLETE : EXIT_CODES.OK;
 }
 
 function cmdSetup(args, flags, deps) {
@@ -1210,6 +1270,7 @@ function printHelp(deps) {
     '  3 draft written — fill it in and re-run',
     '  4 claimed by someone else',
     '  5 internal error',
+    '  6 incomplete proof or coverage',
   ];
   for (const l of lines) print(deps.stdout, l);
 }

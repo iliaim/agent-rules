@@ -16,10 +16,16 @@ required: ["Objective", "Acceptance criteria", "Verification"]
 1. <optional when obvious; required when order matters>
 
 ## Acceptance criteria
-- [ ] AC1: <yes/no, checkable>
+- [ ] AC1: Given <material precondition/input and scope>, when <actor/action>, then <one observable result> meets <threshold/pass rule>.
+- [ ] AC2: <applicable risk case or n/a with a reason>
 
 ## Verification
-<exact command(s), URL or check to run — and report the output of. Name it; "the relevant test" is not a check>
+<exact command(s), URL or named manual check; report expected/observed result and revision/environment when material. Name it; "the relevant test" is not a check>
+
+## Epistemic status (only if applicable)
+Assumed: <assumption, owner and consequence if false>
+Open: <question or blocker and resolution trigger>
+Evidence limits: <what the current evidence cannot establish>
 
 ## Out of scope
 <what this task must not touch>

@@ -13,7 +13,7 @@ required: ["What to confirm", "Check when", "How to check"]
 <YYYY-MM-DD, or a recognisable event such as "the first production deploy after #N merges" — only a date gets flagged overdue>
 
 ## How to check
-<exact command / URL / observation, and what "pass" looks like>
+<target version/deployment, observation window, minimum traffic/sample when material, exact command / URL / observation, and what pass, fail and inconclusive look like>
 
 ## If it fails
-<file a bug linked to the original issue — the closed record stays as it was>
+<reopen the original issue when its original contract was not met; otherwise file a bug linked to the original. No-data is inconclusive, not pass>
