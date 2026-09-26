@@ -636,6 +636,13 @@ test('log: a verified line naming an AC with no URL warns', async () => {
   assert.match(out, /"AC2: confirmed at https:\/\/example\.com\/proof" names an AC without a pass marker/);
 });
 
+test('log: a passing AC with only a URL warns about missing observation context', async () => {
+  const { deps, stdout } = makeDeps({ gh: routerGh([[(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]) });
+  const code = await run(['log', '5', 'verified', 'AC1 ✔ https://example.com/proof', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /has no observation context/);
+});
+
 // =============================================================================
 // close
 // =============================================================================
@@ -677,12 +684,23 @@ test('close --done: refuses closure when an AC lacks verified evidence', async (
 test('close --done: an "AC2 partly" verified line is a recorded gap, not evidence', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ https://x/1\nAC2 partly: passing run https://x/2, no failing run found', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 partly: passing run https://x/2, no failing run found', created_at: '2026-09-25T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /AC2 has no verified evidence linked/);
   assert.doesNotMatch(stdout.text(), /AC1 has no verified evidence linked/);
+});
+
+test('close --done: a passing AC with only a URL is not evidence', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [{ body: 'Log · verified: AC1 ✔ https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /AC1 has no verified evidence linked/);
+  assert.doesNotMatch(stdout.text(), /AC2 has no verified evidence linked/);
 });
 
 test('close --done: a later partial verification invalidates an earlier pass', async () => {
@@ -740,6 +758,22 @@ test('close --done --deferred-to: refuses a generic Verify issue that names no m
   assert.match(stdout.text(), /does not identify a missing criterion/);
 });
 
+test('close --done --deferred-to: refuses generic success wording without a concrete target', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: '## Success criteria\nThe odds page loads correctly.\n',
+    comments: [],
+    deferredIssue: {
+      number: 99,
+      state: 'open',
+      title: 'Verify: generic success follow-up',
+      body: '## What to confirm\nSuccess criteria for #7\n\n## Check when\n2026-10-01\n\n## How to check\nRecord pass, fail or inconclusive after the next deploy.\n',
+    },
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /names only generic success criteria/);
+});
+
 test('close --done --success: appends a Success check line and never prints "see verified"', async () => {
   const { deps } = closeDeps({
     issueBody: CLOSE_BODY,
@@ -795,6 +829,14 @@ test('close --done: a Verify issue can close with an explicit result and pointer
   assert.equal(code, EXIT_CODES.OK);
 });
 
+test('close --done: Verify issues reject negated or embedded result words', async () => {
+  const { deps, stdout } = verifyCloseDeps();
+  const code = await run(['close', '99', '--done', 'not passed yet https://x/check', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /Verify closure has no terminal result/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
+});
+
 test('close --done without --success warns when the issue has a Success criteria section', async () => {
   const bodyWithSuccess = '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n';
   const { deps, stdout } = closeDeps({ issueBody: bodyWithSuccess, comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }] });
@@ -812,7 +854,7 @@ test('close --done --deferred-to suppresses the Success criteria warning', async
       number: 99,
       state: 'open',
       title: 'Verify: post-deploy success check',
-      body: '## What to confirm\nSuccess criteria for #7\n\n## Check when\n2026-10-01\n\n## How to check\nRecord pass, fail or inconclusive after checking the deployed page.\n',
+      body: '## What to confirm\nSuccess criteria for #7: odds page loads correctly\n\n## Check when\n2026-10-01\n\n## How to check\nRecord pass, fail or inconclusive after checking the deployed page.\n',
     },
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);

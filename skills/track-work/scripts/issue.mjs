@@ -470,6 +470,20 @@ function extractACNumbers(body) {
   return set;
 }
 
+function evidenceContextWords(line) {
+  return String(line)
+    .replace(/^.*?AC\d+\s*✔/i, ' ')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/[^A-Za-z0-9_-]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((word) => word.length > 1 && !STOPWORDS.has(word.toLowerCase()));
+}
+
+function hasEvidenceContext(line) {
+  return evidenceContextWords(line).length >= 2;
+}
+
 function extractVerifiedEvidence(comments) {
   const states = new Map();
   const ordered = comments.map((comment, index) => ({ comment, index })).sort((a, b) => {
@@ -490,7 +504,10 @@ function extractVerifiedEvidence(comments) {
       // record a known gap, so they are never evidence that the criterion is met. Even a later
       // gap without a URL invalidates an older pass.
       if (!m) continue;
-      states.set(m[1], { passed: Boolean(pass && /https?:\/\/\S+/.test(line)), comment: c });
+      states.set(m[1], {
+        passed: Boolean(pass && /https?:\/\/\S+/.test(line) && hasEvidenceContext(line)),
+        comment: c,
+      });
     }
   }
 
@@ -784,6 +801,10 @@ function lintLogText(event, text) {
         warnings.push(msg(`"${line.trim()}" names an AC without a pass marker`,
           'a URL alone does not establish that the criterion passed',
           'use `AC1 ✔ scenario/result/context <url>` or record the gap as partly/✘'));
+      } else if (/AC\d+\s*✔/.test(line) && !hasEvidenceContext(line)) {
+        warnings.push(msg(`"${line.trim()}" has no observation context`,
+          'a marker and URL alone do not say what was observed',
+          'add at least two descriptive words for the scenario, result or context before the URL'));
       }
     }
   } else if (event === 'blocked') {
@@ -795,6 +816,19 @@ function lintLogText(event, text) {
     }
   }
   return warnings;
+}
+
+function hasConcreteDeferredTarget(text, parentNumber) {
+  const withoutBoilerplate = String(text)
+    .replace(/success\s+criteria/gi, ' ')
+    .replace(new RegExp(`#${parentNumber}\\b`, 'gi'), ' ')
+    .replace(/\b(?:for|the|eventual|outcome|criterion|criteria|target|check|confirm)\b/gi, ' ')
+    .replace(/[^A-Za-z0-9_-]+/g, ' ')
+    .trim();
+  const words = withoutBoilerplate
+    .split(/\s+/)
+    .filter((word) => word.length > 1 && !STOPWORDS.has(word.toLowerCase()));
+  return words.length >= 2;
 }
 
 function cmdLog(args, flags, deps) {
@@ -854,8 +888,13 @@ function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, h
   if (missingACs.length && !missingACs.some((ac) => new RegExp(`\\bAC${ac}\\b`, 'i').test(sections['What to confirm'] || ''))) {
     problems.push(`'What to confirm' does not identify a missing criterion (expected one of ${missingACs.map((ac) => `AC${ac}`).join(', ')})`);
   }
-  if (!missingACs.length && hasSuccessSection && !/success criteria/i.test(sections['What to confirm'] || '')) {
-    problems.push("'What to confirm' does not identify the deferred success criteria");
+  if (!missingACs.length && hasSuccessSection) {
+    const whatToConfirm = sections['What to confirm'] || '';
+    if (!/success criteria/i.test(whatToConfirm)) {
+      problems.push("'What to confirm' does not identify the deferred success criteria");
+    } else if (!hasConcreteDeferredTarget(whatToConfirm, parentNumber)) {
+      problems.push("'What to confirm' names only generic success criteria, not the concrete target being checked");
+    }
   }
   if (!/\bpass(?:ed)?\b/i.test(sections['How to check'] || '')
     || !/\bfail(?:ed)?\b/i.test(sections['How to check'] || '')
@@ -984,11 +1023,12 @@ function cmdClose(args, flags, deps) {
         'include the check URL or linked issue in --success, or defer it to a Verify issue'));
       return EXIT_CODES.INCOMPLETE;
     }
-    if (isVerifyIssue && !/\bpass(?:ed)?\b|\bfail(?:ed)?\b|\binconclusive\b/i.test(flags.done)) {
+    const terminalResult = /^\s*(pass|fail|inconclusive)\s*[:\-–—]/i.test(flags.done);
+    if (isVerifyIssue && !terminalResult) {
       print(deps.stdout, msg(
         'Verify closure has no terminal result',
         'a deferred check must record pass, fail or inconclusive',
-        'include one of those results in --done and link its evidence'
+        'start --done with `pass:`, `fail:` or `inconclusive:` and link its evidence'
       ));
       return EXIT_CODES.INCOMPLETE;
     }

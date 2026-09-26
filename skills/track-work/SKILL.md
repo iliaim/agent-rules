@@ -209,7 +209,9 @@ no failing run found`) instead of ticking it — then either find the missing pr
 A missing "fails before" can usually still be produced after merge: run the new test against the
 commit just before the fix and link that run.
 
-Post it with `log N verified "AC1 ✔ scenario/result/context <link>"`, one line per atomic criterion. It
+Post it with `log N verified "AC1 ✔ scenario/result/context <link>"`, one line per atomic criterion.
+For a passing line, include at least two descriptive words for the observed scenario, result or
+context; `AC1 ✔ <link>` is not evidence. It
 goes in a comment, not the description: comments are added atomically, while two writers editing a
 description overwrite each other. Ticking the checkbox in the description is fine as a convenience,
 but the verified comment is what counts. For medium/high-risk work, the verifier must be distinct from
@@ -236,7 +238,9 @@ the delivery process, not the issue.
   closes when its success criteria are met or explicitly dropped.
 - If a `Verify:` check later fails, reopen the original issue when its original contract was not met;
   file a new bug linked to it only for a distinct subsequent regression. A verification result must be
-  `pass`, `fail` or `inconclusive`; no-data is not a pass.
+  `pass`, `fail` or `inconclusive`; no-data is not a pass. Close a `Verify:` issue with an explicit
+  prefix such as `pass: <evidence>`; prose that merely contains one of those words is not a terminal
+  result.
 
 ## Backlog health
 
