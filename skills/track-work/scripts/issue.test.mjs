@@ -645,7 +645,7 @@ function closeDeps({ issueBody, comments, deferredIssue } = {}) {
     number: 99,
     state: 'open',
     title: 'Verify: post-deploy check',
-    body: '## What to confirm\nThe missing acceptance criteria for #7\n\n## Check when\n2026-10-01\n\n## How to check\nCheck the deployed revision and record pass, fail or inconclusive.\n',
+    body: '## What to confirm\nAC1 and AC2 for #7\n\n## Check when\n2026-10-01\n\n## How to check\nCheck the deployed revision and record pass, fail or inconclusive.\n',
   };
   return makeDeps({
     gh: routerGh([
@@ -685,6 +685,26 @@ test('close --done: an "AC2 partly" verified line is a recorded gap, not evidenc
   assert.doesNotMatch(stdout.text(), /AC1 has no verified evidence linked/);
 });
 
+test('close --done: a later partial verification invalidates an earlier pass', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [
+      { body: 'Log · verified: AC1 ✔ earlier check https://x/old\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' },
+      { body: 'Log · verified: AC1 partly later check https://x/new', created_at: '2026-09-25T13:00:00Z' },
+    ],
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /AC1 has no verified evidence linked/);
+});
+
+test('close --done: malformed acceptance criteria cannot pass vacuously', async () => {
+  const { deps, stdout } = closeDeps({ issueBody: '## Acceptance criteria\n- [ ] this is not numbered\n', comments: [] });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /no parseable acceptance criteria/);
+});
+
 test('close --done --deferred-to: suppresses the missing-evidence warnings', async () => {
   const { deps, stdout } = closeDeps({ issueBody: CLOSE_BODY, comments: [] });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);
@@ -702,6 +722,22 @@ test('close --done --deferred-to: refuses an incomplete Verify issue', async () 
   assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /deferred Verify #99 is not ready/);
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
+});
+
+test('close --done --deferred-to: refuses a generic Verify issue that names no missing criterion', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [],
+    deferredIssue: {
+      number: 99,
+      state: 'open',
+      title: 'Verify: generic follow-up',
+      body: '## What to confirm\nThe eventual outcome for #7\n\n## Check when\n2026-10-01\n\n## How to check\nRecord pass, fail or inconclusive after the next deploy.\n',
+    },
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /does not identify a missing criterion/);
 });
 
 test('close --done --success: appends a Success check line and never prints "see verified"', async () => {
@@ -731,6 +767,34 @@ test('close --done --success: refuses a free-text success assertion without a po
   assert.match(stdout.text(), /Success check has no durable evidence pointer/);
 });
 
+function verifyCloseDeps() {
+  return makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99`, okJson({
+        state: 'open', title: 'Verify: post-deploy check', body: '## What to confirm\nSuccess criteria for #7\n## Check when\n2026-10-01\n## How to check\nRecord pass, fail or inconclusive.\n',
+      })],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
+      [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/c\n', stderr: '' }],
+      [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
+      zeroBacklog,
+    ]),
+  });
+}
+
+test('close --done: Verify issues require a terminal result and evidence pointer', async () => {
+  const { deps, stdout } = verifyCloseDeps();
+  const code = await run(['close', '99', '--done', 'checked it', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /Verify closure has no terminal result/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
+});
+
+test('close --done: a Verify issue can close with an explicit result and pointer', async () => {
+  const { deps } = verifyCloseDeps();
+  const code = await run(['close', '99', '--done', 'pass: https://x/check', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+});
+
 test('close --done without --success warns when the issue has a Success criteria section', async () => {
   const bodyWithSuccess = '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n';
   const { deps, stdout } = closeDeps({ issueBody: bodyWithSuccess, comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }] });
@@ -741,7 +805,16 @@ test('close --done without --success warns when the issue has a Success criteria
 
 test('close --done --deferred-to suppresses the Success criteria warning', async () => {
   const bodyWithSuccess = '## Success criteria\nThe odds page loads correctly.\n';
-  const { deps, stdout } = closeDeps({ issueBody: bodyWithSuccess, comments: [] });
+  const { deps, stdout } = closeDeps({
+    issueBody: bodyWithSuccess,
+    comments: [],
+    deferredIssue: {
+      number: 99,
+      state: 'open',
+      title: 'Verify: post-deploy success check',
+      body: '## What to confirm\nSuccess criteria for #7\n\n## Check when\n2026-10-01\n\n## How to check\nRecord pass, fail or inconclusive after checking the deployed page.\n',
+    },
+  });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.doesNotMatch(stdout.text(), /Success criteria not addressed/);

@@ -28,7 +28,8 @@ A repo's own `AGENTS.md` may give a different launch line (for example a pinned 
 - `--repo owner/name` when you are not inside the repo's checkout.
 - The helper never prompts and never blocks on style: it prints gaps with an exact fix and carries on.
   Exit codes: 0 done · 1 GitHub failed (message says why and what to do) · 2 bad arguments ·
-  3 draft written, fill it in and re-run the printed line · 4 claimed by someone else · 5 internal error.
+  3 draft written, fill it in and re-run the printed line · 4 claimed by someone else ·
+  5 internal error · 6 incomplete proof or coverage (nothing was closed).
 
 ## First: does this need an issue at all?
 

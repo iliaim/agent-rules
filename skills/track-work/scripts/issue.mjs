@@ -471,25 +471,37 @@ function extractACNumbers(body) {
 }
 
 function extractVerifiedEvidence(comments) {
-  const verifiedACs = new Set();
-  const verifiedComments = [];
-  for (const c of comments) {
+  const states = new Map();
+  const ordered = comments.map((comment, index) => ({ comment, index })).sort((a, b) => {
+    const aTime = Date.parse(a.comment.created_at || '');
+    const bTime = Date.parse(b.comment.created_at || '');
+    if (Number.isFinite(aTime) && Number.isFinite(bTime) && aTime !== bTime) return aTime - bTime;
+    return a.index - b.index;
+  });
+
+  for (const { comment: c } of ordered) {
     const body = c.body || '';
     if (!body.startsWith('Log · verified')) continue;
-    let matched = false;
     for (const line of body.split('\n')) {
-      const m = line.match(/AC(\d+)\s*✔/);
+      const pass = line.match(/AC(\d+)\s*✔/);
+      const gap = line.match(/AC(\d+)\s*(?:partly|✘)/i);
+      const m = pass || gap;
       // A verified line needs an explicit pass marker and a durable pointer. "partly" and "✘"
-      // record a known gap, so they are never evidence that the criterion is met.
-      const gap = /AC\d+\s*(partly|✘)/i.test(line);
-      if (m && !gap && /https?:\/\/\S+/.test(line)) {
-        verifiedACs.add(m[1]);
-        matched = true;
-      }
+      // record a known gap, so they are never evidence that the criterion is met. Even a later
+      // gap without a URL invalidates an older pass.
+      if (!m) continue;
+      states.set(m[1], { passed: Boolean(pass && /https?:\/\/\S+/.test(line)), comment: c });
     }
-    if (matched) verifiedComments.push(c);
   }
-  return { verifiedACs, verifiedComments };
+
+  const verifiedACs = new Set();
+  const verifiedComments = new Set();
+  for (const [ac, { passed, comment }] of states) {
+    if (!passed) continue;
+    verifiedACs.add(ac);
+    verifiedComments.add(comment);
+  }
+  return { verifiedACs, verifiedComments: [...verifiedComments] };
 }
 
 function labelName(l) {
@@ -822,7 +834,7 @@ function cmdLog(args, flags, deps) {
   return EXIT_CODES.OK;
 }
 
-function validateDeferredIssue(repo, parentNumber, deferredNumber, deps) {
+function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, hasSuccessSection, deps) {
   const issueArgs = ['api', `repos/${repo}/issues/${deferredNumber}`];
   const issueResult = deps.gh(issueArgs);
   if (issueResult.status !== 0) {
@@ -838,6 +850,17 @@ function validateDeferredIssue(repo, parentNumber, deferredNumber, deps) {
   const sections = parseSections(body);
   for (const heading of ['What to confirm', 'Check when', 'How to check']) {
     if (isEmptyOrPlaceholder(sections[heading])) problems.push(`'${heading}' is missing or still a placeholder`);
+  }
+  if (missingACs.length && !missingACs.some((ac) => new RegExp(`\\bAC${ac}\\b`, 'i').test(sections['What to confirm'] || ''))) {
+    problems.push(`'What to confirm' does not identify a missing criterion (expected one of ${missingACs.map((ac) => `AC${ac}`).join(', ')})`);
+  }
+  if (!missingACs.length && hasSuccessSection && !/success criteria/i.test(sections['What to confirm'] || '')) {
+    problems.push("'What to confirm' does not identify the deferred success criteria");
+  }
+  if (!/\bpass(?:ed)?\b/i.test(sections['How to check'] || '')
+    || !/\bfail(?:ed)?\b/i.test(sections['How to check'] || '')
+    || !/\binconclusive\b/i.test(sections['How to check'] || '')) {
+    problems.push("'How to check' must define pass, fail and inconclusive outcomes");
   }
   const parentRef = new RegExp(`(?:#${parentNumber}(?:\\D|$)|/issues/${parentNumber}(?:\\D|$))`);
   if (!parentRef.test(body)) problems.push(`the body does not link back to #${parentNumber}`);
@@ -908,7 +931,22 @@ function cmdClose(args, flags, deps) {
       return EXIT_CODES.GH_FAILURE;
     }
     const issue = parseJson(issueResult.stdout, {});
+    const sections = parseSections(issue.body || '');
+    const isVerifyIssue = /^Verify:\s+/i.test(issue.title || '');
+    const isDecisionIssue = /^(?:Decide|Investigate):\s+/i.test(issue.title || '');
     const requiredACs = extractACNumbers(issue.body || '');
+    const expectsAcceptanceCriteria = !isVerifyIssue && !isDecisionIssue
+      && (sections['Acceptance criteria'] !== undefined
+        || ['type:bug', 'type:change', 'type:task'].some((label) => hasLabel(issue, label)));
+
+    if (expectsAcceptanceCriteria && !requiredACs.size) {
+      print(deps.stdout, msg(
+        'the issue has no parseable acceptance criteria',
+        'closing with zero criteria would make the evidence gate vacuously pass',
+        'add numbered `- [ ] ACn:` criteria, or close with --not-planned / --duplicate-of'
+      ));
+      return EXIT_CODES.INCOMPLETE;
+    }
 
     const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate'];
     const commentsResult = deps.gh(commentsArgs);
@@ -921,7 +959,8 @@ function cmdClose(args, flags, deps) {
 
     const missingACs = [...requiredACs].filter((ac) => !verifiedACs.has(ac));
     if (flags['deferred-to'] !== undefined) {
-      const deferred = validateDeferredIssue(repo, n, flags['deferred-to'], deps);
+      const hasSuccessSection = sections['Success criteria'] !== undefined;
+      const deferred = validateDeferredIssue(repo, n, flags['deferred-to'], missingACs, hasSuccessSection, deps);
       if (deferred.status === 'gh-failure') return EXIT_CODES.GH_FAILURE;
       if (deferred.status === 'incomplete') return EXIT_CODES.INCOMPLETE;
     } else {
@@ -932,7 +971,7 @@ function cmdClose(args, flags, deps) {
       if (missingACs.length) return EXIT_CODES.INCOMPLETE;
     }
 
-    const hasSuccessSection = parseSections(issue.body || '')['Success criteria'] !== undefined;
+    const hasSuccessSection = sections['Success criteria'] !== undefined;
     if (!flags.success && flags['deferred-to'] === undefined && hasSuccessSection) {
       print(deps.stdout, msg('Success criteria not addressed',
         'the issue defines success criteria but nothing here confirms them',
@@ -943,6 +982,22 @@ function cmdClose(args, flags, deps) {
       print(deps.stdout, msg('Success check has no durable evidence pointer',
         'a free-text assertion cannot be checked later',
         'include the check URL or linked issue in --success, or defer it to a Verify issue'));
+      return EXIT_CODES.INCOMPLETE;
+    }
+    if (isVerifyIssue && !/\bpass(?:ed)?\b|\bfail(?:ed)?\b|\binconclusive\b/i.test(flags.done)) {
+      print(deps.stdout, msg(
+        'Verify closure has no terminal result',
+        'a deferred check must record pass, fail or inconclusive',
+        'include one of those results in --done and link its evidence'
+      ));
+      return EXIT_CODES.INCOMPLETE;
+    }
+    if (isVerifyIssue && !/(https?:\/\/\S+|#\d+)/.test(flags.done)) {
+      print(deps.stdout, msg(
+        'Verify closure has no durable evidence pointer',
+        'a free-text check result cannot be audited later',
+        'include the check URL or linked issue in --done'
+      ));
       return EXIT_CODES.INCOMPLETE;
     }
 
