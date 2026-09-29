@@ -212,6 +212,9 @@ function readIssueSearch(result, label, { closed = false, repo } = {}) {
   if (pages.some((page) => page.total_count !== expectedCount)) {
     return { ok: false, reason: `${label}: search page totals disagree` };
   }
+  if (expectedCount > 1000) {
+    return { ok: false, reason: `${label}: search result exceeds GitHub's 1000-result ceiling` };
+  }
   const items = pages.flatMap((page) => page.items);
   if (expectedCount !== items.length) {
     return { ok: false, reason: `${label}: search result is truncated (${items.length} of ${expectedCount} items)` };
@@ -219,6 +222,13 @@ function readIssueSearch(result, label, { closed = false, repo } = {}) {
   const invalid = items.findIndex((item) => !isIssueListItem(item, { closed, repo })
     || (item.pull_request !== undefined && item.pull_request !== null));
   if (invalid !== -1) return { ok: false, reason: `${label}: malformed issue-only item at index ${invalid}` };
+  const seenNumbers = new Set();
+  const duplicate = items.findIndex((item) => {
+    if (seenNumbers.has(item.number)) return true;
+    seenNumbers.add(item.number);
+    return false;
+  });
+  if (duplicate !== -1) return { ok: false, reason: `${label}: duplicate issue number at index ${duplicate}` };
   return { ok: true, value: items };
 }
 
