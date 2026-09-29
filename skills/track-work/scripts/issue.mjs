@@ -635,6 +635,10 @@ function hasDurableEvidenceUrl(line) {
   return (line.match(/https?:\/\/\S+/gi) || []).some(isHttpUrl);
 }
 
+function hasDurablePointer(text) {
+  return /#\d+\b/.test(text) || hasDurableEvidenceUrl(text);
+}
+
 function extractVerifiedEvidence(comments) {
   const states = new Map();
   const ordered = comments.map((comment, index) => ({ comment, index })).sort((a, b) => {
@@ -1232,7 +1236,7 @@ function cmdClose(args, flags, deps) {
         'add --success "..." or --deferred-to <Verify issue>'));
       return EXIT_CODES.INCOMPLETE;
     }
-    if (flags.success && hasSuccessSection && !/(https?:\/\/\S+|#\d+)/.test(flags.success)) {
+    if (flags.success && hasSuccessSection && !hasDurablePointer(flags.success)) {
       print(deps.stdout, msg('Success check has no durable evidence pointer',
         'a free-text assertion cannot be checked later',
         'include the check URL or linked issue in --success, or defer it to a Verify issue'));
@@ -1247,7 +1251,7 @@ function cmdClose(args, flags, deps) {
       ));
       return EXIT_CODES.INCOMPLETE;
     }
-    if (isVerifyIssue && !/(https?:\/\/\S+|#\d+)/.test(flags.done)) {
+    if (isVerifyIssue && !hasDurablePointer(flags.done)) {
       print(deps.stdout, msg(
         'Verify closure has no durable evidence pointer',
         'a free-text check result cannot be audited later',
@@ -1427,19 +1431,28 @@ function cmdReport(args, flags, deps) {
       break;
     }
     const requiredACs = extractACNumbers(issue.body || '');
+    const sections = parseSections(issue.body || '');
+    const isVerifyIssue = /^Verify:\s+/i.test(issue.title || '');
+    const isDecisionIssue = /^(?:Decide|Investigate):\s+/i.test(issue.title || '');
+    const expectsAcceptanceCriteria = !isVerifyIssue && !isDecisionIssue
+      && (sections['Acceptance criteria'] !== undefined
+        || ['type:bug', 'type:change', 'type:task'].some((label) => hasLabel(issue, label)));
+    const criteriaGap = expectsAcceptanceCriteria && !requiredACs.size ? ['acceptance criteria'] : [];
     const commentsArgs = ['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate', '--slurp'];
     const commentsResult = callGh(commentsArgs);
     if (!processSucceeded(commentsResult)) {
       truncated.add('closed-as-done review');
       continue;
     }
-    const commentsParsed = readPaginated(commentsResult, `comments for #${issue.number}`, isIssueComment, { requireSlurp: true });
+    const commentsParsed = readPaginated(commentsResult, `comments for #${issue.number}`, isCloseComment, { requireSlurp: true });
     if (!commentsParsed.ok) {
       truncated.add('closed-as-done review');
       continue;
     }
     const { verifiedACs, verifiedComments } = extractVerifiedEvidence(commentsParsed.value);
-    const missing = [...requiredACs].filter((ac) => !verifiedACs.has(ac));
+    const missing = criteriaGap.length
+      ? criteriaGap
+      : [...requiredACs].filter((ac) => !verifiedACs.has(ac));
     if (missing.length) acGaps.push({ number: issue.number, missing });
 
     const prNumbers = [];
@@ -1531,7 +1544,7 @@ function cmdReport(args, flags, deps) {
   print(deps.stdout, `Possible duplicates flagged at filing: ${flaggedDuplicates.length}${list(data.possibleDuplicatesFlagged)}`);
   print(deps.stdout, `Open parents whose children are all closed: ${doneParents.length}${list(data.doneParents)}`
     + (doneParents.length ? "\n  (check each parent's own criteria before closing — closed children don't mean it is done)" : ''));
-  print(deps.stdout, `Closed as done (last 7d) with an AC lacking verified evidence: ${acGaps.length}${list(acGaps.map((g) => g.number))}`);
+  print(deps.stdout, `Closed as done (last 7d) with missing or incomplete acceptance evidence: ${acGaps.length}${list(acGaps.map((g) => g.number))}`);
   print(deps.stdout, `Evidence that doesn't belong: ${badEvidence.length}${badEvidence.length ? ' — ' + badEvidence.map((b) => `#${b.issue}(PR #${b.pr}: ${b.reason})`).join(' ') : ''}`);
   print(deps.stdout, `Claimed but quiet ${settings.staleClaimDays}+ days: ${quietClaims.length}${quietClaims.length ? ' — ' + quietClaims.map((q) => `#${q.number}(${q.ageDays}d)`).join(' ') : ''}`);
   print(deps.stdout, `Legacy trackers present: ${legacyFound.length ? legacyFound.join(', ') + ' — migrate or retire' : 'none'}`);

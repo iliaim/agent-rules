@@ -962,6 +962,16 @@ test('close --done --success: refuses a free-text success assertion without a po
   assert.match(stdout.text(), /Success check has no durable evidence pointer/);
 });
 
+test('close --done --success: rejects an invalid URL pointer', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--success', 'prod check https://%zz', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /Success check has no durable evidence pointer/);
+});
+
 function verifyCloseDeps() {
   return makeDeps({
     gh: routerGh([
@@ -981,6 +991,14 @@ test('close --done: Verify issues require a terminal result and evidence pointer
   const code = await run(['close', '99', '--done', 'checked it', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /Verify closure has no terminal result/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
+});
+
+test('close --done: Verify issues reject an invalid URL pointer', async () => {
+  const { deps, stdout } = verifyCloseDeps();
+  const code = await run(['close', '99', '--done', 'pass: https://%zz', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /Verify closure has no durable evidence pointer/);
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
 });
 
@@ -1250,7 +1268,7 @@ test('report: excludes a closed issue whose updated_at is recent but closed_at i
   });
   const code = await run(['report', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
-  assert.match(stdout.text(), /Closed as done \(last 7d\) with an AC lacking verified evidence: 0/);
+  assert.match(stdout.text(), /Closed as done \(last 7d\) with missing or incomplete acceptance evidence: 0/);
 });
 
 test('report: a PR title containing #4242 does not satisfy an issue #42 reference (word boundary)', async () => {
@@ -1587,6 +1605,24 @@ test('report: recent closures over the bounded review limit are incomplete', asy
   assert.match(stdout.text(), /incomplete or truncated/);
 });
 
+test('report: completed typed issues without parseable criteria are not clean evidence', async () => {
+  const { deps, stdout } = reportDeps({
+    closed: [{ number: 7, title: 'completed without criteria', labels: [{ name: 'type:change' }], body: '' }],
+  });
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.OK);
+  assert.deepEqual(JSON.parse(stdout.text()).closedWithMissingEvidence, [{ number: 7, missing: ['acceptance criteria'] }]);
+});
+
+test('report: verified comments without durable comment URLs are incomplete', async () => {
+  const closed = { number: 91, title: 'closed', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '## Acceptance criteria\n- [ ] AC1: x\n' };
+  const { deps } = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closed])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ scenario passed https://x/check', created_at: '2026-09-24T00:00:00Z' }])],
+  ]) });
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+});
+
 test('report: automation-prefixed closures are excluded consistently', async () => {
   const closed = [
     { number: 1, title: '[bot-alert] noise', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '## Acceptance criteria\n- [ ] AC1: x\n' },
@@ -1595,7 +1631,7 @@ test('report: automation-prefixed closures are excluded consistently', async () 
   const { deps, stdout } = reportDeps({ closed, settingsJson: { automationTitlePrefixes: ['[bot-alert]'] } });
   assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.OK);
   const data = JSON.parse(stdout.text());
-  assert.deepEqual(data.closedWithMissingEvidence, []);
+  assert.deepEqual(data.closedWithMissingEvidence, [{ number: 2, missing: ['acceptance criteria'] }]);
 });
 
 test('report --json: prints promised quietest ordering', async () => {
