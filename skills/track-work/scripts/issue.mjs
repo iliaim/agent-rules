@@ -378,6 +378,35 @@ function execMutation(deps, args) {
   return { ok: false, result, code: EXIT_CODES.MUTATION_RECONCILE_REQUIRED };
 }
 
+function validatePullRequestPointers(repo, issueNumber, text, deps) {
+  for (const ref of pullRequestReferences(text)) {
+    if (ref.host !== 'github.com' || ref.repo !== repo.toLowerCase()) {
+      print(deps.stdout, msg(
+        'closure evidence references a different PR repository or host',
+        'the referenced change cannot prove this issue was delivered here',
+        'link a merged PR from this repository, or defer the criterion to Verify'
+      ));
+      return false;
+    }
+    const args = ['api', `repos/${repo}/pulls/${ref.number}`];
+    const result = deps.gh(args);
+    if (!processSucceeded(result)) {
+      reportGhFailure(deps, args, result);
+      return false;
+    }
+    const parsed = readObject(result, `PR #${ref.number}`, isPullRequest);
+    if (!parsed.ok || !parsed.value.merged_at || !new RegExp(`#${issueNumber}\\b`).test(`${parsed.value.title || ''} ${parsed.value.body || ''}`)) {
+      print(deps.stdout, msg(
+        `PR #${ref.number} is not valid closure evidence`,
+        'the PR must be merged and reference this issue',
+        'link the merged PR that delivered this issue, or defer the criterion to Verify'
+      ));
+      return false;
+    }
+  }
+  return true;
+}
+
 function deterministicClosureKey(repo, number, flags) {
   const mode = flags.done !== undefined ? `done:${flags.done}`
     : flags['not-planned'] ? `not-planned:${flags.why}`
@@ -743,6 +772,11 @@ function hasEvidenceContext(line) {
   return words.length >= 2 && words.some((word) => EVIDENCE_SIGNAL_WORDS.has(word.toLowerCase()));
 }
 
+function hasPositiveEvidenceContext(line) {
+  return hasEvidenceContext(line)
+    && !/\b(?:fail(?:ed|ure|ing|s)?|inconclusive|no|not|without|missing|error|broken)\b/i.test(String(line));
+}
+
 function hasPositiveSuccessResult(text) {
   const value = String(text);
   if (/\b(?:no|not|never|without|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|did not|does not|cannot|can't|unable|unavailable|broken|zero)\b/i.test(value)) return false;
@@ -757,6 +791,10 @@ function hasDurablePointer(text) {
   return /#\d+\b/.test(text) || hasDurableEvidenceUrl(text);
 }
 
+function hasExternalDurablePointer(text, issueNumber) {
+  return hasDurablePointer(text) && !new RegExp(`#${issueNumber}\b`).test(String(text));
+}
+
 function pullRequestReferences(text) {
   const refs = [];
   const re = /https?:\/\/([^/\s]+)\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)\b/gi;
@@ -765,10 +803,11 @@ function pullRequestReferences(text) {
   return refs;
 }
 
-function hasSuccessEvidence(comments) {
+function hasSuccessEvidence(comments, issueNumber = null) {
   return comments.some((comment) => comment.body.split('\n').some((line) => {
     const m = line.match(/^Success check:\s*(.+)$/i);
-    return m && comment.body.includes('Done:') && hasDurablePointer(m[1])
+    return m && comment.body.startsWith('Done:') && hasDurablePointer(m[1])
+      && (issueNumber === null || hasExternalDurablePointer(m[1], issueNumber))
       && hasEvidenceContext(m[1]) && hasPositiveSuccessResult(m[1]);
   }));
 }
@@ -863,6 +902,9 @@ function extractVerifiedEvidence(comments) {
     const aTime = Date.parse(a.comment.created_at || '');
     const bTime = Date.parse(b.comment.created_at || '');
     if (Number.isFinite(aTime) && Number.isFinite(bTime) && aTime !== bTime) return aTime - bTime;
+    if (Number.isInteger(a.comment.id) && Number.isInteger(b.comment.id) && a.comment.id !== b.comment.id) {
+      return a.comment.id - b.comment.id;
+    }
     return a.index - b.index;
   });
 
@@ -878,7 +920,7 @@ function extractVerifiedEvidence(comments) {
       // gap without a URL invalidates an older pass.
       if (!m) continue;
       states.set(m[1], {
-        passed: Boolean(pass && hasDurableEvidenceUrl(line) && hasEvidenceContext(line)),
+        passed: Boolean(pass && hasDurableEvidenceUrl(line) && hasPositiveEvidenceContext(line)),
         comment: c,
       });
     }
@@ -1195,7 +1237,11 @@ function cmdClaim(args, flags, deps) {
   }
   const winner = activeClaimStatus(confirmed.value);
   const ownClaim = winner?.latest?.body.includes(`Claim token: ${claimToken}`) || false;
-  if (!winner || winner.identity !== identity || !ownClaim) {
+  if (!winner) {
+    print(deps.stdout, 'Claim succeeded, but the final read is not yet authoritative; do not retry the claim. Re-read the issue after GitHub consistency catches up.');
+    return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
+  }
+  if (winner.identity !== identity || !ownClaim) {
     print(deps.stderr, msg(`claim for #${n} lost the final ownership check`, 'another claim was recorded after the write', 'continue only after re-reading the issue and confirming ownership'));
     return EXIT_CODES.CLAIM_LOST;
   }
@@ -1317,10 +1363,25 @@ function cmdLog(args, flags, deps) {
 
   const repo = repoOrFail(flags, deps);
   if (!repo) return EXIT_CODES.GH_FAILURE;
-  const commentArgs = ['issue', 'comment', String(n), '--repo', repo, '--body', `Log · ${event}: ${text}`];
+  const logKey = createHash('sha256').update(`${repo}\0${n}\0${event}\0${text}`).digest('hex').slice(0, 16);
+  const commentBody = `Log · ${event}: ${text}\nLog key: ${logKey}`;
+  const commentArgs = ['issue', 'comment', String(n), '--repo', repo, '--body', commentBody];
 
   if (flags['dry-run']) {
     printDryRun(deps, [commentArgs]);
+    return EXIT_CODES.OK;
+  }
+
+  const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate', '--slurp'];
+  const existing = execGh(deps, commentsArgs);
+  if (!existing) return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
+  const parsedComments = readPaginated(existing, 'log comments', isIssueComment, { requireSlurp: true });
+  if (!parsedComments.ok) {
+    print(deps.stderr, msg('log comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  if (parsedComments.value.some((comment) => comment.body.includes(`Log key: ${logKey}`))) {
+    print(deps.stdout, `Already logged on #${n} with key ${logKey}; do not retry the mutation.`);
     return EXIT_CODES.OK;
   }
 
@@ -1459,6 +1520,21 @@ function cmdClose(args, flags, deps) {
     const isDecisionIssue = /^(?:Decide|Investigate):\s+/i.test(issue.title || '');
     const isEpicIssue = hasLabel(issue, 'type:epic');
     const hasSuccessSection = sections['Success criteria'] !== undefined;
+    if (/^Decide:\s+/i.test(issue.title || '')) {
+      const answer = (issue.body || '').match(/^Answer:\s*(.+)$/im)?.[1] || '';
+      if (!answer || isEmptyOrPlaceholder(answer) || !hasExternalDurablePointer(answer, n)) {
+        print(deps.stdout, msg('Decide issue has no recorded answer', 'a decision without an owner answer is not complete', 'write `Answer: <durable owner comment or decision-record link>` before closing'));
+        return EXIT_CODES.INCOMPLETE;
+      }
+    }
+    if (/^Investigate:\s+/i.test(issue.title || '')) {
+      const missingInvestigationSections = ['Findings', 'Recommendation', 'Follow-ups']
+        .filter((heading) => isEmptyOrPlaceholder(sections[heading]));
+      if (missingInvestigationSections.length) {
+        print(deps.stdout, msg('Investigate issue has incomplete findings', `required sections are missing or placeholders: ${missingInvestigationSections.join(', ')}`, 'record findings, recommendation and follow-ups before closing'));
+        return EXIT_CODES.INCOMPLETE;
+      }
+    }
     if (isEpicIssue && isEmptyOrPlaceholder(sections['Success criteria'])) {
       print(deps.stdout, msg(
         'the epic has no concrete Success criteria section',
@@ -1532,7 +1608,7 @@ function cmdClose(args, flags, deps) {
         'add --success "..." or --deferred-to <Verify issue>'));
       return EXIT_CODES.INCOMPLETE;
     }
-    if (flags.success && !hasDurablePointer(flags.success)) {
+    if (flags.success && !hasExternalDurablePointer(flags.success, n)) {
       print(deps.stdout, msg('Success check has no durable evidence pointer',
         'a free-text assertion cannot be checked later',
         'include the check URL or linked issue in --success, or defer it to a Verify issue'));
@@ -1552,6 +1628,7 @@ function cmdClose(args, flags, deps) {
       ));
       return EXIT_CODES.INCOMPLETE;
     }
+    if (!validatePullRequestPointers(repo, n, `${flags.done}\n${flags.success || ''}`, deps)) return EXIT_CODES.INCOMPLETE;
     const terminalResult = /^\s*(pass|fail|inconclusive)\s*[:\-–—]/i.test(flags.done);
     if (isVerifyIssue && !terminalResult) {
       print(deps.stdout, msg(
@@ -1769,9 +1846,14 @@ function cmdReport(args, flags, deps) {
     const expectsAcceptanceCriteria = !isVerifyIssue && !isDecisionIssue
       && (sections['Acceptance criteria'] !== undefined
         || ['type:bug', 'type:change', 'type:task'].some((label) => hasLabel(issue, label)));
+    const contractGaps = /^Decide:\s+/i.test(issue.title || '')
+      ? ((issue.body || '').match(/^Answer:\s*(.+)$/im)?.[1] && hasExternalDurablePointer((issue.body || '').match(/^Answer:\s*(.+)$/im)[1], issue.number) ? [] : ['decision answer'])
+      : /^Investigate:\s+/i.test(issue.title || '')
+        ? ['Findings', 'Recommendation', 'Follow-ups'].filter((heading) => isEmptyOrPlaceholder(sections[heading]))
+        : [];
     const criteriaGap = malformedACs.length
-      ? ['acceptance criteria format']
-      : (expectsAcceptanceCriteria && !requiredACs.size ? ['acceptance criteria'] : []);
+      ? ['acceptance criteria format', ...contractGaps]
+      : (expectsAcceptanceCriteria && !requiredACs.size ? ['acceptance criteria', ...contractGaps] : contractGaps);
     const commentsArgs = ['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate', '--slurp'];
     const commentsResult = callGh(commentsArgs);
     if (!processSucceeded(commentsResult)) {
@@ -1816,7 +1898,7 @@ function cmdReport(args, flags, deps) {
     const issueGap = missing.length ? { number: issue.number, missing: [...missing] } : null;
     if (issueGap) acGaps.push(issueGap);
 
-    if (requiresSuccessCriteria && !hasSuccessEvidence(evidenceComments)) {
+    if (requiresSuccessCriteria && !hasSuccessEvidence(evidenceComments, issue.number)) {
       const deferredNumber = deferredVerifyNumber(evidenceComments);
       let deferredValid = false;
       if (deferredNumber !== null) {

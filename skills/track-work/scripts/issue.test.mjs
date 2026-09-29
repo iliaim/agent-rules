@@ -656,7 +656,7 @@ test('settings: staleClaimDays from .github/track-work.json changes the claim st
 // =============================================================================
 
 test('log: a handoff missing "uncommitted" warns for that word only', async () => {
-  const { deps, stdout } = makeDeps({ gh: routerGh([[(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]) });
+  const { deps, stdout } = makeDeps({ gh: routerGh([emptyComments, [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]) });
   const code = await run(['log', '5', 'handoff', 'I stopped after the fix; next agent should verify it', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
   const text = stdout.text();
@@ -666,7 +666,7 @@ test('log: a handoff missing "uncommitted" warns for that word only', async () =
 });
 
 test('log: a verified line naming an AC with no URL warns', async () => {
-  const { deps, stdout } = makeDeps({ gh: routerGh([[(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]) });
+  const { deps, stdout } = makeDeps({ gh: routerGh([emptyComments, [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]) });
   const text = 'AC1: confirmed working\nAC2: confirmed at https://example.com/proof';
   const code = await run(['log', '5', 'verified', text, '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
@@ -677,10 +677,26 @@ test('log: a verified line naming an AC with no URL warns', async () => {
 });
 
 test('log: a passing AC with only a URL warns about missing observation context', async () => {
-  const { deps, stdout } = makeDeps({ gh: routerGh([[(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]) });
+  const { deps, stdout } = makeDeps({ gh: routerGh([emptyComments, [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]) });
   const code = await run(['log', '5', 'verified', 'AC1 ✔ https://example.com/proof', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.match(stdout.text(), /has no observation context/);
+});
+
+test('log: retry after an accepted ambiguous write does not duplicate the log entry', async () => {
+  const comments = [];
+  let attempts = 0;
+  const { deps } = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+      attempts++;
+      comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/log' });
+      return attempts === 1 ? { status: 1, stdout: '', stderr: 'connection reset' } : { status: 0, stdout: 'https://x/log\n', stderr: '' };
+    }],
+  ]) });
+  assert.equal(await run(['log', '5', 'finding', 'the retry path is covered', '--repo', REPO], deps), EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+  assert.equal(await run(['log', '5', 'finding', 'the retry path is covered', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.equal(attempts, 1);
 });
 
 // =============================================================================
@@ -732,6 +748,24 @@ test('close --done: refuses closure when an AC lacks verified evidence', async (
   assert.match(text, /AC2 has no verified evidence linked/);
   assert.doesNotMatch(text, /AC1 has no verified evidence linked/);
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
+});
+
+test('close --done: a failed observation is not acceptance evidence', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [{ body: 'Log · verified: AC1 ✔ regression failed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /AC1 has no verified evidence linked/);
+});
+
+test('close: Decide and Investigate issues require their outcome contract', async () => {
+  const decide = closeDeps({ issueTitle: 'Decide: choose a path', issueBody: '## Decision\nChoose one.\n', comments: [] });
+  assert.equal(await run(['close', '7', '--done', 'decided', '--repo', REPO], decide.deps), EXIT_CODES.INCOMPLETE);
+  assert.match(decide.stdout.text(), /no recorded answer/);
+  const investigate = closeDeps({ issueTitle: 'Investigate: find the cause', issueBody: '## Findings\n<fill this in>\n', comments: [] });
+  assert.equal(await run(['close', '7', '--done', 'investigated', '--repo', REPO], investigate.deps), EXIT_CODES.INCOMPLETE);
+  assert.match(investigate.stdout.text(), /incomplete findings/);
 });
 
 test('close --done: refuses an already-closed issue without issuing writes', async () => {
