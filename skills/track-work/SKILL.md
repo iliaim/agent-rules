@@ -290,6 +290,10 @@ is found. If the key is not found, the reconciliation attempt stops without fili
 original create did not land, then start a fresh `new` command without the key. A failed
 reconciliation read is incomplete and files nothing.
 
+close --duplicate-of records a closure marker before the remote close so an ambiguous close can be
+reconciled by the exact duplicate target. If the issue is already closed without that marker, the
+helper fails closed rather than assuming the duplicate close succeeded.
+
 `setup` (once per repo) creates the missing labels and copies the templates into
 `.github/ISSUE_TEMPLATE/`; it never renames, deletes or overwrites anything. The copied files are new
 and untracked, so run it on a branch and deliver them through the repo's normal PR process. From then

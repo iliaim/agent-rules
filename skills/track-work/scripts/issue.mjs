@@ -419,7 +419,10 @@ function positivelyReferencesIssue(title, body, issueNumber, repo) {
   while ((match = references.exec(text))) {
     const lineStart = text.lastIndexOf('\n', match.index - 1) + 1;
     const beforeOnLine = text.slice(lineStart, match.index);
-    if (/\b(?:unrelated(?:\s+to)?|does\s+not|doesn't|do\s+not|did(?:n't| not)|won(?:'t| not)|would(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|not)\b/i.test(beforeOnLine)) return false;
+    const lineEnd = text.indexOf('\n', match.index);
+    const afterOnLine = text.slice(match.index + match[0].length, lineEnd === -1 ? text.length : lineEnd);
+    if (/\b(?:unrelated(?:\s+to)?|does\s+not|doesn't|do\s+not|did(?:n't| not)|won(?:'t| not)|would(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|not)\b/i.test(beforeOnLine)
+      || /\b(?:unrelated(?:\s+to)?|does\s+not|doesn't|do\s+not|did(?:n't| not)|won(?:'t| not)|would(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|not)\b/i.test(afterOnLine)) return false;
   }
   return true;
 }
@@ -808,7 +811,7 @@ function hasPositiveEvidenceContext(line) {
 
 function hasPositiveSuccessResult(text) {
   const value = String(text);
-  if (/\b(?:no|not|never|without|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.test(value)) return false;
+  if (/\b(?:no|not|never|without|pending|tbd|todo|unknown|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.test(value)) return false;
   return /\b(?:pass(?:ed|es)?|success(?:ful(?:ly)?)?|succeed(?:ed|s)?|verified|observed|rendered|matched|confirmed|shows?|returns?)\b/i.test(value);
 }
 
@@ -901,6 +904,7 @@ function verifyClosureEvidence(comments, issueNumber, repo, callGh) {
   if (!closure) return { status: 'missing' };
   const result = (closure.body || '').match(/^Done:\s*(pass|fail|inconclusive)\s*[:\-–—]\s*([^\n]+)(?:\n|$)/i);
   if (!result || !hasDurablePointer(result[2])) return { status: 'missing' };
+  if (result[1].toLowerCase() === 'pass' && !hasPositiveSuccessResult(result[2])) return { status: 'missing' };
   const pointers = validateIssuePointers(repo, issueNumber, result[2], { gh: callGh }, callGh);
   if (!pointers.ok) return { status: pointers.reason === 'self-reference' ? 'missing' : 'incomplete' };
   return { status: 'ok' };
@@ -1611,16 +1615,33 @@ function cmdClose(args, flags, deps) {
     return EXIT_CODES.INCOMPLETE;
   }
   const issue = { ...parsedIssue.value, number: n };
+  const closureKey = deterministicClosureKey(repo, n, flags);
   if (!isHttpUrl(issue.events_url)) {
     print(deps.stderr, msg('issue lookup omitted the timeline URL', 'reopen history cannot be checked safely', 'retry with a complete GitHub issue response'));
     return EXIT_CODES.INCOMPLETE;
   }
   if (issue.state !== 'open') {
+    if (flags['duplicate-of'] !== undefined) {
+      const commentsArgs = ['api', 'repos/' + repo + '/issues/' + n + '/comments', '--paginate', '--slurp'];
+      const commentsResult = deps.gh(commentsArgs);
+      if (!processSucceeded(commentsResult)) {
+        reportGhFailure(deps, commentsArgs, commentsResult);
+        return EXIT_CODES.GH_FAILURE;
+      }
+      const parsedComments = readPaginated(commentsResult, 'duplicate closure comments', isIssueComment, { requireSlurp: true });
+      if (!parsedComments.ok) {
+        print(deps.stderr, msg('duplicate closure reconciliation returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
+        return EXIT_CODES.INCOMPLETE;
+      }
+      if (parsedComments.value.some((comment) => comment.body.includes('Closure key: ' + closureKey))) {
+        print(deps.stdout, 'Reconciled duplicate closure for #' + n + '.');
+        return mutationAuditResult(deps, repo, settings);
+      }
+    }
     print(deps.stdout, msg('issue is not open', `refusing to append closure evidence to state '${issue.state}'`, 'inspect the existing closure or reopen the issue intentionally before retrying'));
     return EXIT_CODES.INCOMPLETE;
   }
   const writeCommands = [];
-  const closureKey = deterministicClosureKey(repo, n, flags);
 
   if (flags.done !== undefined) {
     const sections = parseSections(issue.body || '');
@@ -1765,6 +1786,14 @@ function cmdClose(args, flags, deps) {
       ));
       return EXIT_CODES.INCOMPLETE;
     }
+    if (isVerifyIssue && /^\s*pass\s*[:\-–—]/i.test(flags.done) && !hasPositiveSuccessResult(flags.done)) {
+      print(deps.stdout, msg(
+        'Verify closure pass result is not positive',
+        'a pass label cannot turn a pending, missing or negative observation into evidence',
+        'record what was positively checked, or use fail/inconclusive with the actual result'
+      ));
+      return EXIT_CODES.INCOMPLETE;
+    }
     if (isVerifyIssue) {
       const donePointer = validateIssuePointers(repo, n, flags.done, deps);
       if (!donePointer.ok) {
@@ -1810,6 +1839,20 @@ function cmdClose(args, flags, deps) {
     if (!existingClosure) writeCommands.push(['issue', 'comment', String(n), '--repo', repo, '--body', closingBody]);
     writeCommands.push(['issue', 'close', String(n), '--repo', repo, '--reason', 'not planned']);
   } else {
+    const commentsArgs = ['api', 'repos/' + repo + '/issues/' + n + '/comments', '--paginate', '--slurp'];
+    const commentsResult = deps.gh(commentsArgs);
+    if (!processSucceeded(commentsResult)) {
+      reportGhFailure(deps, commentsArgs, commentsResult);
+      return EXIT_CODES.GH_FAILURE;
+    }
+    const parsedComments = readPaginated(commentsResult, 'duplicate closure comments', isIssueComment, { requireSlurp: true });
+    if (!parsedComments.ok) {
+      print(deps.stderr, msg('duplicate closure comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
+      return EXIT_CODES.INCOMPLETE;
+    }
+    const closingBody = 'Closed as duplicate of #' + flags['duplicate-of'] + '\nClosure key: ' + closureKey;
+    const existingClosure = parsedComments.value.some((comment) => comment.body.includes('Closure key: ' + closureKey));
+    if (!existingClosure) writeCommands.push(['issue', 'comment', String(n), '--repo', repo, '--body', closingBody]);
     writeCommands.push(['issue', 'close', String(n), '--repo', repo, '--duplicate-of', flags['duplicate-of']]);
   }
 
@@ -1976,11 +2019,19 @@ function cmdReport(args, flags, deps) {
     const expectsAcceptanceCriteria = !isVerifyIssue && !isDecisionIssue
       && (sections['Acceptance criteria'] !== undefined
         || ['type:bug', 'type:change', 'type:task'].some((label) => hasLabel(issue, label)));
-    const contractGaps = /^Decide:\s+/i.test(issue.title || '')
-      ? ((issue.body || '').match(/^Answer:\s*(.+)$/im)?.[1] && hasExternalDurablePointer((issue.body || '').match(/^Answer:\s*(.+)$/im)[1], issue.number, repo) ? [] : ['decision answer'])
-      : /^Investigate:\s+/i.test(issue.title || '')
-        ? ['Findings', 'Recommendation', 'Follow-ups'].filter((heading) => isEmptyOrPlaceholder(sections[heading]))
-        : [];
+    let contractGaps;
+    if (/^Decide:\s+/i.test(issue.title || '')) {
+      const answer = (issue.body || '').match(/^Answer:\s*(.+)$/im)?.[1] || '';
+      const answerPointer = answer && hasExternalDurablePointer(answer, issue.number, repo)
+        ? validateIssuePointers(repo, issue.number, answer, { gh: callGh }, callGh)
+        : { ok: false, reason: 'missing' };
+      if (answerPointer.reason === 'cap') truncated.add('closed-as-done review');
+      contractGaps = answerPointer.ok ? [] : ['decision answer'];
+    } else if (/^Investigate:\s+/i.test(issue.title || '')) {
+      contractGaps = ['Findings', 'Recommendation', 'Follow-ups'].filter((heading) => isEmptyOrPlaceholder(sections[heading]));
+    } else {
+      contractGaps = [];
+    }
     const criteriaGap = malformedACs.length
       ? ['acceptance criteria format', ...contractGaps]
       : (expectsAcceptanceCriteria && !requiredACs.size ? ['acceptance criteria', ...contractGaps] : contractGaps);

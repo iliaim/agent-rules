@@ -1239,7 +1239,9 @@ function verifyCloseDeps() {
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99`, okJson({
         state: 'open', title: 'Verify: post-deploy check', labels: [], body: '## What to confirm\nSuccess criteria for #7\n## Check when\n2026-10-01\n## How to check\nRecord pass, fail or inconclusive.\n', events_url: `https://api.github.com/repos/${REPO}/issues/99/timeline`,
       })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'duplicate candidate', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` })],
       [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
       [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/c\n', stderr: '' }],
       [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
@@ -1278,6 +1280,14 @@ test('close --done: Verify issues reject an unresolved issue pointer before writ
   assert.match(stdout.text(), /Verify closure evidence issue pointer is not resolvable/);
   assert.equal(calls.filter((a) => isCmd(a, 'issue', 'comment')).length, 0);
   assert.equal(calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
+});
+
+test('close --done: Verify pass results reject pending observations', async () => {
+  const { deps, stdout } = verifyCloseDeps();
+  const code = await run(['close', '99', '--done', 'pass: pending #999', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /Verify closure pass result is not positive/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
 });
 
 test('close --done: a Verify issue can close with an explicit result and pointer', async () => {
@@ -1357,6 +1367,8 @@ test('close --duplicate-of: closes with the duplicate reason', async () => {
     gh: routerGh([
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'duplicate candidate', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` })],
       [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
+      [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/duplicate\n', stderr: '' }],
       [(a) => isCmd(a, 'issue', 'close'), (a) => {
         assert.equal(a[a.indexOf('--duplicate-of') + 1], '42');
         return { status: 0, stdout: '', stderr: '' };
@@ -1465,12 +1477,14 @@ test('new and close report the same backlog count as report (excluding automatio
     { number: 1, title: 'real work', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' },
     { number: 2, title: '[bot-alert] noise', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' },
   ];
-  const { deps, repoDir, stdout } = makeDeps({
-    git: claimGitMock(),
-    gh: routerGh([
+ const { deps, repoDir, stdout } = makeDeps({
+   git: claimGitMock(),
+   gh: routerGh([
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, okJson({ state: 'open', title: 'work', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/9/timeline` })],
       [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
       [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson(openList)],
+      [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/duplicate\n', stderr: '' }],
       [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
     ]),
   });
@@ -1486,6 +1500,8 @@ test('new and close fail incomplete when the post-mutation backlog recount is pa
     gh: routerGh([
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, okJson({ state: 'open', title: 'work', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/9/timeline` })],
       [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
+      [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/duplicate\n', stderr: '' }],
       [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
       [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([{ number: 1, title: 'partial', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' }])],
     ]),
@@ -1606,7 +1622,7 @@ test('report: a merged PR that negates an issue reference does not prove deliver
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
       { body: `Log · verified: AC1 ✔ PR proof passed https://github.com/${REPO}/pull/10`, created_at: '2026-09-23T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/42#issuecomment-10' },
     ])],
-    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/10`, okJson({ merged_at: '2026-09-23T00:00:00Z', title: 'Unrelated change', body: `This does not address this issue; it only records a follow-up for https://github.com/${REPO}/issues/42.` })],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/10`, okJson({ merged_at: '2026-09-23T00:00:00Z', title: 'Unrelated change', body: `This change references https://github.com/${REPO}/issues/42 but does not address it.` })],
   ]);
   const code = await run(['report', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
@@ -1709,7 +1725,7 @@ test('report: a Verify closure must point to an existing referenced issue', asyn
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/999`, { status: 0, stdout: '{}', stderr: '' }],
   ]);
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
-  assert.match(stdout.text(), /Note: some sections were incomplete or truncated: closed-as-done review/);
+  assert.match(stdout.text(), /Closed as done .* 1 — #44/);
 });
 
 test('report: a Verify closure cannot use the closed issue as its own evidence pointer', async () => {
@@ -1729,6 +1745,24 @@ test('report: a Verify closure cannot use the closed issue as its own evidence p
   ]);
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /Closed as done .* 1 — #45/);
+});
+
+test('report: a Decide answer must resolve its issue pointer', async () => {
+  const closedIssue = {
+    number: 46, title: 'Decide: production path', labels: [{ name: 'type:task' }], state_reason: 'completed',
+    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z',
+    events_url: 'https://api.github.com/repos/' + REPO + '/issues/46/timeline', body: '## Decision\nChoose the path.\n\nAnswer: #999\n',
+  };
+  const { deps, stdout } = makeDeps();
+  deps.gh = routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1] === 'repos/' + REPO + '/issues/46/comments', okJson([])],
+    [(a) => isCmd(a, 'api') && a[1] === 'repos/' + REPO + '/issues/999', { status: 0, stdout: '{}', stderr: '' }],
+  ]);
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /Closed as done .* 1 — #46/);
 });
 
 test('report: lists open issues whose active claim has been quiet for staleClaimDays+ days', async () => {
@@ -1954,6 +1988,37 @@ test('close: changed success evidence is not treated as the same closure retry',
   assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed prod A #99', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed prod B #99', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.equal(commentCalls.length, 2);
+});
+
+test('close --duplicate-of: retry reconciles an ambiguous close marker without duplicating it', async () => {
+  const comments = [];
+  let issueReads = 0;
+  let closeAttempts = 0;
+  const { deps } = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === 'repos/' + REPO + '/issues/7', () => okJson({
+      state: issueReads++ === 0 ? 'open' : 'closed',
+      title: 'duplicate candidate',
+      labels: [],
+      body: '',
+      events_url: 'https://api.github.com/repos/' + REPO + '/issues/7/timeline',
+    })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+      comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
+      return { status: 0, stdout: 'https://x/duplicate\\n', stderr: '' };
+    }],
+    [(a) => isCmd(a, 'issue', 'close'), () => {
+      closeAttempts++;
+      return closeAttempts === 1
+        ? { status: 1, stdout: '', stderr: 'connection reset' }
+        : { status: 0, stdout: '', stderr: '' };
+    }],
+    zeroBacklog,
+  ]) });
+  assert.equal(await run(['close', '7', '--duplicate-of', '42', '--repo', REPO], deps), EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+  assert.equal(await run(['close', '7', '--duplicate-of', '42', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.equal(comments.length, 1);
 });
 
 test('close --not-planned: retry after a partial write does not duplicate the reason comment', async () => {
