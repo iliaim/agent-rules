@@ -181,6 +181,43 @@ function readPaginated(result, label, isItem = () => true, { requireSlurp = fals
   return { ok: true, value: pages };
 }
 
+function issueSearchArgs(repo, state, since = null) {
+  const filters = [`repo:${repo}`, 'is:issue', `state:${state}`];
+  if (since) filters.push(`closed:>=${since.slice(0, 10)}`);
+  const query = encodeURIComponent(filters.join(' '));
+  return ['api', `search/issues?q=${query}&per_page=100`, '--paginate', '--slurp'];
+}
+
+function readIssueSearch(result, label, { closed = false, repo } = {}) {
+  const parsed = readJsonValue(result, label);
+  if (!parsed.ok) return parsed;
+  if (!Array.isArray(parsed.value)) {
+    return { ok: false, reason: `${label}: expected slurped search envelopes` };
+  }
+  const pages = parsed.value.every(Array.isArray)
+    ? parsed.value.map((items) => ({ items, total_count: items.length, incomplete_results: false }))
+    : parsed.value;
+  if (pages.some((page) => !isRecord(page))) {
+    return { ok: false, reason: `${label}: expected slurped search envelopes` };
+  }
+  if (pages.some((page) => page.incomplete_results === true)) {
+    return { ok: false, reason: `${label}: GitHub search marked the result incomplete` };
+  }
+  if (pages.some((page) => !Array.isArray(page.items)
+    || !isNonNegativeInteger(page.total_count))) {
+    return { ok: false, reason: `${label}: malformed search envelope` };
+  }
+  const expectedCount = pages[0]?.total_count ?? 0;
+  const items = pages.flatMap((page) => page.items);
+  if (expectedCount > items.length) {
+    return { ok: false, reason: `${label}: search result is truncated (${items.length} of ${expectedCount} items)` };
+  }
+  const invalid = items.findIndex((item) => !isIssueListItem(item, { closed, repo })
+    || (item.pull_request !== undefined && item.pull_request !== null));
+  if (invalid !== -1) return { ok: false, reason: `${label}: malformed issue-only item at index ${invalid}` };
+  return { ok: true, value: items };
+}
+
 function readObject(result, label, predicate = isRecord) {
   const parsed = readJsonValue(result, label);
   if (!parsed.ok) return parsed;
@@ -1230,9 +1267,9 @@ function backlogStatusLine(n, budget) {
 
 // Fetches the exact same open-issue count `report` computes. Returns null on a `gh` failure.
 function fetchOpenBacklogCount(deps, repo, settings) {
-  const args = ['api', `repos/${repo}/issues?state=open&per_page=100`, '--paginate', '--slurp'];
+  const args = issueSearchArgs(repo, 'open');
   const r = deps.gh(args);
-  const parsed = readPaginated(r, 'open backlog', (item) => isIssueListItem(item, { repo }), { requireSlurp: true });
+  const parsed = readIssueSearch(r, 'open backlog', { repo });
   if (!parsed.ok) return null;
   return countedOpenIssues(parsed.value, settings).length;
 }
@@ -2228,13 +2265,13 @@ function cmdReport(args, flags, deps) {
   };
   if (settings.invalid) return incomplete('invalid track-work settings');
 
-  const openArgs = ['api', `repos/${repo}/issues?state=open&per_page=100`, '--paginate', '--slurp'];
+  const openArgs = issueSearchArgs(repo, 'open');
   const openResult = callGh(openArgs);
   if (!processSucceeded(openResult)) {
     reportGhFailure(deps, openArgs, openResult);
     return incomplete(`open issue list failed: ${processFailureReason(openResult)}`);
   }
-  const openParsed = readPaginated(openResult, 'open issue list', (item) => isIssueListItem(item, { repo }), { requireSlurp: true });
+  const openParsed = readIssueSearch(openResult, 'open issue list', { repo });
   if (!openParsed.ok) return incomplete(openParsed.reason);
   const openIssues = countedOpenIssues(openParsed.value, settings);
 
@@ -2262,11 +2299,11 @@ function cmdReport(args, flags, deps) {
   const doneParents = openIssues.filter((it) => it.sub_issues_summary && it.sub_issues_summary.total > 0 && it.sub_issues_summary.completed === it.sub_issues_summary.total);
 
   const sinceDate = new Date(nowMs - 7 * DAY).toISOString();
-  const closedArgs = ['api', `repos/${repo}/issues?state=closed&since=${sinceDate}&per_page=100`, '--paginate', '--slurp'];
+  const closedArgs = issueSearchArgs(repo, 'closed', sinceDate);
   const closedResult = callGh(closedArgs);
   let recentlyClosed = [];
   if (processSucceeded(closedResult)) {
-    const closedParsed = readPaginated(closedResult, 'recently closed issue list', (item) => isIssueListItem(item, { closed: true, repo }), { requireSlurp: true });
+    const closedParsed = readIssueSearch(closedResult, 'recently closed issue list', { closed: true, repo });
     if (!closedParsed.ok) {
       truncated.add('closed-as-done review');
     } else {
