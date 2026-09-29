@@ -11,6 +11,12 @@ provenance, deployment records and runtime receipts remain authoritative for the
 the issue links to them. This keeps every issue short, current and checkable, so the next agent — or
 the owner, who may not be technical — can see what the work is, whether it is done, and the proof.
 
+`track-work` owns issue truth, claims, evidence comments and closure. A repository's delivery skill owns
+implementation, review, merge, deployment and production proof; it should point to the issue rather
+than copy the issue's acceptance criteria. Physical checkout/session cleanup is a separate repository
+authority. Follow the repository's delivery skill after claiming an issue, and return here for `log`,
+`Verify:` transfer, and evidence-backed `close`.
+
 Run everything through the helper, so templates, labels, links and warnings are applied for you:
 
 ```
@@ -18,6 +24,10 @@ node ~/agent-rules/skills/track-work/scripts/issue.mjs <command> ...   # --help 
 ```
 
 A repo's own `AGENTS.md` may give a different launch line (for example a pinned Node); follow it.
+It may also narrow this generic issue-free guidance. When a repository names a delivery skill as its
+canonical issue-routing authority, follow that predicate before treating work as routine; a generic
+domain shortcut never overrides the repository's stricter rule. In FightCard, read
+`.agents/skills/deliver-change/SKILL.md` and use its canonical issue-free predicate.
 
 - `--dry-run` on any command prints the exact GitHub commands it would run and writes nothing. Use it
   whenever you have been told not to change GitHub, or want to check a command first. It still
@@ -29,7 +39,9 @@ A repo's own `AGENTS.md` may give a different launch line (for example a pinned 
 - The helper never prompts and never blocks on style: it prints gaps with an exact fix and carries on.
   Exit codes: 0 done · 1 GitHub failed (message says why and what to do) · 2 bad arguments ·
   3 draft written, fill it in and re-run the printed line · 4 claimed by someone else ·
-  5 internal error · 6 incomplete proof or coverage (nothing was closed).
+  5 internal error · 6 incomplete proof or coverage (nothing was closed) · 7 mutation audit
+  incomplete, do not retry · 8 mutation outcome ambiguous or partially applied, reconcile before
+  retrying.
 
 ## First: does this need an issue at all?
 
@@ -182,7 +194,12 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
   branch). Re-claiming your own issue after a restart is fine. If someone else holds an active claim,
   the helper exits 4 and says who and when — pick other work. A claim ends with a `handoff`, and one
   that has been quiet for several days (the repo's `staleClaimDays`, default 3) may be taken over;
-  the helper records the takeover.
+  the helper records the takeover and re-reads comments after posting. If that final read names a
+  different latest claimant, it exits 4; do not continue work or post another claim automatically.
+  GitHub comments do not provide compare-and-swap ownership, so this post-write read is a bounded
+  concurrency check rather than a lock: simultaneous hosts may both leave comments, but only the
+  latest observed claimant may continue. If confirmation is unavailable, ownership is unproven and
+  the helper exits 7; re-read before any retry or further work.
 - **Log milestones only** with `log N <event> "<text>"`:
   - `finding` — something that changes the understanding (and update the description to match);
   - `handoff` — you are stopping: where you stopped, what's next, any uncommitted changes;
@@ -204,7 +221,9 @@ the scenario, expected and observed result, relevant revision/deployment/environ
 when material. For external or time-sensitive facts, identify the authority and `as of` time. A primary
 source may establish the fact while a test/deployment artifact establishes that the change used it.
 "I checked it", a bare URL, pasted output and summaries are not sufficient evidence. Run the check now
-rather than recalling an earlier run.
+rather than recalling an earlier run. A reopened issue starts a new evidence epoch: the helper ignores
+verification comments recorded before the latest reopen event and refuses to close until the current
+epoch has fresh proof.
 
 The evidence must prove what the criterion claims. A passing run proves "passes after" but not "fails
 before"; when part of a criterion cannot be proved, say so on its line (`AC2 partly: passing run <link>,
@@ -223,17 +242,29 @@ the implementer or the check must be independently controlled; low-risk work may
 
 The `report` command checks that each PR cited as evidence is merged and references the issue. It
 cannot prove *who* verified — every agent posts as the same user — so independent review comes from
-the delivery process, not the issue.
+the delivery process, not the issue. Before accepting an issue or PR as evidence, the helper also
+requires the returned GitHub object to carry the requested canonical number and repository identity;
+a status-zero API response alone is not proof.
 
 ## Closing
 
 - `close N --done "<one line>" [--success "<how the success criteria were checked + proof pointer>"]` — posts
   `Done / Evidence / Success check` and closes only when every applicable AC has verified evidence and
-  every success criterion is checked or explicitly transferred to a valid open `Verify:` task. Missing
+  every success criterion has a positive observed result or is explicitly transferred to a valid open
+  `Verify:` task. Failed, blocked and inconclusive observations are not success proof. A deferred
+  Verify task may later close; its own terminal result must still be checked. Missing
   proof is a closure error, not a style warning. `--success` is for issues with success criteria
   (change, epic); a bug or task closes on its acceptance criteria plus the applicable Definition of Done.
   An explicit owner-approved residual-risk exception may record why proof is unavailable, its expiry and
   the next check; it must not be presented as verified.
+- A deferred success transfer is authoritative only when the current post-reopen `Done:` closure
+  record is the newest structurally valid closure, carries a deterministic `Closure key:` for its
+  exact mode/result/target, exactly one durable `Evidence:` line (or exactly `Evidence: none recorded`
+  when the durable `Verification deferred to #N` transfer is present), and that transfer marker. The
+  Verify issue must identify the parent by a canonical URL/object in this repository;
+  matching issue numbers alone are not sufficient. Direct success evidence uses the same rule, so an
+  older pass, a forged key, duplicate or mixed-case markers, missing `closed_at`, or conditional wording
+  cannot make a closed issue appear clean.
 - `close N --not-planned --why "<original purpose and why it no longer applies>"` — find out why the
   issue was filed before closing it; "nobody reads it" is not a reason on its own.
 - `close N --duplicate-of M`.
@@ -251,10 +282,37 @@ the delivery process, not the issue.
 `report` (read-only) prints the backlog against its budget, what waits on the owner, P0s older than a
 day, claims gone quiet, the oldest and quietest issues, overdue `Verify:` checks, possible duplicates,
 parents whose children are all closed, closures lacking evidence, and leftover file-based trackers. It
-must report degraded or partial coverage as non-success rather than silently presenting an incomplete
-audit. Run it when you triage, and read its first line — `new` and `close` print it too. A parent whose
+reads paginated list endpoints with an explicit slurp/page-shape contract and must report malformed,
+partial, oversized, capped or failed nested coverage as exit 6/non-success rather than silently
+presenting an incomplete audit or an empty successful backlog. Run it when you triage, and read its
+first line — `new` and `close` print it too. A parent whose
 children are all closed is a prompt to check it, not a reason to close it: its own criteria often reach
 beyond the children that were filed, so close it only when those criteria are met.
+
+After a real `new` or `close` mutation, exit 7 means the mutation succeeded but its post-mutation
+backlog audit was incomplete; do not retry the mutation until `report` reconciles the state. Exit 8
+means the remote mutation outcome is ambiguous or a multi-write close is partially applied; re-read
+and reconcile the issue before any retry. The helper applies the same open-state preflight to every
+close mode, so an externally closed issue receives no new closure comment.
+
+For an ambiguous `new`, retry only with the exact printed `--reconcile-key`; the helper searches for
+that hidden submission marker first and returns the existing issue without filing another one when it
+is found. It then re-reads the canonical issue and requires the exact marker plus matching repository
+and issue identity before returning success. Issue-list and duplicate-search records must be canonical
+issue records (not pull requests), and every supplied GitHub identity URL must agree; pull-request
+identity is validated separately when PR evidence is consumed. If the key matches more than one
+distinct canonical issue, reconciliation is ambiguous and returns incomplete rather than choosing one.
+If the key is not found, the reconciliation attempt stops without filing; confirm the original create
+did not land, then start a fresh `new` command without the key. A failed reconciliation read is
+incomplete and files nothing; a search response whose `total_count` exceeds its returned item count is
+also incomplete, because a truncated result cannot establish a unique match.
+
+Closure retries use the exact structured closure record for the same mode, target and key in the
+current reopen epoch; an incidental comment or an older closure marker is not enough. `close
+--duplicate-of` first validates that the duplicate target is a real, identity-matching issue in
+the same repository, then records a closure marker before the remote close so an ambiguous close can
+be reconciled by the exact duplicate target. If the issue is already closed without that marker, the
+helper fails closed rather than assuming the duplicate close succeeded.
 
 `setup` (once per repo) creates the missing labels and copies the templates into
 `.github/ISSUE_TEMPLATE/`; it never renames, deletes or overwrites anything. The copied files are new
