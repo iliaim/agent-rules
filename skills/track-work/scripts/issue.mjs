@@ -282,9 +282,10 @@ function isHttpUrl(value) {
 
 function isDuplicateSearch(item) {
   return isRecord(item)
-    && typeof item.number === 'number'
+    && Number.isInteger(item.number)
+    && item.number > 0
     && typeof item.title === 'string'
-    && typeof item.state === 'string';
+    && (item.state === 'open' || item.state === 'closed');
 }
 
 function parseIssueNumber(raw) {
@@ -416,17 +417,30 @@ function positivelyReferencesIssue(title, body, issueNumber, repo) {
   const references = new RegExp(target, 'gi');
   let match;
   while ((match = references.exec(text))) {
-    const before = text.slice(Math.max(0, match.index - 120), match.index);
-    if (/(?:unrelated(?:\s+to)?|does\s+not|doesn't|do\s+not|did(?:n't| not)|won(?:'t| not)|would(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|not)(?:\s+\w+){0,6}\s*$/i.test(before)) return false;
+    const lineStart = text.lastIndexOf('\n', match.index - 1) + 1;
+    const beforeOnLine = text.slice(lineStart, match.index);
+    if (/\b(?:unrelated(?:\s+to)?|does\s+not|doesn't|do\s+not|did(?:n't| not)|won(?:'t| not)|would(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|not)\b/i.test(beforeOnLine)) return false;
   }
   return true;
 }
 
 function deterministicClosureKey(repo, number, flags) {
-  const mode = flags.done !== undefined ? `done:${flags.done}`
+  const mode = flags.done !== undefined ? `done:${flags.done}\0success:${flags.success || ''}\0deferred:${flags['deferred-to'] || ''}`
     : flags['not-planned'] ? `not-planned:${flags.why}`
       : `duplicate-of:${flags['duplicate-of']}`;
   return createHash('sha256').update(`${repo}\0${number}\0${mode}`).digest('hex').slice(0, 16);
+}
+
+function closureCommentMatches(comment, flags, closureKey) {
+  const body = comment.body || '';
+  if (body.includes('Closure key: ' + closureKey)) return true;
+  if (flags.done === undefined || !body.startsWith('Done: ' + flags.done + '\nEvidence:')) return false;
+  const successLine = body.split('\n').find((line) => line.startsWith('Success check: '));
+  const deferredLine = body.split('\n').find((line) => line.startsWith('Verification deferred to #'));
+  return (flags.success ? successLine === 'Success check: ' + flags.success : !successLine)
+    && (flags['deferred-to'] !== undefined
+      ? deferredLine === 'Verification deferred to #' + flags['deferred-to']
+      : !deferredLine);
 }
 
 function resolveRepo(flags, deps) {
@@ -1775,8 +1789,7 @@ function cmdClose(args, flags, deps) {
     let closingBody = `Done: ${flags.done}\nEvidence: ${evidenceLine}\nClosure key: ${closureKey}`;
     if (flags.success) closingBody += `\nSuccess check: ${flags.success}`;
     if (flags['deferred-to'] !== undefined) closingBody += `\nVerification deferred to #${flags['deferred-to']}`;
-    const existingClosure = evidenceComments.some((comment) => comment.body.includes(`Closure key: ${closureKey}`)
-      || comment.body.startsWith(`Done: ${flags.done}\nEvidence:`));
+    const existingClosure = evidenceComments.some((comment) => closureCommentMatches(comment, flags, closureKey));
     if (!existingClosure) writeCommands.push(['issue', 'comment', String(n), '--repo', repo, '--body', closingBody]);
     writeCommands.push(['issue', 'close', String(n), '--repo', repo, '--reason', 'completed']);
   } else if (flags['not-planned']) {

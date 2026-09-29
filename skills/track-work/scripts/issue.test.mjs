@@ -455,6 +455,22 @@ test('new: an explicit reconciliation key fails closed when no issue matches', a
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
 });
 
+test('new: malformed reconciliation matches fail closed', async () => {
+  const key = '33333333-3333-4333-8333-333333333333';
+  const { deps, repoDir, stderr } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes('track-work submission-key:')),
+        okJson({ items: [{ number: 0, title: 'bad match', state: 'unknown' }] })],
+      [(a) => isCmd(a, 'issue', 'create'), () => { throw new Error('malformed reconciliation must not create'); }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--reconcile-key', key], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stderr.text(), /submission-key reconciliation returned incomplete data/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
+});
+
 test('new: a 404-style gh failure hints at the issue number and --repo', async () => {
   const { deps, repoDir, stderr } = makeDeps({
     gh: routerGh([
@@ -1590,7 +1606,7 @@ test('report: a merged PR that negates an issue reference does not prove deliver
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
       { body: `Log · verified: AC1 ✔ PR proof passed https://github.com/${REPO}/pull/10`, created_at: '2026-09-23T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/42#issuecomment-10' },
     ])],
-    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/10`, okJson({ merged_at: '2026-09-23T00:00:00Z', title: 'Unrelated change', body: `This won't fix issue https://github.com/${REPO}/issues/42.` })],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/10`, okJson({ merged_at: '2026-09-23T00:00:00Z', title: 'Unrelated change', body: `This does not address this issue; it only records a follow-up for https://github.com/${REPO}/issues/42.` })],
   ]);
   const code = await run(['report', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
@@ -1922,6 +1938,22 @@ test('close: retry after a partial write does not duplicate the closure comment'
   assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.equal(comments.filter((comment) => comment.body.startsWith('Done: shipped the fix\nEvidence:')).length, 1);
   assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment')).length, 1);
+});
+
+test('close: changed success evidence is not treated as the same closure retry', async () => {
+  const { deps } = closeDeps({
+    issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n\n## Success criteria\nThe live page passes.\n',
+    comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://x/1' }],
+  });
+  const commentCalls = [];
+  const baseGh = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'issue', 'comment')) commentCalls.push(args[args.indexOf('--body') + 1]);
+    return baseGh(args, opts);
+  };
+  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed prod A #99', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed prod B #99', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.equal(commentCalls.length, 2);
 });
 
 test('close --not-planned: retry after a partial write does not duplicate the reason comment', async () => {
