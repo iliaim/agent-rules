@@ -527,7 +527,7 @@ function claimDeps({ comments, ourUrl = 'https://github.com/acme/widgets/issues/
 
 test('claim: posts a fresh claim when there is no active claim', async () => {
   const { deps, stdout } = claimDeps({ comments: [] });
-  const code = await run(['claim', '5', '--repo', REPO], deps);
+  const code = await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.match(stdout.text(), /Claimed #5/);
 });
@@ -542,7 +542,7 @@ test('claim: an active claim with the same identity is treated as ours and posts
     if (isCmd(args, 'issue', 'comment')) commentPosted = true;
     return baseGh(args, opts);
   };
-  const code = await run(['claim', '5', '--repo', REPO], deps);
+  const code = await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.match(stdout.text(), /already claimed by you — carrying on/);
   assert.equal(commentPosted, false, 'must not post a duplicate claim comment');
@@ -552,9 +552,19 @@ test('claim: a token-bearing claim still parses as the active identity', async (
   const { deps, stdout } = claimDeps({
     comments: [{ body: 'Log · claimed: feature-x · widgets\nClaim token: 11111111-1111-4111-8111-111111111111', created_at: '2026-09-25T11:59:00Z', html_url: 'https://x/1' }],
   });
-  const code = await run(['claim', '5', '--repo', REPO], deps);
+  const code = await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.match(stdout.text(), /already claimed by you — carrying on/);
+});
+
+test('claim: distinct checkouts with the same branch and basename do not collide', async () => {
+  const { deps, stderr } = claimDeps({
+    git: claimGitMock({ toplevel: '/other/widgets' }),
+    comments: [{ body: 'Log · claimed: feature-x · widgets · checkout-legacy', created_at: '2026-09-25T11:59:00Z', html_url: 'https://x/1' }],
+  });
+  const code = await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps);
+  assert.equal(code, EXIT_CODES.CLAIM_LOST);
+  assert.match(stderr.text(), /was already claimed by feature-x · widgets · checkout-legacy/);
 });
 
 test('claim: exits 4 when a fresh (not stale) claim by someone else is active, without telling the owner to arbitrate', async () => {
@@ -580,7 +590,7 @@ test('claim: takes over a claim that has been quiet for staleClaimDays or more',
     if (isCmd(args, 'issue', 'comment')) postedBody = args[args.indexOf('--body') + 1];
     return baseGh(args, opts);
   };
-  const code = await run(['claim', '5', '--repo', REPO], deps);
+  const code = await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.match(stdout.text(), /is quiet/);
   assert.match(postedBody, /^Log · claimed: feature-x · widgets \(took over a claim quiet since \d{4}-\d{2}-\d{2}\)\nClaim token: [0-9a-f-]{36}$/);
@@ -1055,6 +1065,35 @@ test('close --done --success: rejects a self-referential issue pointer', async (
   assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /Success check has no durable evidence pointer/);
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
+});
+
+test('close --done --success: rejects a self-referential GitHub issue URL', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--success', `observed the odds check passing in https://github.com/${REPO}/issues/7`, '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /Success check has no durable evidence pointer/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
+});
+
+test('close --done --success: rejects a missing issue pointer', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const baseGh = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/999`) {
+      return { status: 1, stdout: '', stderr: 'Not Found' };
+    }
+    return baseGh(args, opts);
+  };
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed the odds check passing in #999', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /Success check issue pointer is not resolvable/);
+  assert.equal(baseGh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
 });
 
 test('close --done: rejects an unmerged PR cited by verified evidence before writing closure', async () => {
@@ -1561,7 +1600,7 @@ test('report: a Verify closure cannot use the closed issue as its own evidence p
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/45/comments`, okJson([
-      { body: 'Done: pass: checked #45\nEvidence: none recorded', created_at: '2026-09-23T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/45#issuecomment-9' },
+      { body: `Done: pass: checked https://github.com/${REPO}/issues/45\nEvidence: none recorded`, created_at: '2026-09-23T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/45#issuecomment-9' },
     ])],
   ]);
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);

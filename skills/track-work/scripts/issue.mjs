@@ -791,8 +791,42 @@ function hasDurablePointer(text) {
   return /#\d+\b/.test(text) || hasDurableEvidenceUrl(text);
 }
 
-function hasExternalDurablePointer(text, issueNumber) {
-  return hasDurablePointer(text) && !new RegExp(`#${issueNumber}\\b`).test(String(text));
+function issueUrlReferences(text) {
+  const refs = [];
+  const re = /https?:\/\/([^/\s]+)\/([^/\s]+\/[^/\s]+)\/issues\/(\d+)\b/gi;
+  let match;
+  while ((match = re.exec(String(text)))) refs.push({ host: match[1].toLowerCase(), repo: match[2].toLowerCase(), number: Number(match[3]) });
+  return refs;
+}
+
+function issueNumberReferences(text) {
+  return [...new Set([
+    ...String(text).matchAll(/#(\d+)\b/g),
+  ].map((match) => Number(match[1])))];
+}
+
+function hasExternalDurablePointer(text, issueNumber, repo = null) {
+  if (!hasDurablePointer(text) || new RegExp(`#${issueNumber}\\b`).test(String(text))) return false;
+  return !issueUrlReferences(text).some((ref) => ref.number === issueNumber
+    && ref.host === 'github.com'
+    && (!repo || ref.repo === repo.toLowerCase()));
+}
+
+function validateIssuePointers(repo, issueNumber, text, deps, request = deps.gh) {
+  if (!hasExternalDurablePointer(text, issueNumber, repo)) return { ok: false, reason: 'self-reference' };
+  const numbers = new Set(issueNumberReferences(text));
+  for (const ref of issueUrlReferences(text)) {
+    if (ref.host === 'github.com' && ref.repo === repo.toLowerCase()) numbers.add(ref.number);
+  }
+  numbers.delete(issueNumber);
+  for (const number of numbers) {
+    const args = ['api', `repos/${repo}/issues/${number}`];
+    const result = request(args);
+    if (!processSucceeded(result)) return { ok: false, reason: 'unavailable' };
+    const parsed = readObject(result, `evidence issue #${number}`, isIssueDetail);
+    if (!parsed.ok) return { ok: false, reason: 'invalid' };
+  }
+  return { ok: true };
 }
 
 function pullRequestReferences(text) {
@@ -803,12 +837,13 @@ function pullRequestReferences(text) {
   return refs;
 }
 
-function hasSuccessEvidence(comments, issueNumber = null) {
+function hasSuccessEvidence(comments, issueNumber = null, repo = null, validatePointer = () => ({ ok: true })) {
   return comments.some((comment) => comment.body.split('\n').some((line) => {
     const m = line.match(/^Success check:\s*(.+)$/i);
     return m && comment.body.startsWith('Done:') && hasDurablePointer(m[1])
-      && (issueNumber === null || hasExternalDurablePointer(m[1], issueNumber))
-      && hasEvidenceContext(m[1]) && hasPositiveSuccessResult(m[1]);
+      && (issueNumber === null || hasExternalDurablePointer(m[1], issueNumber, repo))
+      && hasEvidenceContext(m[1]) && hasPositiveSuccessResult(m[1])
+      && validatePointer(m[1]).ok;
   }));
 }
 
@@ -827,14 +862,8 @@ function verifyClosureEvidence(comments, issueNumber, repo, callGh) {
   if (!closure) return { status: 'missing' };
   const result = (closure.body || '').match(/^Done:\s*(pass|fail|inconclusive)\s*[:\-–—]\s*([^\n]+)(?:\n|$)/i);
   if (!result || !hasDurablePointer(result[2])) return { status: 'missing' };
-  const referencedIssues = [...result[2].matchAll(/#(\d+)\b/g)].map((match) => Number(match[1]));
-  if (referencedIssues.includes(issueNumber)) return { status: 'missing' };
-  for (const number of [...new Set(referencedIssues)]) {
-    const targetResult = callGh(['api', `repos/${repo}/issues/${number}`]);
-    if (!processSucceeded(targetResult)) return { status: 'incomplete' };
-    const target = readObject(targetResult, `Verify evidence issue #${number}`, isIssueDetail);
-    if (!target.ok) return { status: 'incomplete' };
-  }
+  const pointers = validateIssuePointers(repo, issueNumber, result[2], { gh: callGh }, callGh);
+  if (!pointers.ok) return { status: pointers.reason === 'self-reference' ? 'missing' : 'incomplete' };
   return { status: 'ok' };
 }
 
@@ -997,7 +1026,8 @@ function computeIdentity(flags, deps) {
   }
   const branch = branchResult.stdout.trim() || 'no branch';
   const top = topResult.stdout.trim();
-  return `${branch} · ${basename(top)}`;
+  const checkoutKey = createHash('sha256').update(top).digest('hex').slice(0, 8);
+  return `${branch} · ${basename(top)} · checkout-${checkoutKey}`;
 }
 
 function claimIdentityFromBody(body) {
@@ -1532,8 +1562,12 @@ function cmdClose(args, flags, deps) {
     const hasSuccessSection = sections['Success criteria'] !== undefined;
     if (/^Decide:\s+/i.test(issue.title || '')) {
       const answer = (issue.body || '').match(/^Answer:\s*(.+)$/im)?.[1] || '';
-      if (!answer || isEmptyOrPlaceholder(answer) || !hasExternalDurablePointer(answer, n)) {
+      if (!answer || isEmptyOrPlaceholder(answer) || !hasExternalDurablePointer(answer, n, repo)) {
         print(deps.stdout, msg('Decide issue has no recorded answer', 'a decision without an owner answer is not complete', 'write `Answer: <durable owner comment or decision-record link>` before closing'));
+        return EXIT_CODES.INCOMPLETE;
+      }
+      if (!validateIssuePointers(repo, n, answer, deps).ok) {
+        print(deps.stdout, msg('Decide issue answer pointer is not resolvable', 'the recorded answer must point to an existing external issue or durable URL', 'repair the Answer line before closing'));
         return EXIT_CODES.INCOMPLETE;
       }
     }
@@ -1621,7 +1655,7 @@ function cmdClose(args, flags, deps) {
         'add --success "..." or --deferred-to <Verify issue>'));
       return EXIT_CODES.INCOMPLETE;
     }
-    if (flags.success && !hasExternalDurablePointer(flags.success, n)) {
+    if (flags.success && !hasExternalDurablePointer(flags.success, n, repo)) {
       print(deps.stdout, msg('Success check has no durable evidence pointer',
         'a free-text assertion cannot be checked later',
         'include the check URL or linked issue in --success, or defer it to a Verify issue'));
@@ -1639,6 +1673,10 @@ function cmdClose(args, flags, deps) {
         'failed or inconclusive observations cannot satisfy a completed success criterion',
         'record a passing or positively observed result, or defer the criterion to a Verify issue'
       ));
+      return EXIT_CODES.INCOMPLETE;
+    }
+    if (flags.success && !validateIssuePointers(repo, n, flags.success, deps).ok) {
+      print(deps.stdout, msg('Success check issue pointer is not resolvable', 'a referenced issue must exist and cannot be the issue being closed', 'repair the success evidence pointer or defer the criterion to Verify'));
       return EXIT_CODES.INCOMPLETE;
     }
     if (!validatePullRequestPointers(repo, n, `${flags.done}\n${flags.success || ''}`, deps)) return EXIT_CODES.INCOMPLETE;
@@ -1860,7 +1898,7 @@ function cmdReport(args, flags, deps) {
       && (sections['Acceptance criteria'] !== undefined
         || ['type:bug', 'type:change', 'type:task'].some((label) => hasLabel(issue, label)));
     const contractGaps = /^Decide:\s+/i.test(issue.title || '')
-      ? ((issue.body || '').match(/^Answer:\s*(.+)$/im)?.[1] && hasExternalDurablePointer((issue.body || '').match(/^Answer:\s*(.+)$/im)[1], issue.number) ? [] : ['decision answer'])
+      ? ((issue.body || '').match(/^Answer:\s*(.+)$/im)?.[1] && hasExternalDurablePointer((issue.body || '').match(/^Answer:\s*(.+)$/im)[1], issue.number, repo) ? [] : ['decision answer'])
       : /^Investigate:\s+/i.test(issue.title || '')
         ? ['Findings', 'Recommendation', 'Follow-ups'].filter((heading) => isEmptyOrPlaceholder(sections[heading]))
         : [];
@@ -1911,7 +1949,8 @@ function cmdReport(args, flags, deps) {
     const issueGap = missing.length ? { number: issue.number, missing: [...missing] } : null;
     if (issueGap) acGaps.push(issueGap);
 
-    if (requiresSuccessCriteria && !hasSuccessEvidence(evidenceComments, issue.number)) {
+    const validateSuccessPointer = (text) => validateIssuePointers(repo, issue.number, text, deps, callGh);
+    if (requiresSuccessCriteria && !hasSuccessEvidence(evidenceComments, issue.number, repo, validateSuccessPointer)) {
       const deferredNumber = deferredVerifyNumber(evidenceComments);
       let deferredValid = false;
       if (deferredNumber !== null) {
