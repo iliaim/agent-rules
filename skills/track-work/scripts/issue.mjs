@@ -514,7 +514,7 @@ function deterministicClosureKey(repo, number, flags) {
   const mode = flags.done !== undefined ? `done:${flags.done}\0success:${flags.success || ''}\0deferred:${flags['deferred-to'] || ''}`
     : flags['not-planned'] ? `not-planned:${flags.why}`
       : `duplicate-of:${flags['duplicate-of']}`;
-  return createHash('sha256').update(`${repo}\0${number}\0${mode}`).digest('hex').slice(0, 16);
+  return createHash('sha256').update(`${String(repo).trim().toLowerCase()}\0${number}\0${mode}`).digest('hex').slice(0, 16);
 }
 
 function closureCommentMatches(comment, flags, closureKey, repo = null, issueNumber = null) {
@@ -1099,11 +1099,7 @@ function newestComment(comments, predicate = () => true) {
 }
 
 function latestClosureForFlags(comments, flags) {
-  return newestComment(comments, (comment) => {
-    if (flags.done !== undefined) return /^Done:\s*/i.test(comment.body || '');
-    if (flags['not-planned']) return /^Closed as not planned:/i.test(comment.body || '');
-    return /^Closed as duplicate of #/i.test(comment.body || '');
-  });
+  return newestComment(comments, (comment) => /^(?:Done:\s*|Closed as not planned:|Closed as duplicate of #)/i.test(comment.body || ''));
 }
 
 function isCanonicalIssueCommentUrl(value, repo, issueNumber) {
@@ -1119,7 +1115,7 @@ function isCanonicalIssueCommentUrl(value, repo, issueNumber) {
   }
 }
 
-function isValidDeferredVerify(issue, repo, parentNumber, successText) {
+function isValidDeferredVerify(issue, repo, parentNumber, successText, missingACs = []) {
   if (!issue || !['open', 'closed'].includes(issue.state) || !/^Verify:\s+/i.test(issue.title || '')) return false;
   if (!deferredParentMatches(issue, repo, parentNumber)) return false;
   const body = issue.body || '';
@@ -1127,7 +1123,15 @@ function isValidDeferredVerify(issue, repo, parentNumber, successText) {
   for (const heading of ['What to confirm', 'Check when', 'How to check']) {
     if (isEmptyOrPlaceholder(sections[heading])) return false;
   }
-  if (!hasConcreteDeferredTarget(sections['What to confirm'], parentNumber, successText)) return false;
+  const whatToConfirm = sections['What to confirm'];
+  const referencedACs = [...String(whatToConfirm || '').matchAll(/\bAC(\d+)\b/gi)].map((match) => match[1]);
+  if (referencedACs.some((ac) => !missingACs.includes(ac))) return false;
+  if (hasUnsupportedResultModality(whatToConfirm)) return false;
+  if (missingACs.length) {
+    if (!missingACs.every((ac) => new RegExp(`\\bAC${ac}\\b`, 'i').test(whatToConfirm || ''))) return false;
+  } else if (!hasConcreteDeferredTarget(whatToConfirm, parentNumber, successText)) {
+    return false;
+  }
   if (!/\bpass(?:ed)?\b/i.test(sections['How to check'])
     || !/\bfail(?:ed)?\b/i.test(sections['How to check'])
     || !/\binconclusive\b/i.test(sections['How to check'])) return false;
@@ -1135,7 +1139,7 @@ function isValidDeferredVerify(issue, repo, parentNumber, successText) {
   return new RegExp(`(?:#${parentNumber}(?:\\D|$)|/issues/${parentNumber}(?:\\D|$))`).test(body);
 }
 
-function isValidDeferredClosureTarget(issue, repo, parentNumber, parentIssue) {
+function isValidDeferredClosureTarget(issue, repo, parentNumber, parentIssue, missingACs) {
   if (!issue || !['open', 'closed'].includes(issue.state) || !/^Verify:\s+/i.test(issue.title || '')) return false;
   if (!deferredParentMatches(issue, repo, parentNumber)) return false;
   const sections = parseSections(issue.body || '');
@@ -1143,11 +1147,14 @@ function isValidDeferredClosureTarget(issue, repo, parentNumber, parentIssue) {
   const whatToConfirm = sections['What to confirm'] || '';
   const parentSections = parseSections(parentIssue?.body || '');
   const parentSuccess = parentSections['Success criteria'];
-  if (!isEmptyOrPlaceholder(parentSuccess)) {
+  const { numbers: parentACs } = parseAcceptanceCriteria(parentIssue?.body || '');
+  const referencedACs = [...whatToConfirm.matchAll(/\bAC(\d+)\b/gi)].map((match) => match[1]);
+  if (referencedACs.some((ac) => !parentACs.has(ac)) || hasUnsupportedResultModality(whatToConfirm)) return false;
+  if (missingACs.length) {
+    if (!missingACs.every((ac) => new RegExp(`\\bAC${ac}\\b`, 'i').test(whatToConfirm))) return false;
+  } else if (!isEmptyOrPlaceholder(parentSuccess)) {
     if (!hasConcreteDeferredTarget(whatToConfirm, parentNumber, parentSuccess)) return false;
-  } else if (!/\bAC\d+\b/i.test(whatToConfirm)) {
-    return false;
-  }
+  } else return false;
   const howToCheck = sections['How to check'] || '';
   if (!/\bpass(?:ed)?\b/i.test(howToCheck)
     || !/\bfail(?:ed)?\b/i.test(howToCheck)
@@ -1719,7 +1726,7 @@ function cmdLog(args, flags, deps) {
   return EXIT_CODES.OK;
 }
 
-function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, hasSuccessSection, parentSuccessText, deps) {
+function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, hasSuccessSection, parentSuccessText, requiredACs, deps) {
   const issueArgs = ['api', `repos/${repo}/issues/${deferredNumber}`];
   const issueResult = deps.gh(issueArgs);
   if (!processSucceeded(issueResult)) {
@@ -1742,7 +1749,12 @@ function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, h
   for (const heading of ['What to confirm', 'Check when', 'How to check']) {
     if (isEmptyOrPlaceholder(sections[heading])) problems.push(`'${heading}' is missing or still a placeholder`);
   }
-  if (missingACs.length && !missingACs.every((ac) => new RegExp(`\\bAC${ac}\\b`, 'i').test(sections['What to confirm'] || ''))) {
+  const whatToConfirm = sections['What to confirm'] || '';
+  const referencedACs = [...whatToConfirm.matchAll(/\bAC(\d+)\b/gi)].map((match) => match[1]);
+  if (referencedACs.some((ac) => !requiredACs.includes(ac)) || hasUnsupportedResultModality(whatToConfirm)) {
+    problems.push("'What to confirm' names an unknown or conditional acceptance target");
+  }
+  if (missingACs.length && !missingACs.every((ac) => new RegExp(`\\bAC${ac}\\b`, 'i').test(whatToConfirm))) {
     problems.push(`'What to confirm' does not identify every missing criterion (expected ${missingACs.map((ac) => `AC${ac}`).join(', ')})`);
   }
   if (!missingACs.length && hasSuccessSection) {
@@ -1851,20 +1863,19 @@ function cmdClose(args, flags, deps) {
     const reopen = latestReopenTime(issue, deps, deps.gh, repo);
     if (!reopen.ok) return EXIT_CODES.INCOMPLETE;
     const currentEpochComments = evidenceAfterEpoch(parsedComments.value, reopen.time, Date.parse(issue.closed_at));
-    const latestClosure = newestComment(currentEpochComments, (comment) => {
-      if (flags.done !== undefined) return /^Done:\s*/i.test(comment.body || '');
-      if (flags['not-planned']) return /^Closed as not planned:/i.test(comment.body || '');
-      return /^Closed as duplicate of #/i.test(comment.body || '');
-    });
+    const latestClosure = latestClosureForFlags(currentEpochComments, flags);
     if (latestClosure && closureCommentMatches(latestClosure, flags, closureKey, repo, n)) {
       if (flags['deferred-to'] !== undefined) {
+        const { numbers: requiredACs } = parseAcceptanceCriteria(issue.body || '');
+        const { verifiedACs } = extractVerifiedEvidence(currentEpochComments);
+        const missingACs = [...requiredACs].filter((ac) => !verifiedACs.has(ac));
         const deferredResult = deps.gh(['api', `repos/${repo}/issues/${flags['deferred-to']}`]);
         if (!processSucceeded(deferredResult)) {
           reportGhFailure(deps, ['api', `repos/${repo}/issues/${flags['deferred-to']}`], deferredResult);
           return EXIT_CODES.GH_FAILURE;
         }
         const deferredParsed = readIssueFor(repo, Number(flags['deferred-to']), deferredResult, 'deferred Verify issue');
-        if (!deferredParsed.ok || !isValidDeferredClosureTarget(deferredParsed.value, repo, n, issue)) {
+        if (!deferredParsed.ok || !isValidDeferredClosureTarget(deferredParsed.value, repo, n, issue, missingACs)) {
           print(deps.stdout, msg(
             `deferred Verify #${flags['deferred-to']} is not a valid transfer target`,
             'an exact closure marker cannot substitute for a canonical, linked Verify issue',
@@ -1991,7 +2002,7 @@ function cmdClose(args, flags, deps) {
         ));
         return EXIT_CODES.INCOMPLETE;
       }
-      const deferred = validateDeferredIssue(repo, n, flags['deferred-to'], missingACs, hasSuccessSection, sections['Success criteria'] || '', deps);
+      const deferred = validateDeferredIssue(repo, n, flags['deferred-to'], missingACs, hasSuccessSection, sections['Success criteria'] || '', [...requiredACs], deps);
       if (deferred.status === 'gh-failure') return EXIT_CODES.GH_FAILURE;
       if (deferred.status === 'incomplete') return EXIT_CODES.INCOMPLETE;
     } else {
@@ -2349,15 +2360,16 @@ function cmdReport(args, flags, deps) {
       ? criteriaGap
       : [...requiredACs].filter((ac) => !verifiedACs.has(ac));
     const issueGap = missing.length ? { number: issue.number, missing: [...missing] } : null;
-    if (issueGap) acGaps.push(issueGap);
+    let deferredTransferValid = false;
 
     const validateSuccessPointer = (text) => {
       const result = validateIssuePointers(repo, issue.number, text, deps, callGh);
       if (result.reason === 'cap') truncated.add('closed-as-done review');
       return result;
     };
-    if (requiresSuccessCriteria && !hasSuccessEvidence(evidenceComments, issue.number, repo, validateSuccessPointer)) {
-      const deferredNumber = deferredVerifyNumber(evidenceComments, issue.number, repo);
+    const directSuccess = requiresSuccessCriteria && hasSuccessEvidence(evidenceComments, issue.number, repo, validateSuccessPointer);
+    const deferredNumber = deferredVerifyNumber(evidenceComments, issue.number, repo);
+    if ((requiresSuccessCriteria && !directSuccess) || missing.length) {
       let deferredValid = false;
       if (deferredNumber !== null) {
         if (calls >= REPORT_API_CALL_CAP) {
@@ -2368,8 +2380,7 @@ function cmdReport(args, flags, deps) {
           if (processSucceeded(deferredResult)) {
             const deferredParsed = readIssueFor(repo, deferredNumber, deferredResult, `deferred Verify #${deferredNumber}`);
             if (deferredParsed.ok) {
-              deferredValid = !isEmptyOrPlaceholder(sections['Success criteria'])
-                && isValidDeferredVerify(deferredParsed.value, repo, issue.number, sections['Success criteria']);
+              deferredValid = isValidDeferredVerify(deferredParsed.value, repo, issue.number, sections['Success criteria'] || '', missing);
               if (deferredValid && deferredParsed.value.state === 'closed') {
                 if (calls >= REPORT_API_CALL_CAP) {
                   truncated.add('closed-as-done review');
@@ -2417,7 +2428,8 @@ function cmdReport(args, flags, deps) {
           }
         }
       }
-      if (!deferredValid && !truncated.has('closed-as-done review')) {
+      deferredTransferValid = deferredValid;
+      if (!deferredValid && !truncated.has('closed-as-done review') && requiresSuccessCriteria && !directSuccess) {
         const missingSuccess = isEpicIssue && isEmptyOrPlaceholder(sections['Success criteria'])
           ? 'success criteria'
           : 'success criteria evidence';
@@ -2425,6 +2437,7 @@ function cmdReport(args, flags, deps) {
         else acGaps.push({ number: issue.number, missing: [missingSuccess] });
       }
     }
+    if (issueGap && !deferredTransferValid) acGaps.push(issueGap);
 
     const prEvidenceComments = evidenceComments.filter((comment) => /(?:Log · verified|Success check:|^Done:)/im.test(comment.body));
     for (const c of prEvidenceComments) {

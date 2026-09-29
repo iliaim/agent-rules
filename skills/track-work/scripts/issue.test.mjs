@@ -2327,6 +2327,19 @@ test('close: a post-close closure comment cannot reconcile an already-closed iss
   assert.match(stdout.text(), /refusing to append closure evidence/);
 });
 
+test('close: a newer different closure mode cannot satisfy an older retry', async () => {
+  const { deps, stdout } = closeDeps({
+    issueState: 'closed',
+    issueBody: CLOSE_BODY,
+    comments: [
+      { body: 'Done: shipped the fix\nEvidence: release proof https://example.com/release\nClosure key: a50d317e911624b7', created_at: '2026-09-25T11:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-8` },
+      { body: 'Closed as not planned: superseded\nClosure key: 40a88811bac72b1d', created_at: '2026-09-25T11:30:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-9` },
+    ],
+  });
+  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /refusing to append closure evidence/);
+});
+
 test('close: changed success evidence is not treated as the same closure retry', async () => {
   const { deps } = closeDeps({
     issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n\n## Success criteria\nThe live page passes.\n',
@@ -2716,6 +2729,30 @@ test('report: a deferred Verify may close later when its terminal result passes'
   childComment.html_url = `https://github.com/${REPO}/issues/99#issuecomment-3`;
   delete verify.closed_at;
   assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
+});
+
+test('report: a deferred Verify can carry unresolved acceptance criteria consistently', async () => {
+  const parent = {
+    number: 7, state: 'closed', title: 'deferred acceptance transfer', labels: [{ name: 'type:change' }],
+    created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-24T00:00:00Z',
+    body: '## Acceptance criteria\n- [ ] AC1: fixed\n- [ ] AC2: covered\n',
+  };
+  const verify = {
+    number: 99, state: 'open', title: 'Verify: unresolved acceptance transfer', labels: [{ name: 'type:task' }],
+    body: '## What to confirm\nAC1 and AC2 for #7\n\n## Check when\n2026-10-01\n\n## How to check\nOpen https://example.com/deployed and record pass, fail or inconclusive.\n',
+    parent: { number: 7, html_url: `https://github.com/${REPO}/issues/7`, url: `https://api.github.com/repos/${REPO}/issues/7` },
+  };
+  const { deps } = reportDeps({ closed: [parent] });
+  deps.gh = routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([{ ...parent, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` }])],
+    [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/7/timeline`, okJson([])],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7/comments`, okJson([
+      { body: 'Done: shipped\nEvidence: none recorded\nClosure key: caab6fd6285cbfba\nVerification deferred to #99', created_at: '2026-09-23T12:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-2` },
+    ])],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99`, okJson(verify)],
+  ]);
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
 });
 
 test('report: a deferred Verify child must have a current-epoch pass result', async () => {
