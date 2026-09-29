@@ -258,9 +258,12 @@ a status-zero API response alone is not proof.
   An explicit owner-approved residual-risk exception may record why proof is unavailable, its expiry and
   the next check; it must not be presented as verified.
 - A deferred success transfer is authoritative only when the current post-reopen `Done:` closure
-  record carries its `Closure key:` and `Verification deferred to #N` marker. The Verify issue must
-  identify the parent by a canonical URL/object in this repository; matching issue numbers alone are
-  not sufficient.
+  record is the newest structurally valid closure, carries a deterministic `Closure key:` for its
+  exact mode/result/target, exactly one durable `Evidence:` line, and the `Verification deferred to #N`
+  marker. The Verify issue must identify the parent by a canonical URL/object in this repository;
+  matching issue numbers alone are not sufficient. Direct success evidence uses the same rule, so an
+  older pass, a forged key, duplicate or mixed-case markers, missing `closed_at`, or conditional wording
+  cannot make a closed issue appear clean.
 - `close N --not-planned --why "<original purpose and why it no longer applies>"` — find out why the
   issue was filed before closing it; "nobody reads it" is not a reason on its own.
 - `close N --duplicate-of M`.
