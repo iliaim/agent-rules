@@ -42,7 +42,9 @@ function routerGh(routes) {
   const fn = (args, opts) => {
     calls.push(args);
     for (const [pred, resp] of routes) {
-      if (pred(args)) return typeof resp === 'function' ? resp(args, opts) : resp;
+      if (pred(args)) {
+        return typeof resp === 'function' ? resp(args, opts) : resp;
+      }
     }
     throw new Error(`No gh route matched: gh ${args.map(String).join(' ')}`);
   };
@@ -139,7 +141,7 @@ function okPrJson(number, data) {
 }
 
 const noDuplicates = [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes('in:title')), okJson({ items: [] })];
-const zeroBacklog = [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])];
+const zeroBacklog = [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), rawSearch([{ incomplete_results: false, total_count: 0, items: [] }])];
 const emptyComments = [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])];
 
 // --- fixtures ---
@@ -1586,7 +1588,7 @@ test('report: rejects issue-list records that are PR-shaped or have mixed canoni
     { number: 3, title: 'wrong pull marker', state: 'open', body: '', labels: [], html_url: `https://github.com/${REPO}/issues/3`, url: `https://api.github.com/repos/${REPO}/issues/3`, pull_request: { html_url: `https://github.com/${REPO}/pull/3`, url: 'https://api.github.com/repos/other/widgets/pulls/3' } },
   ]) {
     const { deps } = makeDeps({
-      gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([issue])]]),
+      gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), searchEnvelope([{ incomplete_results: false, total_count: 1, items: [issue] }])]]),
     });
     assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE, issue.title);
   }
@@ -1599,8 +1601,8 @@ test('report: treats a status-zero PR response with the wrong identity as incomp
     events_url: `https://api.github.com/repos/${REPO}/issues/42/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n',
   };
   const { deps, stdout } = makeDeps({ gh: routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closed])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue(closed, true)])],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: `Log · verified: AC1 ✔ PR proof passed https://github.com/${REPO}/pull/9`, created_at: '2026-09-23T00:00:00Z', html_url: 'https://x/comment' }])],
     [(a) => isCmd(a, 'api') && a[1].includes('/pulls/9'), okPrJson(8, { merged_at: '2026-09-23T00:00:00Z', title: 'Fix #42', body: '' })],
@@ -1616,10 +1618,12 @@ test('report: rejects issue-list records bound to another repository or number',
     { number: 1, html_url: `https://github.com/${REPO}/issues/2` },
   ]) {
     const { deps } = makeDeps({ gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([{
-        ...item, state: 'open', title: 'wrong identity', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z',
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), searchEnvelope([{
+        incomplete_results: false,
+        total_count: 1,
+        items: [{ ...item, state: 'open', title: 'wrong identity', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' }],
       }])],
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([])],
     ]) });
     assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   }
@@ -1667,14 +1671,18 @@ test('link --dry-run: prints the would-be command and never calls gh', async () 
 function reportDeps({ open = [], closed = [], settingsJson, legacyFile } = {}) {
   const { deps, repoDir, stdout, stderr } = makeDeps({ git: claimGitMock() });
   const issueDefaults = (item, isClosed = false) => ({
+    state: isClosed ? 'closed' : 'open',
     body: '',
     labels: [],
     created_at: '2026-09-01T00:00:00Z',
     updated_at: '2026-09-01T00:00:00Z',
+    html_url: `https://github.com/${REPO}/issues/${item.number}`,
+    url: `https://api.github.com/repos/${REPO}/issues/${item.number}`,
     ...(isClosed ? {
       state_reason: 'completed',
       closed_at: '2026-09-24T00:00:00Z',
       events_url: `https://api.github.com/repos/${REPO}/issues/${item.number}/timeline`,
+      timeline_url: `https://api.github.com/repos/${REPO}/issues/${item.number}/timeline`,
     } : {}),
     ...item,
   });
@@ -1686,12 +1694,58 @@ function reportDeps({ open = [], closed = [], settingsJson, legacyFile } = {}) {
   }
   if (legacyFile) fs.writeFileSync(join(repoDir, legacyFile), 'legacy\n');
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson(open)],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson(closed)],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), rawSearch([{ incomplete_results: false, total_count: open.length, items: open }])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), rawSearch([{ incomplete_results: false, total_count: closed.length, items: closed }])],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     emptyComments,
   ]);
   return { deps, repoDir, stdout, stderr, calls: deps.gh.calls };
+}
+
+function rawSearch(pages) {
+  return {
+    _rawFixture: true,
+    status: 0,
+    stdout: JSON.stringify(pages),
+    stderr: '',
+  };
+}
+
+// Raw response helper for malformed or hand-authored GitHub search fixtures.
+function searchEnvelope(pages) {
+  return rawSearch(pages);
+}
+
+function completeSearchIssue(item, closed = false) {
+  return {
+    state: closed ? 'closed' : 'open',
+    body: '',
+    labels: [],
+    created_at: '2026-09-01T00:00:00Z',
+    updated_at: '2026-09-01T00:00:00Z',
+    html_url: `https://github.com/${REPO}/issues/${item.number}`,
+    url: `https://api.github.com/repos/${REPO}/issues/${item.number}`,
+    ...(closed ? {
+      state_reason: 'completed',
+      closed_at: '2026-09-24T00:00:00Z',
+      timeline_url: `https://api.github.com/repos/${REPO}/issues/${item.number}/timeline`,
+    } : {}),
+    ...item,
+  };
+}
+
+// Explicitly build the GitHub search envelope used by a complete report fixture. The router and
+// this helper never repair issue items; malformed-envelope tests use searchEnvelope directly.
+function validSearchEnvelope(itemsOrPages) {
+  const pages = itemsOrPages.length > 0 && itemsOrPages.every(Array.isArray)
+    ? itemsOrPages
+    : [itemsOrPages];
+  const totalCount = pages.reduce((total, items) => total + items.length, 0);
+  return rawSearch(pages.map((items) => ({
+    incomplete_results: false,
+    total_count: totalCount,
+    items,
+  })));
 }
 
 test('report: prints the backlog line against the configured budget', async () => {
@@ -1702,6 +1756,184 @@ test('report: prints the backlog line against the configured budget', async () =
   const code = await run(['report', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.match(stdout.text(), /Backlog: 1 open . budget 5 \(under by 4\)/);
+});
+
+test('report: consumes GitHub issue-search envelopes instead of mixed issue/PR pages', async () => {
+  const issue = {
+    number: 1,
+    title: 'real work',
+    state: 'open',
+    body: '',
+    labels: [],
+    html_url: `https://github.com/${REPO}/issues/1`,
+    url: `https://api.github.com/repos/${REPO}/issues/1`,
+    created_at: '2026-09-01T00:00:00Z',
+    updated_at: '2026-09-01T00:00:00Z',
+    pull_request: null,
+  };
+  const search = (items) => ({
+    status: 0,
+    stdout: JSON.stringify([{ incomplete_results: false, total_count: items.length, items }]),
+    stderr: '',
+  });
+  const { deps, stdout } = makeDeps({
+    git: claimGitMock(),
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), search([issue])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), search([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+      emptyComments,
+    ]),
+  });
+  const code = await run(['report', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Backlog: 1 open/);
+  assert.match(deps.gh.calls[0][1], /repo%3Aacme%2Fwidgets%20is%3Aissue%20state%3Aopen/);
+});
+
+test('report: rejects an empty slurped issue-search response', async () => {
+  const { deps } = makeDeps({
+    git: claimGitMock(),
+    gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('search/issues?q='), { _rawFixture: true, status: 0, stdout: '[]', stderr: '' }]]),
+  });
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+});
+
+test('report: rejects inconsistent totals across issue-search pages', async () => {
+  const pages = [
+    { incomplete_results: false, total_count: 2, items: [] },
+    { incomplete_results: false, total_count: 3, items: [] },
+  ];
+  const { deps } = makeDeps({
+    git: claimGitMock(),
+    gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('search/issues?q='), {
+      status: 0, stdout: JSON.stringify(pages), stderr: '',
+    }]]),
+  });
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+});
+
+test('report: validates raw issue-search completeness and truncation flags', async (t) => {
+  const cases = [
+    ['incomplete-results flag', { incomplete_results: true, total_count: 0, items: [] }],
+    ['non-boolean completeness flag', { incomplete_results: 'false', total_count: 0, items: [] }],
+    ['result count beyond the returned page', { incomplete_results: false, total_count: 1001, items: [] }],
+  ];
+  for (const [name, envelope] of cases) {
+    await t.test(name, async () => {
+      const { deps } = makeDeps({
+        git: claimGitMock(),
+        gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('search/issues?q='), rawSearch([envelope])]]),
+      });
+      assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+    });
+  }
+});
+
+test('report: rejects duplicate issue numbers across search pages', async () => {
+  const issue = {
+    number: 1,
+    title: 'duplicate work',
+    state: 'open',
+    body: '',
+    labels: [],
+    html_url: `https://github.com/${REPO}/issues/1`,
+    url: `https://api.github.com/repos/${REPO}/issues/1`,
+    created_at: '2026-09-01T00:00:00Z',
+    updated_at: '2026-09-24T00:00:00Z',
+  };
+  const { deps } = makeDeps({
+    git: claimGitMock(),
+    gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('state%3Aopen'), rawSearch([
+      { incomplete_results: false, total_count: 2, items: [issue] },
+      { incomplete_results: false, total_count: 2, items: [{ ...issue }] },
+    ])]]),
+  });
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+});
+
+test('report: rejects a complete search response beyond GitHub’s 1000-result ceiling', async () => {
+  const issue = (number) => ({
+    number,
+    title: `work ${number}`,
+    state: 'open',
+    body: '',
+    labels: [],
+    html_url: `https://github.com/${REPO}/issues/${number}`,
+    url: `https://api.github.com/repos/${REPO}/issues/${number}`,
+    created_at: '2026-09-01T00:00:00Z',
+    updated_at: '2026-09-24T00:00:00Z',
+  });
+  const items = Array.from({ length: 1001 }, (_, index) => issue(index + 1));
+  const { deps } = makeDeps({
+    git: claimGitMock(),
+    gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('state%3Aopen'), rawSearch([
+      { incomplete_results: false, total_count: items.length, items },
+    ])]]),
+  });
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+});
+
+test('report: validates raw closed-issue identity and state fields', async (t) => {
+  const closedIssue = {
+    number: 1,
+    title: 'closed work',
+    state: 'closed',
+    body: '',
+    labels: [],
+    html_url: `https://github.com/${REPO}/issues/1`,
+    url: `https://api.github.com/repos/${REPO}/issues/1`,
+    created_at: '2026-09-01T00:00:00Z',
+    updated_at: '2026-09-24T00:00:00Z',
+    state_reason: 'completed',
+    closed_at: '2026-09-24T00:00:00Z',
+    timeline_url: `https://api.github.com/repos/${REPO}/issues/1/timeline`,
+  };
+  const cases = [
+    ['canonical issue identity', { ...closedIssue, html_url: 'https://github.com/other/repo/issues/1' }],
+    ['closed state', { ...closedIssue, state: 'open' }],
+    ['closed state reason', { ...closedIssue, state_reason: undefined }],
+  ];
+  for (const [name, issue] of cases) {
+    await t.test(name, async () => {
+      const { deps } = makeDeps({
+        git: claimGitMock(),
+        gh: routerGh([
+          [(a) => isCmd(a, 'api') && a[1].includes('state%3Aopen'), rawSearch([{ incomplete_results: false, total_count: 0, items: [] }])],
+          [(a) => isCmd(a, 'api') && a[1].includes('state%3Aclosed'), rawSearch([{ incomplete_results: false, total_count: 1, items: [issue] }])],
+        ]),
+      });
+      assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+    });
+  }
+});
+
+test('report: reads raw multi-page issue-search envelopes without fixture conversion', async () => {
+  const issue = (number) => ({
+    number,
+    title: `work ${number}`,
+    state: 'open',
+    body: '',
+    labels: [],
+    html_url: `https://github.com/${REPO}/issues/${number}`,
+    url: `https://api.github.com/repos/${REPO}/issues/${number}`,
+    created_at: '2026-09-01T00:00:00Z',
+    updated_at: '2026-09-24T00:00:00Z',
+  });
+  const { deps, stdout } = makeDeps({
+    git: claimGitMock(),
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('state%3Aopen'), rawSearch([
+        { incomplete_results: false, total_count: 2, items: [issue(1)] },
+        { incomplete_results: false, total_count: 2, items: [issue(2)] },
+      ])],
+      [(a) => isCmd(a, 'api') && a[1].includes('state%3Aclosed'), rawSearch([{ incomplete_results: false, total_count: 0, items: [] }])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+      emptyComments,
+    ]),
+  });
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(stdout.text(), /Backlog: 2 open/);
 });
 
 test('report: excludes issues whose title starts with an automation prefix', async () => {
@@ -1719,8 +1951,8 @@ test('report: excludes issues whose title starts with an automation prefix', asy
 
 test('new and close report the same backlog count as report (excluding automation-prefixed titles)', async () => {
   const openList = [
-    { number: 1, title: 'real work', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' },
-    { number: 2, title: '[bot-alert] noise', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' },
+    completeSearchIssue({ number: 1, title: 'real work', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' }),
+    completeSearchIssue({ number: 2, title: '[bot-alert] noise', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' }),
   ];
  const { deps, repoDir, stdout } = makeDeps({
    git: claimGitMock(),
@@ -1729,7 +1961,7 @@ test('new and close report the same backlog count as report (excluding automatio
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/1`, okJson({ state: 'open', title: 'canonical issue', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/1/timeline` })],
       [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson(openList)],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope(openList)],
       [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/duplicate\n', stderr: '' }],
       [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
     ]),
@@ -1750,7 +1982,7 @@ test('new and close fail incomplete when the post-mutation backlog recount is pa
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
       [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/duplicate\n', stderr: '' }],
       [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([{ number: 1, title: 'partial', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' }])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), searchEnvelope([{ incomplete_results: false, total_count: 1, items: [{ number: 1, title: 'partial', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' }] }])],
     ]),
   });
   const code = await run(['close', '9', '--duplicate-of', '1', '--repo', REPO], deps);
@@ -1841,8 +2073,8 @@ test('report: a PR title containing #4242 does not satisfy an issue #42 referenc
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue(closedIssue, true)])],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
       { body: `Log · verified: AC1 ✔ PR proof passed https://github.com/${REPO}/pull/9`, created_at: '2026-09-23T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/42#issuecomment-9' },
@@ -1863,8 +2095,8 @@ test('report: a merged PR that negates an issue reference does not prove deliver
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue(closedIssue, true)])],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
       { body: `Log · verified: AC1 ✔ PR proof passed https://github.com/${REPO}/pull/10`, created_at: '2026-09-23T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/42#issuecomment-10' },
@@ -1883,8 +2115,8 @@ test('report: checks every PR link cited in a verified comment, not just the fir
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue(closedIssue, true)])],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
       { body: `Log · verified: AC1 ✔ PR proof passed https://github.com/${REPO}/pull/5\nAC2 ✔ PR proof passed https://github.com/${REPO}/pull/6`, created_at: '2026-09-23T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/42#issuecomment-5' },
@@ -1904,8 +2136,8 @@ test('report: matches a PR link case-insensitively', async () => {
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue(closedIssue, true)])],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
       { body: `Log · verified: AC1 ✔ PR proof passed https://www.GitHub.COM/${REPO}/PULL/7`, created_at: '2026-09-23T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/42#issuecomment-7' },
@@ -1925,8 +2157,8 @@ test('report: rejects a verified PR link that points at another repository', asy
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue(closedIssue, true)])],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
       { body: 'Log · verified: AC1 ✔ PR proof passed https://github.com/other/widgets/pull/9', created_at: '2026-09-23T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/42#issuecomment-9' },
@@ -1944,8 +2176,8 @@ test('report: evidence posted after closure cannot satisfy the closed issue', as
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue(closedIssue, true)])],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/43/comments`, okJson([
       { body: 'Log · verified: AC1 ✔ scenario passed https://x/proof', created_at: '2026-09-25T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/43#issuecomment-9' },
@@ -1963,8 +2195,8 @@ test('report: a Verify closure must point to an existing referenced issue', asyn
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue(closedIssue, true)])],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/44/comments`, okJson([
       { body: 'Done: pass: checked #999\nEvidence: none recorded', created_at: '2026-09-23T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/44#issuecomment-9' },
@@ -1983,8 +2215,8 @@ test('report: a Verify closure cannot use the closed issue as its own evidence p
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue(closedIssue, true)])],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/45/comments`, okJson([
       { body: `Done: pass: checked https://github.com/${REPO}/issues/45\nEvidence: none recorded`, created_at: '2026-09-23T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/45#issuecomment-9' },
@@ -2002,8 +2234,8 @@ test('report: a Decide answer must resolve its issue pointer', async () => {
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue(closedIssue, true)])],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === 'repos/' + REPO + '/issues/46/comments', okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === 'repos/' + REPO + '/issues/999', { status: 0, stdout: '{}', stderr: '' }],
@@ -2015,10 +2247,10 @@ test('report: a Decide answer must resolve its issue pointer', async () => {
 test('report: lists open issues whose active claim has been quiet for staleClaimDays+ days', async () => {
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([
-      { number: 8, title: 'quiet work', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' },
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([
+      completeSearchIssue({ number: 8, title: 'quiet work', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' }),
     ])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([
       { body: 'Log · claimed: someone · repo', created_at: '2026-09-15T00:00:00Z' },
     ])],
@@ -2031,10 +2263,10 @@ test('report: lists open issues whose active claim has been quiet for staleClaim
 test('report: does not list an open issue whose claim was released by a handoff', async () => {
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([
-      { number: 8, title: 'quiet work', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' },
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([
+      completeSearchIssue({ number: 8, title: 'quiet work', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' }),
     ])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([
       { body: 'Log · claimed: someone · repo', created_at: '2026-09-10T00:00:00Z' },
       { body: 'Log · handoff: stopped here, next up X, no uncommitted work', created_at: '2026-09-11T00:00:00Z' },
@@ -2080,13 +2312,13 @@ test('report: never issues a write command or a graphql call', async () => {
 });
 
 test('report: the API call cap stops further lookups and reports the truncation', async () => {
-  const openIssues = Array.from({ length: 70 }, (_, i) => ({
+  const openIssues = Array.from({ length: 70 }, (_, i) => completeSearchIssue({
     number: i + 1, title: `t${i}`, body: '', labels: [], created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
   }));
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson(openIssues)],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope(openIssues)],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([])],
     emptyComments,
   ]);
   const code = await run(['report', '--repo', REPO], deps);
@@ -2104,8 +2336,8 @@ test('report: flattens multi-page open, closed and comment responses', async () 
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open') && a.includes('--paginate') && a.includes('--slurp'), okJson([[{ number: 1, title: 'a', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' }], [{ number: 2, title: 'b', body: '', labels: [], created_at: '2026-09-02T00:00:00Z', updated_at: '2026-09-21T00:00:00Z' }]])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([[closedIssue], []])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen') && a.includes('--paginate') && a.includes('--slurp'), validSearchEnvelope([[completeSearchIssue({ number: 1, title: 'a', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' })], [completeSearchIssue({ number: 2, title: 'b', body: '', labels: [], created_at: '2026-09-02T00:00:00Z', updated_at: '2026-09-21T00:00:00Z' })]])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([[completeSearchIssue(closedIssue, true)], []])],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments') && a.includes('--paginate') && a.includes('--slurp'), okJson([[{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/pull/91', created_at: '2026-09-23T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/91#issuecomment-1' }], []])],
     [(a) => isCmd(a, 'api') && a[1].includes('/pulls/91'), okPrJson(91, { merged_at: '2026-09-24T00:00:00Z', title: 'Fix #91', body: '' })],
@@ -2117,23 +2349,23 @@ test('report: flattens multi-page open, closed and comment responses', async () 
 
 test('report: rejects mixed page shapes instead of treating them as an empty backlog', async () => {
   const { deps, stderr } = makeDeps({ gh: routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([[], { number: 1 }])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), searchEnvelope([[], { number: 1 }])],
   ]) });
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
-  assert.match(stderr.text(), /malformed|expected slurped pages/);
+  assert.match(stderr.text(), /malformed|expected slurped/);
 });
 
 test('report: malformed issue, comment, and PR JSON are incomplete', async (t) => {
   await t.test('issue JSON', async () => {
-    const { deps, stderr } = makeDeps({ gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), { status: 0, stdout: '{', stderr: '' }]]) });
+    const { deps, stderr } = makeDeps({ gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), { status: 0, stdout: '{', stderr: '' }]]) });
     assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
     assert.match(stderr.text(), /malformed JSON/);
   });
   await t.test('comment JSON', async () => {
     const closed = { number: 91, title: 'closed', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '## Acceptance criteria\n- [ ] AC1: x\n' };
     const { deps } = makeDeps({ gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closed])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue(closed, true)])],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), { status: 0, stdout: '{', stderr: '' }],
     ]) });
     assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
@@ -2141,8 +2373,9 @@ test('report: malformed issue, comment, and PR JSON are incomplete', async (t) =
   await t.test('PR JSON', async () => {
     const closed = { number: 91, title: 'closed', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '## Acceptance criteria\n- [ ] AC1: x\n' };
     const { deps, stdout } = makeDeps({ gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closed])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue(closed, true)])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ PR proof passed https://github.com/acme/widgets/pull/91', created_at: '2026-09-23T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/91#issuecomment-1' }])],
       [(a) => isCmd(a, 'api') && a[1].includes('/pulls/91'), { status: 0, stdout: '{', stderr: '' }],
     ]) });
@@ -2439,7 +2672,7 @@ test('new warns on malformed advisory search and setup rejects malformed label e
 test('status-zero partial records fail closed at each evidence boundary', async (t) => {
   await t.test('report rejects an issue missing body', async () => {
     const { deps } = makeDeps({ gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([{ number: 1, title: 'partial', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' }])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), searchEnvelope([{ incomplete_results: false, total_count: 1, items: [{ number: 1, title: 'partial', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' }] }])],
     ]) });
     assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   });
@@ -2460,8 +2693,9 @@ test('status-zero partial records fail closed at each evidence boundary', async 
   await t.test('report rejects a PR missing merged_at', async () => {
     const closed = { number: 91, title: 'closed', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '## Acceptance criteria\n- [ ] AC1: x\n' };
     const { deps } = makeDeps({ gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closed])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue(closed, true)])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ PR proof passed https://github.com/acme/widgets/pull/91', created_at: '2026-09-23T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/91#issuecomment-1' }])],
       [(a) => isCmd(a, 'api') && a[1].includes('/pulls/91'), okPrJson(91, { title: 'Fix #91', body: '' })],
     ]) });
@@ -2469,8 +2703,8 @@ test('status-zero partial records fail closed at each evidence boundary', async 
   });
   await t.test('report accepts documented nullable GitHub fields', async () => {
     const { deps } = makeDeps({ gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([{ number: 1, title: 'empty body', body: null, labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' }])],
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([{ number: 2, title: 'legacy close', body: null, labels: [], state_reason: null, closed_at: '2026-09-24T00:00:00Z', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-24T00:00:00Z' }])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([completeSearchIssue({ number: 1, title: 'empty body', body: null, labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' })])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue({ number: 2, title: 'legacy close', body: null, labels: [], state_reason: null, closed_at: '2026-09-24T00:00:00Z', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-24T00:00:00Z' }, true)])],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
     ]) });
     assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
@@ -2478,8 +2712,8 @@ test('status-zero partial records fail closed at each evidence boundary', async 
   await t.test('report rejects a completed issue missing its timeline URL', async () => {
     const closed = { number: 2, title: 'completed without timeline', body: null, labels: [], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-24T00:00:00Z' };
     const { deps } = makeDeps({ gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closed])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), searchEnvelope([{ incomplete_results: false, total_count: 1, items: [closed] }])],
     ]) });
     assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   });
@@ -2510,8 +2744,9 @@ test('status-zero partial records fail closed at each evidence boundary', async 
   await t.test('report rejects an invalid truthy merged_at', async () => {
     const closed = { number: 91, title: 'closed', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '## Acceptance criteria\n- [ ] AC1: x\n' };
     const { deps } = makeDeps({ gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closed])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue(closed, true)])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ PR proof passed https://github.com/acme/widgets/pull/91', created_at: '2026-09-23T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/91#issuecomment-1' }])],
       [(a) => isCmd(a, 'api') && a[1].includes('/pulls/91'), okPrJson(91, { merged_at: 'not-a-timestamp', title: 'Fix #91', body: null })],
     ]) });
@@ -2519,31 +2754,31 @@ test('status-zero partial records fail closed at each evidence boundary', async 
   });
   await t.test('report rejects a partial sub-issues summary', async () => {
     const { deps } = makeDeps({ gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([{ number: 4, title: 'partial parent', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z', sub_issues_summary: { total: 2 } }])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), searchEnvelope([{ incomplete_results: false, total_count: 1, items: [{ number: 4, title: 'partial parent', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z', sub_issues_summary: { total: 2 } }] }])],
     ]) });
     assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   });
   await t.test('report rejects an issue with the wrong endpoint state', async () => {
     const { deps } = makeDeps({ gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([{ number: 1, state: 'closed', title: 'wrong state', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' }])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), searchEnvelope([{ incomplete_results: false, total_count: 1, items: [{ number: 1, state: 'closed', title: 'wrong state', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' }] }])],
     ]) });
     assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   });
   await t.test('report rejects a malformed pull_request discriminator', async () => {
     const { deps } = makeDeps({ gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([{ number: 1, state: 'open', title: 'bad marker', body: '', labels: [], pull_request: 'not-an-object', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' }])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), searchEnvelope([{ incomplete_results: false, total_count: 1, items: [{ number: 1, state: 'open', title: 'bad marker', body: '', labels: [], pull_request: 'not-an-object', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' }] }])],
     ]) });
     assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   });
   await t.test('report rejects an object-shaped pull_request without a durable URL', async () => {
     const { deps } = makeDeps({ gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([{ number: 1, state: 'open', title: 'bad marker', body: '', labels: [], pull_request: {}, created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' }])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), searchEnvelope([{ incomplete_results: false, total_count: 1, items: [{ number: 1, state: 'open', title: 'bad marker', body: '', labels: [], pull_request: {}, created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' }] }])],
     ]) });
     assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   });
   await t.test('report rejects malformed label entries', async () => {
     const { deps } = makeDeps({ gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([{ number: 5, title: 'partial labels', body: '', labels: [{ name: 42 }], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' }])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), searchEnvelope([{ incomplete_results: false, total_count: 1, items: [{ number: 5, title: 'partial labels', body: '', labels: [{ name: 42 }], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' }] }])],
     ]) });
     assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   });
@@ -2555,7 +2790,7 @@ test('report: nonzero, signaled and spawn-error GitHub reads are incomplete', as
     { status: null, signal: 'SIGPIPE', stdout: '', stderr: '' },
     { status: null, error: { code: 'ENOBUFS' }, stdout: '', stderr: '' },
   ]) {
-    const { deps } = makeDeps({ gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), result]]) });
+    const { deps } = makeDeps({ gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), result]]) });
     assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   }
 });
@@ -2570,8 +2805,8 @@ test('runProcess captures large stdout without pipe-buffer false failure', () =>
 test('report: failed PR lookup is incomplete, not clean evidence', async () => {
   const closed = { number: 91, title: 'closed', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/91/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n' };
   const { deps } = makeDeps({ gh: routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closed])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue(closed, true)])],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ PR proof passed https://github.com/acme/widgets/pull/91', created_at: '2026-09-23T00:00:00Z' }])],
     [(a) => isCmd(a, 'api') && a[1].includes('/pulls/91'), { status: 1, stdout: '', stderr: 'gone' }],
@@ -2624,8 +2859,8 @@ test('report: direct success requires the newest keyed closure record', async ()
   };
   const { deps, stdout } = reportDeps({ closed: [issue] });
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([{ ...issue, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/46/timeline` }])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue({ ...issue, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/46/timeline` }, true)])],
     [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/46/timeline`, okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/46/comments`, okJson([
       { body: 'Log · verified: AC1 ✔ scenario passed https://example.com/ac1', created_at: '2026-09-23T00:00:00Z', html_url: `https://github.com/${REPO}/issues/46#issuecomment-1` },
@@ -2650,8 +2885,8 @@ test('report: an older success cannot survive a newer failed closure', async () 
   };
   const { deps, stdout } = reportDeps({ closed: [issue] });
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([{ ...issue, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/47/timeline` }])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue({ ...issue, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/47/timeline` }, true)])],
     [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/47/timeline`, okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/47/comments`, okJson([
       { body: 'Log · verified: AC1 ✔ scenario passed https://example.com/ac1', created_at: '2026-09-23T00:00:00Z', html_url: `https://github.com/${REPO}/issues/47#issuecomment-1` },
@@ -2677,8 +2912,8 @@ test('report: duplicate or mixed-case closure markers fail closed', async () => 
   };
   const { deps, stdout } = reportDeps({ closed: [issue] });
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([issue])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue(issue, true)])],
     [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/48/timeline`, okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/48/comments`, okJson([
       { body: 'Log · verified: AC1 ✔ scenario passed https://example.com/ac1', created_at: '2026-09-23T00:00:00Z', html_url: `https://github.com/${REPO}/issues/48#issuecomment-1` },
@@ -2712,8 +2947,8 @@ test('report: a deferred Verify may close later when its terminal result passes'
   const childComment = { body: 'Done: pass: production check passed https://example.com/proof\nEvidence: canonical live check https://example.com/proof\nClosure key: 50a16cbb6a4359cc', created_at: '2026-09-30T12:00:00Z', html_url: `https://github.com/${REPO}/issues/99#issuecomment-3` };
   const { deps, stdout } = reportDeps({ closed: [parent] });
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([{ ...parent, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` }])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue({ ...parent, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` }, true)])],
     [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/7/timeline`, okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7/comments`, okJson([
       { body: 'Log · verified: AC1 ✔ scenario passed https://x/ac1', created_at: '2026-09-23T00:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` },
@@ -2744,8 +2979,8 @@ test('report: a deferred Verify can carry unresolved acceptance criteria consist
   };
   const { deps } = reportDeps({ closed: [parent] });
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([{ ...parent, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` }])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue({ ...parent, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` }, true)])],
     [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/7/timeline`, okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7/comments`, okJson([
       { body: 'Done: shipped\nEvidence: none recorded\nClosure key: caab6fd6285cbfba\nVerification deferred to #99', created_at: '2026-09-23T12:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-2` },
@@ -2769,8 +3004,8 @@ test('report: a deferred Verify child must have a current-epoch pass result', as
   };
   const { deps } = reportDeps({ closed: [parent] });
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([{ ...parent, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` }])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue({ ...parent, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` }, true)])],
     [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/7/timeline`, okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7/comments`, okJson([
       { body: 'Log · verified: AC1 ✔ scenario passed https://x/ac1', created_at: '2026-09-23T00:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` },
@@ -2800,8 +3035,8 @@ test('report: a pre-reopen Verify pass cannot satisfy a later deferred parent', 
   };
   const { deps } = reportDeps({ closed: [parent] });
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([{ ...parent, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` }])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue({ ...parent, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` }, true)])],
     [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/7/timeline`, okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7/comments`, okJson([
       { body: 'Log · verified: AC1 ✔ scenario passed https://x/ac1', created_at: '2026-09-23T00:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` },
@@ -2868,8 +3103,8 @@ test('report: a closed epic without success criteria is incomplete', async () =>
 test('report: verified comments without durable comment URLs are incomplete', async () => {
   const closed = { number: 91, title: 'closed', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/91/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n' };
   const { deps } = makeDeps({ gh: routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closed])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue(closed, true)])],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ scenario passed https://x/check', created_at: '2026-09-24T00:00:00Z' }])],
   ]) });

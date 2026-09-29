@@ -282,8 +282,9 @@ a status-zero API response alone is not proof.
 `report` (read-only) prints the backlog against its budget, what waits on the owner, P0s older than a
 day, claims gone quiet, the oldest and quietest issues, overdue `Verify:` checks, possible duplicates,
 parents whose children are all closed, closures lacking evidence, and leftover file-based trackers. It
-reads paginated list endpoints with an explicit slurp/page-shape contract and must report malformed,
-partial, oversized, capped or failed nested coverage as exit 6/non-success rather than silently
+reads paginated GitHub issue-search envelopes (`repo:… is:issue`) with an explicit slurp/page-shape
+contract, so open pull requests cannot poison the issue backlog; it must report malformed, partial,
+oversized, capped or failed nested coverage as exit 6/non-success rather than silently
 presenting an incomplete audit or an empty successful backlog. Run it when you triage, and read its
 first line — `new` and `close` print it too. A parent whose
 children are all closed is a prompt to check it, not a reason to close it: its own criteria often reach
