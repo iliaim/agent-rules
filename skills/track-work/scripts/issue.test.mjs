@@ -972,6 +972,16 @@ test('close --done --success: rejects an invalid URL pointer', async () => {
   assert.match(stdout.text(), /Success check has no durable evidence pointer/);
 });
 
+test('close --done --success: requires a durable pointer without a Success criteria section', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--success', 'the check passed', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /Success check has no durable evidence pointer/);
+});
+
 function verifyCloseDeps() {
   return makeDeps({
     gh: routerGh([
@@ -1286,7 +1296,7 @@ test('report: a PR title containing #4242 does not satisfy an issue #42 referenc
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/9`, okJson({ merged_at: '2026-09-23T00:00:00Z', title: 'Fix #4242 typo', body: '' })],
   ]);
   const code = await run(['report', '--repo', REPO], deps);
-  assert.equal(code, EXIT_CODES.OK);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
   const text = stdout.text();
   assert.match(text, /Evidence that doesn't belong: 1/);
   assert.match(text, /PR #9: does not reference #42/);
@@ -1308,7 +1318,7 @@ test('report: checks every PR link cited in a verified comment, not just the fir
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/6`, okJson({ merged_at: null, title: 'Fix #42', body: '' })],
   ]);
   const code = await run(['report', '--repo', REPO], deps);
-  assert.equal(code, EXIT_CODES.OK);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /PR #6: not merged/);
 });
 
@@ -1327,7 +1337,7 @@ test('report: matches a PR link case-insensitively', async () => {
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/7`, okJson({ merged_at: null, title: '', body: '' })],
   ]);
   const code = await run(['report', '--repo', REPO], deps);
-  assert.equal(code, EXIT_CODES.OK);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /PR #7: not merged/);
 });
 
@@ -1424,7 +1434,7 @@ test('report: flattens multi-page open, closed and comment responses', async () 
   deps.gh = routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open') && a.includes('--paginate') && a.includes('--slurp'), okJson([[{ number: 1, title: 'a', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' }], [{ number: 2, title: 'b', body: '', labels: [], created_at: '2026-09-02T00:00:00Z', updated_at: '2026-09-21T00:00:00Z' }]])],
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([[closedIssue], []])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/comments') && a.includes('--paginate') && a.includes('--slurp'), okJson([[{ body: 'Log · verified: AC1 ✔ passed https://github.com/acme/widgets/pull/91', created_at: '2026-09-24T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/91#issuecomment-1' }], []])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments') && a.includes('--paginate') && a.includes('--slurp'), okJson([[{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/pull/91', created_at: '2026-09-24T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/91#issuecomment-1' }], []])],
     [(a) => isCmd(a, 'api') && a[1].includes('/pulls/91'), okJson({ merged_at: '2026-09-24T00:00:00Z', title: 'Fix #91', body: '' })],
   ]);
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
@@ -1609,7 +1619,7 @@ test('report: completed typed issues without parseable criteria are not clean ev
   const { deps, stdout } = reportDeps({
     closed: [{ number: 7, title: 'completed without criteria', labels: [{ name: 'type:change' }], body: '' }],
   });
-  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.OK);
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
   assert.deepEqual(JSON.parse(stdout.text()).closedWithMissingEvidence, [{ number: 7, missing: ['acceptance criteria'] }]);
 });
 
@@ -1629,7 +1639,7 @@ test('report: automation-prefixed closures are excluded consistently', async () 
     { number: 2, title: 'real', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '' },
   ];
   const { deps, stdout } = reportDeps({ closed, settingsJson: { automationTitlePrefixes: ['[bot-alert]'] } });
-  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.OK);
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
   const data = JSON.parse(stdout.text());
   assert.deepEqual(data.closedWithMissingEvidence, [{ number: 2, missing: ['acceptance criteria'] }]);
 });

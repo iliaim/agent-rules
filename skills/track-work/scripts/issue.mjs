@@ -1236,7 +1236,7 @@ function cmdClose(args, flags, deps) {
         'add --success "..." or --deferred-to <Verify issue>'));
       return EXIT_CODES.INCOMPLETE;
     }
-    if (flags.success && hasSuccessSection && !hasDurablePointer(flags.success)) {
+    if (flags.success && !hasDurablePointer(flags.success)) {
       print(deps.stdout, msg('Success check has no durable evidence pointer',
         'a free-text assertion cannot be checked later',
         'include the check URL or linked issue in --success, or defer it to a Verify issue'));
@@ -1529,7 +1529,7 @@ function cmdReport(args, flags, deps) {
 
   if (flags.json) {
     print(deps.stdout, JSON.stringify(data, null, 2));
-    return truncated.size ? EXIT_CODES.INCOMPLETE : EXIT_CODES.OK;
+    return truncated.size || acGaps.length || badEvidence.length ? EXIT_CODES.INCOMPLETE : EXIT_CODES.OK;
   }
 
   const list = (nums) => (nums.length ? ' — ' + nums.map((x) => '#' + x).join(' ') : '');
@@ -1550,7 +1550,7 @@ function cmdReport(args, flags, deps) {
   print(deps.stdout, `Legacy trackers present: ${legacyFound.length ? legacyFound.join(', ') + ' — migrate or retire' : 'none'}`);
   if (truncated.size) print(deps.stdout, `Note: some sections were incomplete or truncated${calls >= REPORT_API_CALL_CAP ? ' (API call cap reached)' : ''}: ${[...truncated].join('; ')}`);
 
-  return truncated.size ? EXIT_CODES.INCOMPLETE : EXIT_CODES.OK;
+  return truncated.size || acGaps.length || badEvidence.length ? EXIT_CODES.INCOMPLETE : EXIT_CODES.OK;
 }
 
 function cmdSetup(args, flags, deps) {
