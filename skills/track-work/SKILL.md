@@ -303,7 +303,9 @@ did not land, then start a fresh `new` command without the key. A failed reconci
 incomplete and files nothing; a search response whose `total_count` exceeds its returned item count is
 also incomplete, because a truncated result cannot establish a unique match.
 
-close --duplicate-of first validates that the duplicate target is a real, identity-matching issue in
+Closure retries use the exact structured closure record for the same mode, target and key in the
+current reopen epoch; an incidental comment or an older closure marker is not enough. `close
+--duplicate-of` first validates that the duplicate target is a real, identity-matching issue in
 the same repository, then records a closure marker before the remote close so an ambiguous close can
 be reconciled by the exact duplicate target. If the issue is already closed without that marker, the
 helper fails closed rather than assuming the duplicate close succeeded.
