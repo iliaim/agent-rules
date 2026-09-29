@@ -39,10 +39,32 @@ function isCmd(args, ...prefix) {
 // routes: array of [predicate(args) => bool, response | (args,opts) => response]
 function routerGh(routes) {
   const calls = [];
+  const normalizeIssueSearchFixture = (args, result) => {
+    if (!isCmd(args, 'api') || !String(args[1] || '').includes('search/issues?q=')
+      || !String(args[1] || '').includes('state%3A') || result?.status !== 0) return result;
+    try {
+      const parsed = JSON.parse(result.stdout || '');
+      if (!Array.isArray(parsed) || !parsed.every(Array.isArray)) return result;
+      const totalCount = parsed.reduce((total, items) => total + items.length, 0);
+      return {
+        ...result,
+        stdout: JSON.stringify(parsed.map((items) => ({
+          incomplete_results: false,
+          total_count: totalCount,
+          items,
+        }))),
+      };
+    } catch {
+      return result;
+    }
+  };
   const fn = (args, opts) => {
     calls.push(args);
     for (const [pred, resp] of routes) {
-      if (pred(args)) return typeof resp === 'function' ? resp(args, opts) : resp;
+      if (pred(args)) {
+        const result = typeof resp === 'function' ? resp(args, opts) : resp;
+        return normalizeIssueSearchFixture(args, result);
+      }
     }
     throw new Error(`No gh route matched: gh ${args.map(String).join(' ')}`);
   };

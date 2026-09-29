@@ -194,9 +194,7 @@ function readIssueSearch(result, label, { closed = false, repo } = {}) {
   if (!Array.isArray(parsed.value)) {
     return { ok: false, reason: `${label}: expected slurped search envelopes` };
   }
-  const pages = parsed.value.every(Array.isArray)
-    ? parsed.value.map((items) => ({ items, total_count: items.length, incomplete_results: false }))
-    : parsed.value;
+  const pages = parsed.value;
   if (pages.some((page) => !isRecord(page))) {
     return { ok: false, reason: `${label}: expected slurped search envelopes` };
   }
@@ -208,8 +206,11 @@ function readIssueSearch(result, label, { closed = false, repo } = {}) {
     return { ok: false, reason: `${label}: malformed search envelope` };
   }
   const expectedCount = pages[0]?.total_count ?? 0;
+  if (pages.some((page) => page.total_count !== expectedCount)) {
+    return { ok: false, reason: `${label}: search page totals disagree` };
+  }
   const items = pages.flatMap((page) => page.items);
-  if (expectedCount > items.length) {
+  if (expectedCount !== items.length) {
     return { ok: false, reason: `${label}: search result is truncated (${items.length} of ${expectedCount} items)` };
   }
   const invalid = items.findIndex((item) => !isIssueListItem(item, { closed, repo })
