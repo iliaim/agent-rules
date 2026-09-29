@@ -84,7 +84,7 @@ const LEGACY_TRACKER_PATHS = [
 const DEFAULT_SETTINGS = { openIssueBudget: 100, automationTitlePrefixes: [], staleClaimDays: 3 };
 const VALUE_FLAGS = new Set([
   '--parent', '--blocked-by', '--priority', '--body-file', '--repo',
-  '--done', '--deferred-to', '--why', '--duplicate-of', '--as', '--success',
+  '--done', '--deferred-to', '--why', '--duplicate-of', '--as', '--success', '--reconcile-key',
 ]);
 const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned']);
 const REPORT_API_CALL_CAP = 60;
@@ -1126,6 +1126,12 @@ function cmdNew(args, flags, deps) {
       'pass --priority P0 or --priority P1');
     return EXIT_CODES.USAGE_ERROR;
   }
+  if (flags['reconcile-key'] !== undefined && !/^[A-Za-z0-9-]{16,128}$/.test(flags['reconcile-key'])) {
+    printUsage(deps, `--reconcile-key '${flags['reconcile-key']}' is not a valid submission key`,
+      'an ambiguous create can only be reconciled with the exact key printed by the failed run',
+      'copy the full Reconciliation key and pass it as --reconcile-key');
+    return EXIT_CODES.USAGE_ERROR;
+  }
   if (flags.parent !== undefined && !isNumeric(flags.parent)) {
     printUsage(deps, `--parent '${flags.parent}' is not a valid issue number`, 'a parent link needs a numeric issue number',
       'pass --parent <N>');
@@ -1148,6 +1154,28 @@ function cmdNew(args, flags, deps) {
   if (kindDef.titlePrefix) {
     const already = finalTitle.slice(0, kindDef.titlePrefix.length).toLowerCase() === kindDef.titlePrefix.toLowerCase();
     if (!already) finalTitle = kindDef.titlePrefix + finalTitle;
+  }
+
+  let submissionKey = flags['reconcile-key'] || randomUUID();
+  if (flags['reconcile-key']) {
+    const reconcileArgs = ['api', '-X', 'GET', 'search/issues', '-f', `q=repo:${repo} is:issue in:body "track-work submission-key: ${submissionKey}"`, '-f', 'per_page=5'];
+    const reconciled = deps.gh(reconcileArgs);
+    if (!processSucceeded(reconciled)) {
+      reportGhFailure(deps, reconcileArgs, reconciled);
+      print(deps.stdout, 'Reconciliation search failed; no new issue was filed. Repair the GitHub read and retry the reconciliation key.');
+      return EXIT_CODES.INCOMPLETE;
+    }
+    const parsedReconciliation = readObject(reconciled, 'submission-key reconciliation', (value) => isRecord(value)
+      && Array.isArray(value.items) && value.items.every(isDuplicateSearch));
+    if (!parsedReconciliation.ok) {
+      print(deps.stderr, msg('submission-key reconciliation returned incomplete data', parsedReconciliation.reason, 'repair the GitHub response before retrying'));
+      return EXIT_CODES.INCOMPLETE;
+    }
+    if (parsedReconciliation.value.items.length) {
+      const existing = parsedReconciliation.value.items[0];
+      print(deps.stdout, `Reconciled existing issue #${existing.number}: ${existing.title}`);
+      return mutationAuditResult(deps, repo, settings);
+    }
   }
 
   const dupArgs = ['api', '-X', 'GET', 'search/issues', '-f', `q=${duplicateQuery(repo, finalTitle)}`, '-f', 'per_page=5'];
@@ -1202,7 +1230,6 @@ function cmdNew(args, flags, deps) {
   if (duplicates.length) {
     finalBody = finalBody.replace(/\s*$/, '') + `\n\nPossible duplicates: ${duplicates.map((d) => '#' + d.number).join(' ')}\n`;
   }
-  const submissionKey = randomUUID();
   finalBody = finalBody.replace(/\s*$/, '') + `\n\n<!-- track-work submission-key: ${submissionKey} -->\n`;
   const createBodyPath = join(deps.tmpdir(), `track-work-${kind}-create-${deps.now().getTime()}.md`);
   deps.fs.writeFileSync(createBodyPath, finalBody);
@@ -1222,7 +1249,7 @@ function cmdNew(args, flags, deps) {
 
   const created = execMutation(deps, createArgs);
   if (!created.ok) {
-    print(deps.stdout, `Reconciliation key: ${submissionKey} (search the issue body for this key before retrying)`);
+    print(deps.stdout, `Reconciliation key: ${submissionKey} (retry only with --reconcile-key ${submissionKey}; it will search before creating)`);
     return created.code;
   }
   try { deps.fs.unlinkSync(createBodyPath); } catch { /* best effort cleanup */ }
@@ -2176,7 +2203,7 @@ function printHelp(deps) {
     'issue.mjs — zero-dependency GitHub issue CLI for the track-work skill.',
     '',
     'Commands:',
-    '  new <kind> "<title>" [--parent N] [--blocked-by N,M] [--priority P0|P1] [--body-file F] [--dry-run] [--repo O/R]',
+    '  new <kind> "<title>" [--parent N] [--blocked-by N,M] [--priority P0|P1] [--body-file F] [--reconcile-key K] [--dry-run] [--repo O/R]',
     '  claim <N> [--as "<identity>"] [--dry-run] [--repo O/R]',
     '  log <N> <finding|handoff|verified|blocked> "<text>" [--dry-run] [--repo O/R]',
     '  close <N> --done "<text>" [--success "<text>"] [--deferred-to M] [--dry-run] [--repo O/R]',

@@ -420,6 +420,24 @@ test('new: an ambiguous create result refuses an automatic retry', async () => {
   const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
   assert.equal(code, EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
   assert.match(stdout.text(), /ambiguous; do not retry/);
+  assert.match(stdout.text(), /--reconcile-key/);
+});
+
+test('new: an explicit reconciliation key finds an already-filed issue without creating another', async () => {
+  const key = '11111111-1111-4111-8111-111111111111';
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes(`track-work submission-key: ${key}`)),
+        okJson({ items: [{ number: 77, title: 'Bug: Odds broken', state: 'open' }] })],
+      zeroBacklog,
+      [(a) => isCmd(a, 'issue', 'create'), () => { throw new Error('reconciliation must prevent a second create'); }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--reconcile-key', key], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Reconciled existing issue #77/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
 });
 
 test('new: a 404-style gh failure hints at the issue number and --repo', async () => {

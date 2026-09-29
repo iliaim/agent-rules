@@ -284,6 +284,10 @@ means the remote mutation outcome is ambiguous or a multi-write close is partial
 and reconcile the issue before any retry. The helper applies the same open-state preflight to every
 close mode, so an externally closed issue receives no new closure comment.
 
+For an ambiguous `new`, retry only with the exact printed `--reconcile-key`; the helper searches for
+that hidden submission marker first and returns the existing issue without filing another one when it
+is found. A failed reconciliation read is incomplete and files nothing.
+
 `setup` (once per repo) creates the missing labels and copies the templates into
 `.github/ISSUE_TEMPLATE/`; it never renames, deletes or overwrites anything. The copied files are new
 and untracked, so run it on a branch and deliver them through the repo's normal PR process. From then
