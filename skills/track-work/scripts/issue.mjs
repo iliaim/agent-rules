@@ -413,7 +413,7 @@ function positivelyReferencesIssue(title, body, issueNumber, repo) {
     && !issueUrlReferences(text).some((ref) => ref.host === 'github.com' && ref.repo === repo.toLowerCase() && ref.number === issueNumber)) {
     return false;
   }
-  return !new RegExp(`(?:unrelated(?:\\s+to)?|does\\s+not|doesn't)\\s+(?:fix|close|resolve|address)?\\s*#${issueNumber}\\b`, 'i').test(text);
+  return !new RegExp(`(?:unrelated(?:\\s+to)?|does\\s+not|doesn't|not)(?:\\s+\\w+){0,6}\\s+#${issueNumber}\\b`, 'i').test(text);
 }
 
 function deterministicClosureKey(repo, number, flags) {
@@ -826,6 +826,9 @@ function hasExternalDurablePointer(text, issueNumber, repo = null) {
 
 function validateIssuePointers(repo, issueNumber, text, deps, request = deps.gh) {
   if (!hasExternalDurablePointer(text, issueNumber, repo)) return { ok: false, reason: 'self-reference' };
+  if (issueUrlReferences(text).some((ref) => ref.host === 'github.com' && ref.repo !== repo.toLowerCase())) {
+    return { ok: false, reason: 'external-repository' };
+  }
   const numbers = new Set(issueNumberReferences(text));
   for (const ref of issueUrlReferences(text)) {
     if (ref.host === 'github.com' && ref.repo === repo.toLowerCase()) numbers.add(ref.number);
@@ -834,6 +837,7 @@ function validateIssuePointers(repo, issueNumber, text, deps, request = deps.gh)
   for (const number of numbers) {
     const args = ['api', `repos/${repo}/issues/${number}`];
     const result = request(args);
+    if (result?.cap) return { ok: false, reason: 'cap' };
     if (!processSucceeded(result)) return { ok: false, reason: 'unavailable' };
     const parsed = readObject(result, `evidence issue #${number}`, isIssueDetail);
     if (!parsed.ok) return { ok: false, reason: 'invalid' };
@@ -845,7 +849,10 @@ function pullRequestReferences(text) {
   const refs = [];
   const re = /https?:\/\/([^/\s]+)\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)\b/gi;
   let match;
-  while ((match = re.exec(String(text)))) refs.push({ host: match[1].toLowerCase(), repo: match[2].toLowerCase(), number: match[3] });
+  while ((match = re.exec(String(text)))) {
+    const host = match[1].toLowerCase();
+    refs.push({ host: host === 'www.github.com' ? 'github.com' : host, repo: match[2].toLowerCase(), number: match[3] });
+  }
   return refs;
 }
 
@@ -1824,6 +1831,7 @@ function cmdReport(args, flags, deps) {
   let calls = 0;
   const truncated = new Set();
   const callGh = (cmdArgs) => {
+    if (calls >= REPORT_API_CALL_CAP) return { status: 1, stdout: '', stderr: 'report API call cap reached', cap: true };
     calls++;
     return deps.gh(cmdArgs);
   };
@@ -1961,7 +1969,11 @@ function cmdReport(args, flags, deps) {
     const issueGap = missing.length ? { number: issue.number, missing: [...missing] } : null;
     if (issueGap) acGaps.push(issueGap);
 
-    const validateSuccessPointer = (text) => validateIssuePointers(repo, issue.number, text, deps, callGh);
+    const validateSuccessPointer = (text) => {
+      const result = validateIssuePointers(repo, issue.number, text, deps, callGh);
+      if (result.reason === 'cap') truncated.add('closed-as-done review');
+      return result;
+    };
     if (requiresSuccessCriteria && !hasSuccessEvidence(evidenceComments, issue.number, repo, validateSuccessPointer)) {
       const deferredNumber = deferredVerifyNumber(evidenceComments);
       let deferredValid = false;
