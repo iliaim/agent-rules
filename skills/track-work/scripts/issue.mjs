@@ -409,11 +409,16 @@ function validatePullRequestPointers(repo, issueNumber, text, deps) {
 
 function positivelyReferencesIssue(title, body, issueNumber, repo) {
   const text = `${title}\n${body}`;
-  if (!new RegExp(`#${issueNumber}\\b`).test(text)
-    && !issueUrlReferences(text).some((ref) => ref.host === 'github.com' && ref.repo === repo.toLowerCase() && ref.number === issueNumber)) {
-    return false;
+  const escapedRepo = repo.split('/').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\/');
+  const target = `(?:#${issueNumber}\\b|https?:\\/\\/(?:www\\.)?github\\.com\\/${escapedRepo}\\/issues\\/${issueNumber}\\b|https?:\\/\\/api\\.github\\.com\\/repos\\/${escapedRepo}\\/issues\\/${issueNumber}\\b)`;
+  if (!new RegExp(target, 'i').test(text)) return false;
+  const references = new RegExp(target, 'gi');
+  let match;
+  while ((match = references.exec(text))) {
+    const before = text.slice(Math.max(0, match.index - 120), match.index);
+    if (/(?:unrelated(?:\s+to)?|does\s+not|doesn't|do\s+not|not)(?:\s+\w+){0,6}\s*$/i.test(before)) return false;
   }
-  return !new RegExp(`(?:unrelated(?:\\s+to)?|does\\s+not|doesn't|not)(?:\\s+\\w+){0,6}\\s+#${issueNumber}\\b`, 'i').test(text);
+  return true;
 }
 
 function deterministicClosureKey(repo, number, flags) {

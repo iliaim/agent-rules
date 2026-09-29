@@ -1521,9 +1521,10 @@ test('report: a merged PR that negates an issue reference does not prove deliver
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
       { body: `Log · verified: AC1 ✔ PR proof passed https://github.com/${REPO}/pull/10`, created_at: '2026-09-23T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/42#issuecomment-10' },
     ])],
-    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/10`, okJson({ merged_at: '2026-09-23T00:00:00Z', title: 'Unrelated change', body: 'This does not address issue #42.' })],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/10`, okJson({ merged_at: '2026-09-23T00:00:00Z', title: 'Unrelated change', body: `This does not address issue https://github.com/${REPO}/issues/42.` })],
   ]);
-  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  const code = await run(['report', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /PR #10: does not reference #42/);
 });
 
