@@ -918,7 +918,7 @@ function closeDeps({ issueBody, comments, deferredIssue, issueState = 'open', is
   }));
   return makeDeps({
     gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: issueState, title: issueTitle, labels: issueLabels, body: issueBody, events_url: `https://api.github.com/repos/${REPO}/issues/7/events`, timeline_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: issueState, title: issueTitle, labels: issueLabels, body: issueBody, ...(issueState === 'closed' ? { closed_at: '2026-09-25T12:00:00Z' } : {}), events_url: `https://api.github.com/repos/${REPO}/issues/7/events`, timeline_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` })],
       [(a) => isCmd(a, 'api') && a[1].includes('/issues/7/timeline'), okJson(events || [])],
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99`, okJson(verify)],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson(comments)],
@@ -2229,6 +2229,7 @@ test('close: reconciles done and not-planned closures after the final close appl
         title: 'Bug: test issue',
         labels: [{ name: 'type:bug' }],
         body: CLOSE_BODY,
+        closed_at: '2026-09-25T12:02:00Z',
         events_url: 'https://api.github.com/repos/' + REPO + '/issues/7/timeline',
       })],
       [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
@@ -2299,6 +2300,33 @@ test('close: forged evidence does not reconcile an already-closed issue', async 
   assert.match(stdout.text(), /refusing to append closure evidence/);
 });
 
+test('close: deferred none-recorded reconciliation validates the Verify target', async () => {
+  const { deps, stdout } = closeDeps({
+    issueState: 'closed',
+    issueBody: `${CLOSE_BODY}\n## Success criteria\nThe production page passes.\n`,
+    deferredIssue: {
+      number: 99,
+      state: 'open',
+      title: 'Task: not a Verify issue',
+      body: 'not a valid transfer',
+      parent: { number: 7, html_url: `https://github.com/${REPO}/issues/7`, url: `https://api.github.com/repos/${REPO}/issues/7` },
+    },
+    comments: [{ body: 'Done: shipped\nEvidence: none recorded\nClosure key: caab6fd6285cbfba\nVerification deferred to #99', created_at: '2026-09-25T11:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-9` }],
+  });
+  assert.equal(await run(['close', '7', '--done', 'shipped', '--deferred-to', '99', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /not a valid transfer target/);
+});
+
+test('close: a post-close closure comment cannot reconcile an already-closed issue', async () => {
+  const { deps, stdout } = closeDeps({
+    issueState: 'closed',
+    issueBody: CLOSE_BODY,
+    comments: [{ body: 'Done: shipped the fix\nEvidence: release proof https://example.com/release\nClosure key: a50d317e911624b7', created_at: '2026-09-25T12:01:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-9` }],
+  });
+  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /refusing to append closure evidence/);
+});
+
 test('close: changed success evidence is not treated as the same closure retry', async () => {
   const { deps } = closeDeps({
     issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n\n## Success criteria\nThe live page passes.\n',
@@ -2325,6 +2353,7 @@ test('close --duplicate-of: retry reconciles an ambiguous close marker without d
       title: 'duplicate candidate',
       labels: [],
       body: '',
+      closed_at: '2026-09-25T12:02:00Z',
       events_url: 'https://api.github.com/repos/' + REPO + '/issues/7/timeline',
     })],
     [(a) => isCmd(a, 'api') && a[1] === 'repos/' + REPO + '/issues/42', okJson({ state: 'open', title: 'canonical issue', labels: [], body: '', events_url: 'https://api.github.com/repos/' + REPO + '/issues/42/timeline' })],
@@ -2614,7 +2643,7 @@ test('report: an older success cannot survive a newer failed closure', async () 
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/47/comments`, okJson([
       { body: 'Log · verified: AC1 ✔ scenario passed https://example.com/ac1', created_at: '2026-09-23T00:00:00Z', html_url: `https://github.com/${REPO}/issues/47#issuecomment-1` },
       { body: 'Done: shipped\nEvidence: release proof https://example.com/release\nSuccess check: production page passed https://example.com/check\nClosure key: 42bc596e00deea94', created_at: '2026-09-23T12:00:00Z', html_url: `https://github.com/${REPO}/issues/47#issuecomment-2` },
-      { body: 'done: shipped\nEvidence: release failed https://example.com/release\nSuccess check: production page passed https://example.com/check\nClosure key: 42bc596e00deea94', created_at: '2026-09-23T23:00:00Z', html_url: `https://github.com/${REPO}/issues/47#issuecomment-3` },
+      { body: 'done: shipped\nEvidence: release failed https://example.com/release\nSuccess check: production page passed https://example.com/check\nClosure key: 42bc596e00deea94', created_at: '2026-09-23T12:00:00Z', html_url: `https://github.com/${REPO}/issues/47#issuecomment-3` },
     ])],
   ]);
   assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
@@ -2640,7 +2669,7 @@ test('report: duplicate or mixed-case closure markers fail closed', async () => 
     [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/48/timeline`, okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/48/comments`, okJson([
       { body: 'Log · verified: AC1 ✔ scenario passed https://example.com/ac1', created_at: '2026-09-23T00:00:00Z', html_url: `https://github.com/${REPO}/issues/48#issuecomment-1` },
-      { body: 'Done: shipped\nEvidence: release proof https://example.com/release\nSuccess check: production page passed https://example.com/check\nsuccess check: production page passed https://example.com/check\nClosure key: b6668a95137defc6', created_at: '2026-09-23T12:00:00Z', html_url: `https://github.com/${REPO}/issues/48#issuecomment-2` },
+      { body: 'Done: shipped\nDone: duplicate\nEvidence: release proof https://example.com/release\nSuccess check: production page passed https://example.com/check\nsuccess check: production page passed https://example.com/check\nClosure key: b6668a95137defc6', created_at: '2026-09-23T12:00:00Z', html_url: `https://github.com/${REPO}/issues/48#issuecomment-2` },
     ])],
   ]);
   assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
@@ -2667,6 +2696,7 @@ test('report: a deferred Verify may close later when its terminal result passes'
     body: '## What to confirm\nSuccess criteria for #7: odds page loads correctly\n\n## Check when\n2026-10-01\n\n## How to check\nOpen https://example.com/deployed and record pass, fail or inconclusive.\n',
     parent: { number: 7, html_url: `https://github.com/${REPO}/issues/7`, url: `https://api.github.com/repos/${REPO}/issues/7` },
   };
+  const childComment = { body: 'Done: pass: production check passed https://example.com/proof\nEvidence: canonical live check https://example.com/proof\nClosure key: 50a16cbb6a4359cc', created_at: '2026-09-30T12:00:00Z', html_url: `https://github.com/${REPO}/issues/99#issuecomment-3` };
   const { deps, stdout } = reportDeps({ closed: [parent] });
   deps.gh = routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
@@ -2678,11 +2708,12 @@ test('report: a deferred Verify may close later when its terminal result passes'
     ])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99`, () => okJson(verify)],
     [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/99/timeline`, okJson([])],
-    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99/comments`, okJson([
-      { body: 'Done: pass: production check passed https://example.com/proof\nEvidence: canonical live check https://example.com/proof\nClosure key: 50a16cbb6a4359cc', created_at: '2026-09-30T12:00:00Z', html_url: `https://github.com/${REPO}/issues/99#issuecomment-3` },
-    ])],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99/comments`, () => okJson([childComment])],
   ]);
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
+  childComment.html_url = 'https://github.com/other/widgets/issues/99#issuecomment-3';
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
+  childComment.html_url = `https://github.com/${REPO}/issues/99#issuecomment-3`;
   delete verify.closed_at;
   assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
 });

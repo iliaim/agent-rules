@@ -537,7 +537,8 @@ function parseDoneClosure(comment, issueNumber, repo) {
   const body = comment.body || '';
   const lines = body.split(/\r?\n/);
   const doneMatch = lines[0]?.match(/^Done:\s*(.+)$/);
-  if (!doneMatch) return { ok: false };
+  const doneMarkers = lines.filter((line) => /^Done:/i.test(line));
+  if (!doneMatch || doneMarkers.length !== 1) return { ok: false };
   const successMarkers = lines.filter((line) => /^Success check:/i.test(line));
   const deferredMarkers = lines.filter((line) => /^Verification deferred to #/i.test(line));
   const keyMarkers = lines.filter((line) => /^Closure key:/i.test(line));
@@ -1004,9 +1005,7 @@ function pullRequestReferences(text) {
 }
 
 function hasSuccessEvidence(comments, issueNumber = null, repo = null, validatePointer = () => ({ ok: true })) {
-  const closure = [...comments]
-    .filter((comment) => /^Done:\s*/i.test(comment.body || ''))
-    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+  const closure = newestComment(comments, (comment) => /^Done:\s*/i.test(comment.body || ''));
   if (!closure || issueNumber === null || !repo) return false;
   const parsed = parseDoneClosure(closure, issueNumber, repo);
   const line = parsed.success;
@@ -1017,24 +1016,19 @@ function hasSuccessEvidence(comments, issueNumber = null, repo = null, validateP
 }
 
 function deferredVerifyNumber(comments, issueNumber, repo) {
-  const closures = comments
-    .filter((comment) => /^Done:\s/i.test(comment.body || ''))
-    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
-  for (const comment of closures) {
-    const parsed = parseDoneClosure(comment, issueNumber, repo);
-    return parsed.ok ? parsed.deferredTo : null;
-  }
-  return null;
+  const closure = newestComment(comments, (comment) => /^Done:\s/i.test(comment.body || ''));
+  if (!closure) return null;
+  const parsed = parseDoneClosure(closure, issueNumber, repo);
+  return parsed.ok ? parsed.deferredTo : null;
 }
 
 function verifyClosureEvidence(comments, issueNumber, repo, callGh, { requirePass = false, requireClosureMarker = false } = {}) {
-  const closure = [...comments]
-    .filter((comment) => /^Done:\s*/i.test(comment.body || ''))
-    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+  const closure = newestComment(comments, (comment) => /^Done:\s*/i.test(comment.body || ''));
   if (!closure) return { status: 'missing' };
   const parsedClosure = parseDoneClosure(closure, issueNumber, repo);
   if (!parsedClosure.ok) return { status: 'missing' };
-  if (requireClosureMarker && !(isHttpUrl(closure.html_url) && /(^|\n)Closure key:\s*[0-9a-f]{16}\s*(?:\n|$)/i.test(closure.body || ''))) {
+  if (requireClosureMarker && !(isCanonicalIssueCommentUrl(closure.html_url, repo, issueNumber)
+    && /(^|\n)Closure key:\s*[0-9a-f]{16}\s*(?:\n|$)/i.test(closure.body || ''))) {
     return { status: 'missing' };
   }
   const result = (closure.body || '').match(/^Done:\s*(pass|fail|inconclusive)\s*[:\-–—]\s*([^\n]+)(?:\n|$)/i);
@@ -1087,6 +1081,44 @@ function evidenceAfterEpoch(comments, epoch, until = Infinity) {
   });
 }
 
+function commentNumericId(comment) {
+  if (Number.isInteger(comment?.id)) return comment.id;
+  const match = String(comment?.html_url || '').match(/#issuecomment-(\d+)$/);
+  return match ? Number(match[1]) : null;
+}
+
+function newestComment(comments, predicate = () => true) {
+  return comments
+    .map((comment, index) => ({ comment, index, time: Date.parse(comment.created_at), id: commentNumericId(comment) }))
+    .filter(({ comment }) => predicate(comment))
+    .sort((a, b) => {
+      if (b.time !== a.time) return b.time - a.time;
+      if (a.id !== null && b.id !== null && b.id !== a.id) return b.id - a.id;
+      return b.index - a.index;
+    })[0]?.comment || null;
+}
+
+function latestClosureForFlags(comments, flags) {
+  return newestComment(comments, (comment) => {
+    if (flags.done !== undefined) return /^Done:\s*/i.test(comment.body || '');
+    if (flags['not-planned']) return /^Closed as not planned:/i.test(comment.body || '');
+    return /^Closed as duplicate of #/i.test(comment.body || '');
+  });
+}
+
+function isCanonicalIssueCommentUrl(value, repo, issueNumber) {
+  if (!isHttpUrl(value)) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:'
+      && url.hostname.toLowerCase() === 'github.com'
+      && url.pathname.toLowerCase() === `/${repo}/issues/${issueNumber}`
+      && /^#issuecomment-\d+$/.test(url.hash);
+  } catch {
+    return false;
+  }
+}
+
 function isValidDeferredVerify(issue, repo, parentNumber, successText) {
   if (!issue || !['open', 'closed'].includes(issue.state) || !/^Verify:\s+/i.test(issue.title || '')) return false;
   if (!deferredParentMatches(issue, repo, parentNumber)) return false;
@@ -1101,6 +1133,19 @@ function isValidDeferredVerify(issue, repo, parentNumber, successText) {
     || !/\binconclusive\b/i.test(sections['How to check'])) return false;
   if (!hasConcreteCheckInstruction(sections['How to check'])) return false;
   return new RegExp(`(?:#${parentNumber}(?:\\D|$)|/issues/${parentNumber}(?:\\D|$))`).test(body);
+}
+
+function isValidDeferredClosureTarget(issue, repo, parentNumber) {
+  if (!issue || !['open', 'closed'].includes(issue.state) || !/^Verify:\s+/i.test(issue.title || '')) return false;
+  if (!deferredParentMatches(issue, repo, parentNumber)) return false;
+  const sections = parseSections(issue.body || '');
+  if (['What to confirm', 'Check when', 'How to check'].some((heading) => isEmptyOrPlaceholder(sections[heading]))) return false;
+  const howToCheck = sections['How to check'] || '';
+  if (!/\bpass(?:ed)?\b/i.test(howToCheck)
+    || !/\bfail(?:ed)?\b/i.test(howToCheck)
+    || !/\binconclusive\b/i.test(howToCheck)
+    || !hasConcreteCheckInstruction(howToCheck)) return false;
+  return new RegExp(`(?:#${parentNumber}(?:\\D|$)|/issues/${parentNumber}(?:\\D|$))`).test(issue.body || '');
 }
 
 function extractVerifiedEvidence(comments) {
@@ -1797,8 +1842,29 @@ function cmdClose(args, flags, deps) {
     }
     const reopen = latestReopenTime(issue, deps, deps.gh, repo);
     if (!reopen.ok) return EXIT_CODES.INCOMPLETE;
-    const currentEpochComments = evidenceAfterEpoch(parsedComments.value, reopen.time);
-    if (currentEpochComments.some((comment) => closureCommentMatches(comment, flags, closureKey, repo, n))) {
+    const currentEpochComments = evidenceAfterEpoch(parsedComments.value, reopen.time, Date.parse(issue.closed_at));
+    const latestClosure = newestComment(currentEpochComments, (comment) => {
+      if (flags.done !== undefined) return /^Done:\s*/i.test(comment.body || '');
+      if (flags['not-planned']) return /^Closed as not planned:/i.test(comment.body || '');
+      return /^Closed as duplicate of #/i.test(comment.body || '');
+    });
+    if (latestClosure && closureCommentMatches(latestClosure, flags, closureKey, repo, n)) {
+      if (flags['deferred-to'] !== undefined) {
+        const deferredResult = deps.gh(['api', `repos/${repo}/issues/${flags['deferred-to']}`]);
+        if (!processSucceeded(deferredResult)) {
+          reportGhFailure(deps, ['api', `repos/${repo}/issues/${flags['deferred-to']}`], deferredResult);
+          return EXIT_CODES.GH_FAILURE;
+        }
+        const deferredParsed = readIssueFor(repo, Number(flags['deferred-to']), deferredResult, 'deferred Verify issue');
+        if (!deferredParsed.ok || !isValidDeferredClosureTarget(deferredParsed.value, repo, n)) {
+          print(deps.stdout, msg(
+            `deferred Verify #${flags['deferred-to']} is not a valid transfer target`,
+            'an exact closure marker cannot substitute for a canonical, linked Verify issue',
+            'repair the Verify issue or reopen the parent before retrying'
+          ));
+          return EXIT_CODES.INCOMPLETE;
+        }
+      }
       print(deps.stdout, 'Reconciled closure for #' + n + '.');
       return mutationAuditResult(deps, repo, settings);
     }
@@ -2008,7 +2074,8 @@ function cmdClose(args, flags, deps) {
     let closingBody = `Done: ${flags.done}\nEvidence: ${evidenceLine}\nClosure key: ${closureKey}`;
     if (flags.success) closingBody += `\nSuccess check: ${flags.success}`;
     if (flags['deferred-to'] !== undefined) closingBody += `\nVerification deferred to #${flags['deferred-to']}`;
-    const existingClosure = evidenceComments.some((comment) => closureCommentMatches(comment, flags, closureKey, repo, n));
+    const latestClosure = latestClosureForFlags(evidenceComments, flags);
+    const existingClosure = latestClosure && closureCommentMatches(latestClosure, flags, closureKey, repo, n);
     if (!existingClosure) writeCommands.push(['issue', 'comment', String(n), '--repo', repo, '--body', closingBody]);
     writeCommands.push(['issue', 'close', String(n), '--repo', repo, '--reason', 'completed']);
   } else if (flags['not-planned']) {
@@ -2027,7 +2094,8 @@ function cmdClose(args, flags, deps) {
     const reopen = latestReopenTime(issue, deps, deps.gh, repo);
     if (!reopen.ok) return EXIT_CODES.INCOMPLETE;
     const currentEpochComments = evidenceAfterEpoch(parsedComments.value, reopen.time);
-    const existingClosure = currentEpochComments.some((comment) => closureCommentMatches(comment, flags, closureKey, repo, n));
+    const latestClosure = latestClosureForFlags(currentEpochComments, flags);
+    const existingClosure = latestClosure && closureCommentMatches(latestClosure, flags, closureKey, repo, n);
     if (!existingClosure) writeCommands.push(['issue', 'comment', String(n), '--repo', repo, '--body', closingBody]);
     writeCommands.push(['issue', 'close', String(n), '--repo', repo, '--reason', 'not planned']);
   } else {
@@ -2046,7 +2114,8 @@ function cmdClose(args, flags, deps) {
     const reopen = latestReopenTime(issue, deps, deps.gh, repo);
     if (!reopen.ok) return EXIT_CODES.INCOMPLETE;
     const currentEpochComments = evidenceAfterEpoch(parsedComments.value, reopen.time);
-    const existingClosure = currentEpochComments.some((comment) => closureCommentMatches(comment, flags, closureKey, repo, n));
+    const latestClosure = latestClosureForFlags(currentEpochComments, flags);
+    const existingClosure = latestClosure && closureCommentMatches(latestClosure, flags, closureKey, repo, n);
     if (!existingClosure) writeCommands.push(['issue', 'comment', String(n), '--repo', repo, '--body', closingBody]);
     writeCommands.push(['issue', 'close', String(n), '--repo', repo, '--duplicate-of', flags['duplicate-of']]);
   }
