@@ -25,7 +25,7 @@
 // network access and no real `gh` or `git` calls happen in tests.
 
 import { spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import * as nodeFs from 'node:fs';
 import * as os from 'node:os';
 import { join, dirname, basename, parse as parsePath } from 'node:path';
@@ -378,6 +378,13 @@ function execMutation(deps, args) {
   return { ok: false, result, code: EXIT_CODES.MUTATION_RECONCILE_REQUIRED };
 }
 
+function deterministicClosureKey(repo, number, flags) {
+  const mode = flags.done !== undefined ? `done:${flags.done}`
+    : flags['not-planned'] ? `not-planned:${flags.why}`
+      : `duplicate-of:${flags['duplicate-of']}`;
+  return createHash('sha256').update(`${repo}\0${number}\0${mode}`).digest('hex').slice(0, 16);
+}
+
 function resolveRepo(flags, deps) {
   if (flags.repo) return { ok: true, repo: flags.repo };
   const args = ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'];
@@ -431,6 +438,10 @@ function loadSettingsForRepo(flags, repo, deps, diagnosticStream = deps.stdout) 
       ));
       return { ...DEFAULT_SETTINGS, invalid: true };
     }
+    // An explicit --repo is also the supported way to run outside a checkout. In that case the
+    // current directory cannot authorise its local settings for the target repository, so use only
+    // deterministic built-ins instead of silently applying another repository's budget or filters.
+    if (!localRepo) return { ...DEFAULT_SETTINGS, invalid: false };
   }
   return loadRepoSettings(deps, repoRoot, diagnosticStream);
 }
@@ -748,9 +759,9 @@ function hasDurablePointer(text) {
 
 function pullRequestReferences(text) {
   const refs = [];
-  const re = /https?:\/\/github\.com\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)\b/gi;
+  const re = /https?:\/\/([^/\s]+)\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)\b/gi;
   let match;
-  while ((match = re.exec(String(text)))) refs.push({ repo: match[1].toLowerCase(), number: match[2] });
+  while ((match = re.exec(String(text)))) refs.push({ host: match[1].toLowerCase(), repo: match[2].toLowerCase(), number: match[3] });
   return refs;
 }
 
@@ -770,8 +781,38 @@ function deferredVerifyNumber(comments) {
   return null;
 }
 
-function latestReopenTime(issue, deps, request = deps.gh) {
-  if (!isHttpUrl(issue.events_url)) {
+function verifyClosureEvidence(comments, issueNumber, repo, callGh) {
+  const closure = [...comments]
+    .filter((comment) => /^Done:\s*/i.test(comment.body || ''))
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
+  if (!closure) return { status: 'missing' };
+  const result = (closure.body || '').match(/^Done:\s*(pass|fail|inconclusive)\s*[:\-–—]\s*([^\n]+)(?:\n|$)/i);
+  if (!result || !hasDurablePointer(result[2])) return { status: 'missing' };
+  const referencedIssues = [...result[2].matchAll(/#(\d+)\b/g)]
+    .map((match) => Number(match[1]))
+    .filter((number, index, values) => number !== issueNumber && values.indexOf(number) === index);
+  for (const number of referencedIssues) {
+    const targetResult = callGh(['api', `repos/${repo}/issues/${number}`]);
+    if (!processSucceeded(targetResult)) return { status: 'incomplete' };
+    const target = readObject(targetResult, `Verify evidence issue #${number}`, isIssueDetail);
+    if (!target.ok) return { status: 'incomplete' };
+  }
+  return { status: 'ok' };
+}
+
+function latestReopenTime(issue, deps, request = deps.gh, repo = null) {
+  let timelineIsBound = isHttpUrl(issue.events_url);
+  if (timelineIsBound && repo) {
+    try {
+      const timeline = new URL(issue.events_url);
+      timelineIsBound = timeline.protocol === 'https:'
+        && timeline.hostname === 'api.github.com'
+        && timeline.pathname.toLowerCase() === `/repos/${repo}/issues/${issue.number}/timeline`.toLowerCase();
+    } catch {
+      timelineIsBound = false;
+    }
+  }
+  if (!timelineIsBound) {
     print(deps.stderr, msg('issue lookup omitted the timeline URL', 'reopen history cannot be checked safely', 'retry with a complete GitHub issue response'));
     return { ok: false };
   }
@@ -796,12 +837,13 @@ function latestReopenTime(issue, deps, request = deps.gh) {
 function evidenceAfterEpoch(comments, epoch, until = Infinity) {
   return comments.filter((comment) => {
     const time = Date.parse(comment.created_at);
-    return time > epoch && time <= until;
+    return time > epoch && time < until;
   });
 }
 
 function isValidDeferredVerify(issue, parentNumber, successText) {
   if (!issue || issue.state !== 'open' || !/^Verify:\s+/i.test(issue.title || '')) return false;
+  if (deferredParentNumber(issue) !== parentNumber) return false;
   const body = issue.body || '';
   const sections = parseSections(body);
   for (const heading of ['What to confirm', 'Check when', 'How to check']) {
@@ -931,7 +973,16 @@ function activeClaimStatus(comments) {
   const claims = comments
     .filter((c) => (c.body || '').startsWith('Log · claimed'))
     .filter((c) => new Date(c.created_at).getTime() > lastHandoffTime)
-    .sort((a, b) => new Date(a.created_at) - new Date(b.created_at));
+    .map((comment, index) => ({ comment, index }))
+    .sort((a, b) => {
+      const timeDiff = new Date(a.comment.created_at) - new Date(b.comment.created_at);
+      if (timeDiff) return timeDiff;
+      if (Number.isInteger(a.comment.id) && Number.isInteger(b.comment.id) && a.comment.id !== b.comment.id) {
+        return a.comment.id - b.comment.id;
+      }
+      return a.index - b.index;
+    })
+    .map(({ comment }) => comment);
   if (!claims.length) return null;
   const earliest = claims[0];
   const lastCommentAt = comments.reduce((max, c) => Math.max(max, new Date(c.created_at).getTime()), 0);
@@ -1045,6 +1096,8 @@ function cmdNew(args, flags, deps) {
   if (duplicates.length) {
     finalBody = finalBody.replace(/\s*$/, '') + `\n\nPossible duplicates: ${duplicates.map((d) => '#' + d.number).join(' ')}\n`;
   }
+  const submissionKey = randomUUID();
+  finalBody = finalBody.replace(/\s*$/, '') + `\n\n<!-- track-work submission-key: ${submissionKey} -->\n`;
   const createBodyPath = join(deps.tmpdir(), `track-work-${kind}-create-${deps.now().getTime()}.md`);
   deps.fs.writeFileSync(createBodyPath, finalBody);
 
@@ -1062,7 +1115,10 @@ function cmdNew(args, flags, deps) {
   }
 
   const created = execMutation(deps, createArgs);
-  if (!created.ok) return created.code;
+  if (!created.ok) {
+    print(deps.stdout, `Reconciliation key: ${submissionKey} (search the issue body for this key before retrying)`);
+    return created.code;
+  }
   try { deps.fs.unlinkSync(createBodyPath); } catch { /* best effort cleanup */ }
   print(deps.stdout, created.result.stdout.trim());
   return mutationAuditResult(deps, repo, settings);
@@ -1206,6 +1262,14 @@ function hasConcreteDeferredTarget(text, parentNumber, parentSuccessText) {
   return parentWordSet.size > 0 && sharedWords.length >= Math.min(2, parentWordSet.size);
 }
 
+function deferredParentNumber(issue) {
+  if (Number.isInteger(issue?.parent?.number)) return issue.parent.number;
+  if (Number.isInteger(issue?.parent_issue?.number)) return issue.parent_issue.number;
+  const parentUrl = typeof issue?.parent_issue_url === 'string' ? issue.parent_issue_url : '';
+  const match = parentUrl.match(/\/issues\/(\d+)(?:\D|$)/i);
+  return match ? Number(match[1]) : null;
+}
+
 function isPlaceholderLocator(value) {
   return /^(?:tbd|todo|later|next|future|pending|<[^>]+>|(?:the\s+)?(?:command|check|page|url|target|revision))$/i.test(value.trim());
 }
@@ -1283,6 +1347,7 @@ function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, h
   const problems = [];
   if (!issue || issue.state !== 'open') problems.push('the Verify issue is not open');
   if (!issue || !/^Verify:\s+/i.test(issue.title || '')) problems.push('the issue title does not start with "Verify:"');
+  if (deferredParentNumber(issue) !== parentNumber) problems.push(`the Verify issue is not an actual child of #${parentNumber}`);
   const body = issue?.body || '';
   const sections = parseSections(body);
   for (const heading of ['What to confirm', 'Check when', 'How to check']) {
@@ -1376,7 +1441,7 @@ function cmdClose(args, flags, deps) {
     print(deps.stderr, msg('issue lookup returned incomplete data', parsedIssue.reason, 'repair the GitHub response and retry'));
     return EXIT_CODES.INCOMPLETE;
   }
-  const issue = parsedIssue.value;
+  const issue = { ...parsedIssue.value, number: n };
   if (!isHttpUrl(issue.events_url)) {
     print(deps.stderr, msg('issue lookup omitted the timeline URL', 'reopen history cannot be checked safely', 'retry with a complete GitHub issue response'));
     return EXIT_CODES.INCOMPLETE;
@@ -1386,6 +1451,7 @@ function cmdClose(args, flags, deps) {
     return EXIT_CODES.INCOMPLETE;
   }
   const writeCommands = [];
+  const closureKey = deterministicClosureKey(repo, n, flags);
 
   if (flags.done !== undefined) {
     const sections = parseSections(issue.body || '');
@@ -1434,7 +1500,7 @@ function cmdClose(args, flags, deps) {
       print(deps.stderr, msg('close comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
       return EXIT_CODES.INCOMPLETE;
     }
-    const reopen = latestReopenTime(issue, deps);
+    const reopen = latestReopenTime(issue, deps, deps.gh, repo);
     if (!reopen.ok) return EXIT_CODES.INCOMPLETE;
     const evidenceComments = evidenceAfterEpoch(parsedComments.value, reopen.time);
     const { verifiedACs, verifiedComments } = extractVerifiedEvidence(evidenceComments);
@@ -1513,10 +1579,11 @@ function cmdClose(args, flags, deps) {
     }
 
     const evidenceLine = verifiedComments.length ? verifiedComments.map((c) => c.html_url).join(', ') : 'none recorded';
-    let closingBody = `Done: ${flags.done}\nEvidence: ${evidenceLine}`;
+    let closingBody = `Done: ${flags.done}\nEvidence: ${evidenceLine}\nClosure key: ${closureKey}`;
     if (flags.success) closingBody += `\nSuccess check: ${flags.success}`;
     if (flags['deferred-to'] !== undefined) closingBody += `\nVerification deferred to #${flags['deferred-to']}`;
-    const existingClosure = evidenceComments.some((comment) => comment.body.startsWith(`Done: ${flags.done}\nEvidence:`));
+    const existingClosure = evidenceComments.some((comment) => comment.body.includes(`Closure key: ${closureKey}`)
+      || comment.body.startsWith(`Done: ${flags.done}\nEvidence:`));
     if (!existingClosure) writeCommands.push(['issue', 'comment', String(n), '--repo', repo, '--body', closingBody]);
     writeCommands.push(['issue', 'close', String(n), '--repo', repo, '--reason', 'completed']);
   } else if (flags['not-planned']) {
@@ -1531,8 +1598,9 @@ function cmdClose(args, flags, deps) {
       print(deps.stderr, msg('close comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
       return EXIT_CODES.INCOMPLETE;
     }
-    const closingBody = `Closed as not planned: ${flags.why}`;
-    const existingClosure = parsedComments.value.some((comment) => comment.body.startsWith(closingBody));
+    const closingBody = `Closed as not planned: ${flags.why}\nClosure key: ${closureKey}`;
+    const existingClosure = parsedComments.value.some((comment) => comment.body.includes(`Closure key: ${closureKey}`)
+      || comment.body.startsWith(`Closed as not planned: ${flags.why}`));
     if (!existingClosure) writeCommands.push(['issue', 'comment', String(n), '--repo', repo, '--body', closingBody]);
     writeCommands.push(['issue', 'close', String(n), '--repo', repo, '--reason', 'not planned']);
   } else {
@@ -1715,13 +1783,33 @@ function cmdReport(args, flags, deps) {
       truncated.add('closed-as-done review');
       continue;
     }
-    const reopen = latestReopenTime(issue, deps, callGh);
+    if (calls >= REPORT_API_CALL_CAP) {
+      truncated.add('closed-as-done review');
+      break;
+    }
+    const reopen = latestReopenTime(issue, deps, callGh, repo);
     if (!reopen.ok) {
       truncated.add('closed-as-done review');
       continue;
     }
     const evidenceComments = evidenceAfterEpoch(commentsParsed.value, reopen.time, Date.parse(issue.closed_at));
     const { verifiedACs, verifiedComments } = extractVerifiedEvidence(evidenceComments);
+    if (isVerifyIssue) {
+      let verifyEvidenceTruncated = false;
+      const verifyCallGh = (args) => {
+        if (calls >= REPORT_API_CALL_CAP) {
+          verifyEvidenceTruncated = true;
+          return { status: 1, stdout: '', stderr: 'report API call cap reached' };
+        }
+        return callGh(args);
+      };
+      const verifyEvidence = verifyClosureEvidence(evidenceComments, issue.number, repo, verifyCallGh);
+      if (verifyEvidenceTruncated || verifyEvidence.status === 'incomplete') {
+        truncated.add('closed-as-done review');
+      } else if (verifyEvidence.status === 'missing') {
+        acGaps.push({ number: issue.number, missing: ['Verify closure evidence'] });
+      }
+    }
     const missing = criteriaGap.length
       ? criteriaGap
       : [...requiredACs].filter((ac) => !verifiedACs.has(ac));
@@ -1761,6 +1849,10 @@ function cmdReport(args, flags, deps) {
 
     for (const c of verifiedComments) {
       for (const ref of pullRequestReferences(c.body)) {
+        if (ref.host !== 'github.com') {
+          badEvidence.push({ issue: issue.number, pr: `${ref.host}/${ref.repo}#${ref.number}`, reason: 'references an unsupported PR host' });
+          continue;
+        }
         if (ref.repo !== repo.toLowerCase()) {
           badEvidence.push({ issue: issue.number, pr: `${ref.repo}#${ref.number}`, reason: 'references a different repository' });
           continue;
