@@ -409,6 +409,19 @@ test('new: a gh failure exits 1 and prints a targeted hint', async () => {
   assert.match(stderr.text(), /issue\.mjs setup/);
 });
 
+test('new: an ambiguous create result refuses an automatic retry', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([
+      noDuplicates,
+      [(a) => isCmd(a, 'issue', 'create'), { status: null, signal: 'SIGPIPE', stdout: '', stderr: '' }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+  assert.match(stdout.text(), /ambiguous; do not retry/);
+});
+
 test('new: a 404-style gh failure hints at the issue number and --repo', async () => {
   const { deps, repoDir, stderr } = makeDeps({
     gh: routerGh([
@@ -498,11 +511,15 @@ function claimGitMock({ branch = 'feature-x', toplevel = '/repo/widgets', fail =
 }
 
 function claimDeps({ comments, ourUrl = 'https://github.com/acme/widgets/issues/5#issuecomment-100', git } = {}) {
+  const currentComments = [...(comments || [])];
   return makeDeps({
     git: git || claimGitMock(),
     gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson(comments)],
-      [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: ourUrl + '\n', stderr: '' }],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(currentComments)],
+      [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+        currentComments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:01Z', html_url: ourUrl });
+        return { status: 0, stdout: ourUrl + '\n', stderr: '' };
+      }],
     ]),
   });
 }
@@ -660,7 +677,7 @@ test('log: a passing AC with only a URL warns about missing observation context'
 // close
 // =============================================================================
 
-function closeDeps({ issueBody, comments, deferredIssue, issueState = 'open' } = {}) {
+function closeDeps({ issueBody, comments, deferredIssue, issueState = 'open', issueTitle = 'Bug: test issue', issueLabels = [], events, commentResult, closeResult } = {}) {
   const verify = {
     ...(deferredIssue || {
     number: 99,
@@ -679,11 +696,12 @@ function closeDeps({ issueBody, comments, deferredIssue, issueState = 'open' } =
   }));
   return makeDeps({
     gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: issueState, title: 'Bug: test issue', labels: [], body: issueBody })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: issueState, title: issueTitle, labels: issueLabels, body: issueBody, ...(events ? { events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` } : {}) })],
+      [(a) => isCmd(a, 'api') && a[1].includes('/issues/7/timeline'), okJson(events || [])],
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99`, okJson(verify)],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson(comments)],
-      [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/c\n', stderr: '' }],
-      [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
+      [(a) => isCmd(a, 'issue', 'comment'), commentResult || { status: 0, stdout: 'https://x/c\n', stderr: '' }],
+      [(a) => isCmd(a, 'issue', 'close'), closeResult || { status: 0, stdout: '', stderr: '' }],
       zeroBacklog,
     ]),
   });
@@ -1127,6 +1145,7 @@ test('close --not-planned without --why is a usage error (exit 2)', async () => 
 test('close --duplicate-of: closes with the duplicate reason', async () => {
   const { deps } = makeDeps({
     gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'duplicate candidate', labels: [], body: '' })],
       [(a) => isCmd(a, 'issue', 'close'), (a) => {
         assert.equal(a[a.indexOf('--duplicate-of') + 1], '42');
         return { status: 0, stdout: '', stderr: '' };
@@ -1178,7 +1197,7 @@ test('link --dry-run: prints the would-be command and never calls gh', async () 
 // =============================================================================
 
 function reportDeps({ open = [], closed = [], settingsJson, legacyFile } = {}) {
-  const { deps, repoDir, stdout } = makeDeps();
+  const { deps, repoDir, stdout, stderr } = makeDeps();
   const issueDefaults = (item, isClosed = false) => ({
     body: '',
     labels: [],
@@ -1199,7 +1218,7 @@ function reportDeps({ open = [], closed = [], settingsJson, legacyFile } = {}) {
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson(closed)],
     emptyComments,
   ]);
-  return { deps, repoDir, stdout, calls: deps.gh.calls };
+  return { deps, repoDir, stdout, stderr, calls: deps.gh.calls };
 }
 
 test('report: prints the backlog line against the configured budget', async () => {
@@ -1232,6 +1251,7 @@ test('new and close report the same backlog count as report (excluding automatio
   ];
   const { deps, repoDir, stdout } = makeDeps({
     gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, okJson({ state: 'open', title: 'work', labels: [], body: '' })],
       [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson(openList)],
       [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
     ]),
@@ -1246,6 +1266,7 @@ test('new and close report the same backlog count as report (excluding automatio
 test('new and close fail incomplete when the post-mutation backlog recount is partial', async () => {
   const { deps, stdout } = makeDeps({
     gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, okJson({ state: 'open', title: 'work', labels: [], body: '' })],
       [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
       [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([{ number: 1, title: 'partial', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' }])],
     ]),
@@ -1515,8 +1536,44 @@ test('report: malformed issue, comment, and PR JSON are incomplete', async (t) =
       [(a) => isCmd(a, 'api') && a[1].includes('/pulls/91'), { status: 0, stdout: '{', stderr: '' }],
     ]) });
     const code = await run(['report', '--repo', REPO], deps);
-    assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+});
+
+test('close --done --success: rejects a failed or inconclusive success observation', async () => {
+  const { deps, stdout } = closeDeps({ issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n\n## Success criteria\nThe live page passes.\n', comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://x/1' }] });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--success', 'failed to load #99', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /not a positive result/);
+});
+
+test('close --done: epic requires a concrete Success criteria section', async () => {
+  const { deps, stdout } = closeDeps({ issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n', issueTitle: 'Initiative', issueLabels: [{ name: 'type:epic' }], comments: [] });
+  const code = await run(['close', '7', '--done', 'all child work landed', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /no concrete Success criteria/);
+});
+
+test('close: refuses to reuse verification from before an issue reopen', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nLog · verified: AC2 ✔ regression passed https://x/2', created_at: '2026-09-20T12:00:00Z' }],
+    events: [{ event: 'reopened', created_at: '2026-09-24T12:00:00Z' }],
   });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /AC1 has no verified evidence linked/);
+});
+
+test('close: reports a dedicated reconcile result after a partial write', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nLog · verified: AC2 ✔ regression passed https://x/2' }],
+    closeResult: { status: 1, stdout: '', stderr: 'temporary failure' },
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+  assert.match(stdout.text(), /partially applied; do not retry/);
+});
 });
 
 test('new warns on malformed advisory search and setup rejects malformed label envelopes', async (t) => {
@@ -1624,6 +1681,12 @@ test('status-zero partial records fail closed at each evidence boundary', async 
     ]) });
     assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   });
+  await t.test('report rejects an object-shaped pull_request without a durable URL', async () => {
+    const { deps } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([{ number: 1, state: 'open', title: 'bad marker', body: '', labels: [], pull_request: {}, created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' }])],
+    ]) });
+    assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  });
   await t.test('report rejects malformed label entries', async () => {
     const { deps } = makeDeps({ gh: routerGh([
       [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([{ number: 5, title: 'partial labels', body: '', labels: [{ name: 42 }], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' }])],
@@ -1692,6 +1755,14 @@ test('report: closed success criteria need a success check or a valid deferred V
   assert.deepEqual(JSON.parse(stdout.text()).closedWithMissingEvidence, [{ number: 7, missing: ['1', 'success criteria evidence'] }]);
 });
 
+test('report: a closed epic without success criteria is incomplete', async () => {
+  const { deps, stdout } = reportDeps({
+    closed: [{ number: 7, title: 'initiative', labels: [{ name: 'type:epic' }], body: '## Acceptance criteria\n- [ ] AC1: children landed\n' }],
+  });
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
+  assert.deepEqual(JSON.parse(stdout.text()).closedWithMissingEvidence, [{ number: 7, missing: ['1', 'success criteria'] }]);
+});
+
 test('report: verified comments without durable comment URLs are incomplete', async () => {
   const closed = { number: 91, title: 'closed', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '## Acceptance criteria\n- [ ] AC1: x\n' };
   const { deps } = makeDeps({ gh: routerGh([
@@ -1720,6 +1791,20 @@ test('report: invalid automation prefixes fail closed instead of hiding the back
   });
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /automationTitlePrefixes/);
+});
+
+test('report --json: invalid settings keep stdout parseable', async () => {
+  const { deps, stdout, stderr } = reportDeps({
+    settingsJson: { automationTitlePrefixes: [''], staleClaimDays: -1 },
+  });
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
+  assert.equal(JSON.parse(stdout.text()).incomplete, true);
+  assert.match(stderr.text(), /track-work settings are incomplete/);
+});
+
+test('report: negative numeric settings fail closed', async () => {
+  const { deps } = reportDeps({ settingsJson: { openIssueBudget: -1 } });
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
 });
 
 test('report --json: prints promised quietest ordering', async () => {
@@ -1802,6 +1887,7 @@ test('help: prints commands, flags and exit codes and never calls gh', async () 
   assert.match(text, /Exit codes:/);
   assert.match(text, /5 internal error/);
   assert.match(text, /6 incomplete proof or coverage/);
+  assert.match(text, /8 mutation outcome ambiguous/);
   assert.equal(called, false);
 });
 

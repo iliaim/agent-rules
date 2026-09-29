@@ -17,7 +17,9 @@
 // All GitHub access goes through `gh`. Filing gaps (missing sections, vague verification, ...)
 // are advisory, but a done-close is fail-closed when required evidence is missing. Exit codes:
 // 0 success · 1 `gh` failure · 2 usage error · 3 draft written, nothing filed (`new` with no
-// --body-file) · 4 `claim` lost the race · 5 internal error · 6 incomplete proof or coverage.
+// --body-file) · 4 `claim` lost the race · 5 internal error · 6 incomplete proof or coverage ·
+// 7 mutation audit incomplete, do not retry · 8 mutation outcome ambiguous or partially applied,
+// reconcile before retrying.
 //
 // Exports `run(argv, deps)` so tests inject a fake `gh`/`git`/`fs`/clock/cwd/tmpdir/scriptPath — no
 // network access and no real `gh` or `git` calls happen in tests.
@@ -39,6 +41,7 @@ export const EXIT_CODES = {
   INTERNAL_ERROR: 5,
   INCOMPLETE: 6,
   MUTATION_AUDIT_INCOMPLETE: 7,
+  MUTATION_RECONCILE_REQUIRED: 8,
 };
 
 const LABELS = [
@@ -199,6 +202,10 @@ function isLabel(value) {
   return typeof value === 'string' || (isRecord(value) && typeof value.name === 'string');
 }
 
+function isPullRequestMarker(value) {
+  return isRecord(value) && isHttpUrl(value.html_url);
+}
+
 function isSubIssuesSummary(value) {
   return value === null || (isRecord(value)
     && isNonNegativeInteger(value.total)
@@ -217,7 +224,8 @@ function isIssueListItem(item, { closed = false } = {}) {
     && (item.body === null || typeof item.body === 'string')
     && Array.isArray(item.labels)
     && item.labels.every(isLabel)
-    && (!hasOwn(item, 'pull_request') || item.pull_request === null || isRecord(item.pull_request))
+    && (!hasOwn(item, 'pull_request') || item.pull_request === null || isPullRequestMarker(item.pull_request))
+    && (!hasOwn(item, 'events_url') || isHttpUrl(item.events_url))
     && (!hasOwn(item, 'sub_issues_summary') || isSubIssuesSummary(item.sub_issues_summary))
     && isTimestamp(item.created_at)
     && isTimestamp(item.updated_at)
@@ -231,11 +239,16 @@ function isIssueDetail(item) {
     && hasOwn(item, 'body')
     && (item.body === null || typeof item.body === 'string')
     && Array.isArray(item.labels)
-    && item.labels.every(isLabel);
+    && item.labels.every(isLabel)
+    && (!hasOwn(item, 'events_url') || isHttpUrl(item.events_url));
 }
 
 function isIssueComment(item) {
   return isRecord(item) && typeof item.body === 'string' && isTimestamp(item.created_at);
+}
+
+function isTimelineEvent(item) {
+  return isRecord(item) && typeof item.event === 'string' && isTimestamp(item.created_at);
 }
 
 function isCloseComment(item) {
@@ -353,6 +366,21 @@ function execGh(deps, args, opts) {
   return r;
 }
 
+function mutationMayHaveApplied(result) {
+  return result?.status === null || Boolean(result?.signal || result?.error);
+}
+
+function execMutation(deps, args) {
+  const result = deps.gh(args);
+  if (processSucceeded(result)) return { ok: true, result, code: EXIT_CODES.OK };
+  reportGhFailure(deps, args, result);
+  if (mutationMayHaveApplied(result)) {
+    print(deps.stdout, 'The mutation outcome is ambiguous; do not retry until the issue is re-read and reconciled.');
+    return { ok: false, result, code: EXIT_CODES.MUTATION_RECONCILE_REQUIRED };
+  }
+  return { ok: false, result, code: EXIT_CODES.GH_FAILURE };
+}
+
 function resolveRepo(flags, deps) {
   if (flags.repo) return { ok: true, repo: flags.repo };
   const args = ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'];
@@ -382,31 +410,38 @@ function findRepoRoot(deps) {
   }
 }
 
-function loadRepoSettings(deps, repoRoot) {
+function loadRepoSettings(deps, repoRoot, diagnosticStream = deps.stdout) {
   const settingsPath = join(repoRoot, '.github', 'track-work.json');
   if (!deps.fs.existsSync(settingsPath)) return { ...DEFAULT_SETTINGS, invalid: false };
   try {
     const parsed = JSON.parse(deps.fs.readFileSync(settingsPath, 'utf8'));
-    const automationTitlePrefixes = Array.isArray(parsed.automationTitlePrefixes)
+    const hasPrefixes = hasOwn(parsed, 'automationTitlePrefixes');
+    const automationTitlePrefixes = hasPrefixes && Array.isArray(parsed.automationTitlePrefixes)
       ? parsed.automationTitlePrefixes
       : DEFAULT_SETTINGS.automationTitlePrefixes;
-    const invalidPrefixes = automationTitlePrefixes.some((prefix) => typeof prefix !== 'string' || !prefix.length);
-    if (invalidPrefixes) {
-      print(deps.stdout, msg(
+    const invalidPrefixes = (hasPrefixes && !Array.isArray(parsed.automationTitlePrefixes))
+      || automationTitlePrefixes.some((prefix) => typeof prefix !== 'string' || !prefix.length);
+    const openIssueBudget = hasOwn(parsed, 'openIssueBudget') ? parsed.openIssueBudget : DEFAULT_SETTINGS.openIssueBudget;
+    const staleClaimDays = hasOwn(parsed, 'staleClaimDays') ? parsed.staleClaimDays : DEFAULT_SETTINGS.staleClaimDays;
+    const invalidBudget = !Number.isInteger(openIssueBudget) || openIssueBudget < 0;
+    const invalidStaleDays = typeof staleClaimDays !== 'number'
+      || !Number.isFinite(staleClaimDays) || staleClaimDays < 0;
+    if (invalidPrefixes || invalidBudget || invalidStaleDays) {
+      print(diagnosticStream, msg(
         'track-work settings are incomplete',
-        'automationTitlePrefixes must contain non-empty strings; refusing a potentially false-clean backlog',
-        'remove empty entries or replace them with explicit title prefixes'
+        'automationTitlePrefixes must contain non-empty strings, openIssueBudget must be a non-negative integer, and staleClaimDays must be a non-negative finite number; refusing a potentially false-clean backlog',
+        'repair the numeric settings and title prefixes'
       ));
       return { ...DEFAULT_SETTINGS, invalid: true };
     }
     return {
-      openIssueBudget: typeof parsed.openIssueBudget === 'number' ? parsed.openIssueBudget : DEFAULT_SETTINGS.openIssueBudget,
+      openIssueBudget,
       automationTitlePrefixes,
-      staleClaimDays: typeof parsed.staleClaimDays === 'number' ? parsed.staleClaimDays : DEFAULT_SETTINGS.staleClaimDays,
+      staleClaimDays,
       invalid: false,
     };
   } catch {
-    print(deps.stdout, msg(
+    print(diagnosticStream, msg(
       `.github/track-work.json is not valid JSON`,
       'repo settings could not be read, so defaults are used',
       'fix the JSON or remove the file'
@@ -668,6 +703,12 @@ function hasEvidenceContext(line) {
   return words.length >= 2 && words.some((word) => EVIDENCE_SIGNAL_WORDS.has(word.toLowerCase()));
 }
 
+function hasPositiveSuccessResult(text) {
+  const value = String(text);
+  if (/\b(?:fail(?:ed|s)?|inconclusive|did not|does not|not successful|no pass)\b/i.test(value)) return false;
+  return /\b(?:pass(?:ed|es)?|success(?:ful(?:ly)?)?|succeed(?:ed|s)?|verified|observed|rendered|matched|confirmed|ran|checked|loaded|shows?|returns?)\b/i.test(value);
+}
+
 function hasDurableEvidenceUrl(line) {
   return (line.match(/https?:\/\/\S+/gi) || []).some(isHttpUrl);
 }
@@ -679,7 +720,8 @@ function hasDurablePointer(text) {
 function hasSuccessEvidence(comments) {
   return comments.some((comment) => comment.body.split('\n').some((line) => {
     const m = line.match(/^Success check:\s*(.+)$/i);
-    return m && hasDurablePointer(m[1]) && hasEvidenceContext(m[1]);
+    return m && comment.body.includes('Done:') && hasDurablePointer(m[1])
+      && hasEvidenceContext(m[1]) && hasPositiveSuccessResult(m[1]);
   }));
 }
 
@@ -689,6 +731,31 @@ function deferredVerifyNumber(comments) {
     if (m) return Number(m[1]);
   }
   return null;
+}
+
+function latestReopenTime(issue, deps) {
+  if (!issue.events_url) return { ok: true, time: -Infinity };
+  const args = ['api', issue.events_url, '--paginate', '--slurp'];
+  const result = deps.gh(args);
+  if (!processSucceeded(result)) {
+    reportGhFailure(deps, args, result);
+    return { ok: false };
+  }
+  const parsed = readPaginated(result, 'issue timeline', isTimelineEvent, { requireSlurp: true });
+  if (!parsed.ok) {
+    print(deps.stderr, msg('issue timeline returned incomplete data', parsed.reason, 'repair the GitHub response and retry'));
+    return { ok: false };
+  }
+  const reopenTimes = parsed.value
+    .filter((event) => event.event.toLowerCase() === 'reopened')
+    .map((event) => Date.parse(event.created_at))
+    .filter(Number.isFinite);
+  return { ok: true, time: reopenTimes.length ? Math.max(...reopenTimes) : -Infinity };
+}
+
+function evidenceAfterEpoch(comments, epoch) {
+  if (!Number.isFinite(epoch) || epoch === -Infinity) return comments;
+  return comments.filter((comment) => Date.parse(comment.created_at) > epoch);
 }
 
 function isValidDeferredVerify(issue, parentNumber, successText) {
@@ -952,10 +1019,10 @@ function cmdNew(args, flags, deps) {
     return printBacklogLine(deps, repo, settings) ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
   }
 
-  const created = execGh(deps, createArgs);
-  if (!created) return EXIT_CODES.GH_FAILURE;
+  const created = execMutation(deps, createArgs);
+  if (!created.ok) return created.code;
   try { deps.fs.unlinkSync(createBodyPath); } catch { /* best effort cleanup */ }
-  print(deps.stdout, created.stdout.trim());
+  print(deps.stdout, created.result.stdout.trim());
   return mutationAuditResult(deps, repo, settings);
 }
 
@@ -1015,9 +1082,24 @@ function cmdClaim(args, flags, deps) {
     return EXIT_CODES.OK;
   }
 
-  const posted = execGh(deps, commentArgs);
-  if (!posted) return EXIT_CODES.GH_FAILURE;
-  print(deps.stdout, `Claimed #${n}: ${posted.stdout.trim()}`);
+  const posted = execMutation(deps, commentArgs);
+  if (!posted.ok) return posted.code;
+  const confirmComments = execGh(deps, commentsArgs);
+  if (!confirmComments) {
+    print(deps.stdout, 'Claim succeeded, but ownership confirmation is incomplete; do not retry the claim. Re-run claim after the issue is readable.');
+    return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
+  }
+  const confirmed = readPaginated(confirmComments, 'claim confirmation comments', isIssueComment, { requireSlurp: true });
+  if (!confirmed.ok) {
+    print(deps.stdout, 'Claim succeeded, but ownership confirmation is incomplete; do not retry the claim. Re-run claim after the issue is readable.');
+    return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
+  }
+  const winner = activeClaimStatus(confirmed.value);
+  if (!winner || winner.identity !== identity) {
+    print(deps.stderr, msg(`claim for #${n} lost the final ownership check`, 'another claim was recorded after the write', 'continue only after re-reading the issue and confirming ownership'));
+    return EXIT_CODES.CLAIM_LOST;
+  }
+  print(deps.stdout, `Claimed #${n}: ${posted.result.stdout.trim()}`);
   return EXIT_CODES.OK;
 }
 
@@ -1134,9 +1216,9 @@ function cmdLog(args, flags, deps) {
     return EXIT_CODES.OK;
   }
 
-  const posted = execGh(deps, commentArgs);
-  if (!posted) return EXIT_CODES.GH_FAILURE;
-  print(deps.stdout, `Logged on #${n}: ${posted.stdout.trim()}`);
+  const posted = execMutation(deps, commentArgs);
+  if (!posted.ok) return posted.code;
+  print(deps.stdout, `Logged on #${n}: ${posted.result.stdout.trim()}`);
   return EXIT_CODES.OK;
 }
 
@@ -1239,28 +1321,38 @@ function cmdClose(args, flags, deps) {
   if (!repo) return EXIT_CODES.GH_FAILURE;
   const settings = loadRepoSettings(deps, findRepoRoot(deps));
   if (settings.invalid) return EXIT_CODES.INCOMPLETE;
+  const issueArgs = ['api', `repos/${repo}/issues/${n}`];
+  const issueResult = deps.gh(issueArgs);
+  if (!processSucceeded(issueResult)) {
+    reportGhFailure(deps, issueArgs, issueResult);
+    return EXIT_CODES.GH_FAILURE;
+  }
+  const parsedIssue = readObject(issueResult, 'issue', isIssueDetail);
+  if (!parsedIssue.ok) {
+    print(deps.stderr, msg('issue lookup returned incomplete data', parsedIssue.reason, 'repair the GitHub response and retry'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const issue = parsedIssue.value;
+  if (issue.state !== 'open') {
+    print(deps.stdout, msg('issue is not open', `refusing to append closure evidence to state '${issue.state}'`, 'inspect the existing closure or reopen the issue intentionally before retrying'));
+    return EXIT_CODES.INCOMPLETE;
+  }
   const writeCommands = [];
 
   if (flags.done !== undefined) {
-    const issueArgs = ['api', `repos/${repo}/issues/${n}`];
-    const issueResult = deps.gh(issueArgs);
-    if (!processSucceeded(issueResult)) {
-      reportGhFailure(deps, issueArgs, issueResult);
-      return EXIT_CODES.GH_FAILURE;
-    }
-    const parsedIssue = readObject(issueResult, 'issue', isIssueDetail);
-    if (!parsedIssue.ok) {
-      print(deps.stderr, msg('issue lookup returned incomplete data', parsedIssue.reason, 'repair the GitHub response and retry'));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    const issue = parsedIssue.value;
-    if (issue.state !== 'open') {
-      print(deps.stdout, msg('issue is not open', `refusing to append closure evidence to state '${issue.state}'`, 'inspect the existing closure or reopen the issue intentionally before retrying'));
-      return EXIT_CODES.INCOMPLETE;
-    }
     const sections = parseSections(issue.body || '');
     const isVerifyIssue = /^Verify:\s+/i.test(issue.title || '');
     const isDecisionIssue = /^(?:Decide|Investigate):\s+/i.test(issue.title || '');
+    const isEpicIssue = hasLabel(issue, 'type:epic');
+    const hasSuccessSection = sections['Success criteria'] !== undefined;
+    if (isEpicIssue && isEmptyOrPlaceholder(sections['Success criteria'])) {
+      print(deps.stdout, msg(
+        'the epic has no concrete Success criteria section',
+        'an epic cannot close without a measurable outcome contract',
+        'add a non-empty Success criteria section or close with --not-planned / --duplicate-of'
+      ));
+      return EXIT_CODES.INCOMPLETE;
+    }
     const { numbers: requiredACs, malformed: malformedACs } = parseAcceptanceCriteria(issue.body || '');
     const expectsAcceptanceCriteria = !isVerifyIssue && !isDecisionIssue
       && (sections['Acceptance criteria'] !== undefined
@@ -1294,11 +1386,13 @@ function cmdClose(args, flags, deps) {
       print(deps.stderr, msg('close comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
       return EXIT_CODES.INCOMPLETE;
     }
-    const { verifiedACs, verifiedComments } = extractVerifiedEvidence(parsedComments.value);
+    const reopen = latestReopenTime(issue, deps);
+    if (!reopen.ok) return EXIT_CODES.INCOMPLETE;
+    const evidenceComments = evidenceAfterEpoch(parsedComments.value, reopen.time);
+    const { verifiedACs, verifiedComments } = extractVerifiedEvidence(evidenceComments);
 
     const missingACs = [...requiredACs].filter((ac) => !verifiedACs.has(ac));
     if (flags['deferred-to'] !== undefined) {
-      const hasSuccessSection = sections['Success criteria'] !== undefined;
       if (!missingACs.length && !hasSuccessSection) {
         print(deps.stdout, msg(
           'the issue has no unresolved acceptance criteria or success criteria to defer',
@@ -1318,7 +1412,6 @@ function cmdClose(args, flags, deps) {
       if (missingACs.length) return EXIT_CODES.INCOMPLETE;
     }
 
-    const hasSuccessSection = sections['Success criteria'] !== undefined;
     if (!flags.success && flags['deferred-to'] === undefined && hasSuccessSection) {
       print(deps.stdout, msg('Success criteria not addressed',
         'the issue defines success criteria but nothing here confirms them',
@@ -1335,6 +1428,14 @@ function cmdClose(args, flags, deps) {
       print(deps.stdout, msg('Success check has no observation context',
         'a pointer alone does not record what was checked or observed',
         'describe the check and result, then include its URL or linked issue in --success'));
+      return EXIT_CODES.INCOMPLETE;
+    }
+    if (flags.success && !hasPositiveSuccessResult(flags.success)) {
+      print(deps.stdout, msg(
+        'Success check is not a positive result',
+        'failed or inconclusive observations cannot satisfy a completed success criterion',
+        'record a passing or positively observed result, or defer the criterion to a Verify issue'
+      ));
       return EXIT_CODES.INCOMPLETE;
     }
     const terminalResult = /^\s*(pass|fail|inconclusive)\s*[:\-–—]/i.test(flags.done);
@@ -1385,9 +1486,16 @@ function cmdClose(args, flags, deps) {
     return printBacklogLine(deps, repo, settings) ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
   }
 
-  for (const cmdArgs of writeCommands) {
-    const r = execGh(deps, cmdArgs);
-    if (!r) return EXIT_CODES.GH_FAILURE;
+  for (let index = 0; index < writeCommands.length; index++) {
+    const cmdArgs = writeCommands[index];
+    const outcome = execMutation(deps, cmdArgs);
+    if (!outcome.ok) {
+      if (index > 0) {
+        print(deps.stdout, `Closure for #${n} is partially applied; do not retry. Re-read the issue and reconcile the existing closure comment before continuing.`);
+        return EXIT_CODES.MUTATION_RECONCILE_REQUIRED;
+      }
+      return outcome.code;
+    }
   }
   print(deps.stdout, `Closed #${n}.`);
   return mutationAuditResult(deps, repo, settings);
@@ -1445,7 +1553,7 @@ function cmdReport(args, flags, deps) {
   const repo = repoOrFail(flags, deps);
   if (!repo) return EXIT_CODES.GH_FAILURE;
   const repoRoot = findRepoRoot(deps);
-  const settings = loadRepoSettings(deps, repoRoot);
+  const settings = loadRepoSettings(deps, repoRoot, flags.json ? deps.stderr : deps.stdout);
 
   let calls = 0;
   const truncated = new Set();
@@ -1530,6 +1638,8 @@ function cmdReport(args, flags, deps) {
     const sections = parseSections(issue.body || '');
     const isVerifyIssue = /^Verify:\s+/i.test(issue.title || '');
     const isDecisionIssue = /^(?:Decide|Investigate):\s+/i.test(issue.title || '');
+    const isEpicIssue = hasLabel(issue, 'type:epic');
+    const requiresSuccessCriteria = isEpicIssue || sections['Success criteria'] !== undefined;
     const expectsAcceptanceCriteria = !isVerifyIssue && !isDecisionIssue
       && (sections['Acceptance criteria'] !== undefined
         || ['type:bug', 'type:change', 'type:task'].some((label) => hasLabel(issue, label)));
@@ -1547,15 +1657,21 @@ function cmdReport(args, flags, deps) {
       truncated.add('closed-as-done review');
       continue;
     }
-    const { verifiedACs, verifiedComments } = extractVerifiedEvidence(commentsParsed.value);
+    const reopen = latestReopenTime(issue, deps);
+    if (!reopen.ok) {
+      truncated.add('closed-as-done review');
+      continue;
+    }
+    const evidenceComments = evidenceAfterEpoch(commentsParsed.value, reopen.time);
+    const { verifiedACs, verifiedComments } = extractVerifiedEvidence(evidenceComments);
     const missing = criteriaGap.length
       ? criteriaGap
       : [...requiredACs].filter((ac) => !verifiedACs.has(ac));
     const issueGap = missing.length ? { number: issue.number, missing: [...missing] } : null;
     if (issueGap) acGaps.push(issueGap);
 
-    if (sections['Success criteria'] !== undefined && !hasSuccessEvidence(commentsParsed.value)) {
-      const deferredNumber = deferredVerifyNumber(commentsParsed.value);
+    if (requiresSuccessCriteria && !hasSuccessEvidence(evidenceComments)) {
+      const deferredNumber = deferredVerifyNumber(evidenceComments);
       let deferredValid = false;
       if (deferredNumber !== null) {
         if (calls >= REPORT_API_CALL_CAP) {
@@ -1566,7 +1682,8 @@ function cmdReport(args, flags, deps) {
           if (processSucceeded(deferredResult)) {
             const deferredParsed = readObject(deferredResult, `deferred Verify #${deferredNumber}`, isIssueDetail);
             if (deferredParsed.ok) {
-              deferredValid = isValidDeferredVerify(deferredParsed.value, issue.number, sections['Success criteria']);
+              deferredValid = !isEmptyOrPlaceholder(sections['Success criteria'])
+                && isValidDeferredVerify(deferredParsed.value, issue.number, sections['Success criteria']);
             } else {
               truncated.add('closed-as-done review');
             }
@@ -1576,8 +1693,11 @@ function cmdReport(args, flags, deps) {
         }
       }
       if (!deferredValid && !truncated.has('closed-as-done review')) {
-        if (issueGap) issueGap.missing.push('success criteria evidence');
-        else acGaps.push({ number: issue.number, missing: ['success criteria evidence'] });
+        const missingSuccess = isEpicIssue && isEmptyOrPlaceholder(sections['Success criteria'])
+          ? 'success criteria'
+          : 'success criteria evidence';
+        if (issueGap) issueGap.missing.push(missingSuccess);
+        else acGaps.push({ number: issue.number, missing: [missingSuccess] });
       }
     }
 
@@ -1763,6 +1883,7 @@ function printHelp(deps) {
     '  5 internal error',
     '  6 incomplete proof or coverage',
     '  7 mutation succeeded but the post-mutation backlog audit is incomplete — do not retry; reconcile with report',
+    '  8 mutation outcome ambiguous or partially applied — do not retry; reconcile the issue first',
   ];
   for (const l of lines) print(deps.stdout, l);
 }

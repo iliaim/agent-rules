@@ -24,6 +24,10 @@ node ~/agent-rules/skills/track-work/scripts/issue.mjs <command> ...   # --help 
 ```
 
 A repo's own `AGENTS.md` may give a different launch line (for example a pinned Node); follow it.
+It may also narrow this generic issue-free guidance. When a repository names a delivery skill as its
+canonical issue-routing authority, follow that predicate before treating work as routine; a generic
+domain shortcut never overrides the repository's stricter rule. In FightCard, read
+`.agents/skills/deliver-change/SKILL.md` and use its canonical issue-free predicate.
 
 - `--dry-run` on any command prints the exact GitHub commands it would run and writes nothing. Use it
   whenever you have been told not to change GitHub, or want to check a command first. It still
@@ -35,7 +39,9 @@ A repo's own `AGENTS.md` may give a different launch line (for example a pinned 
 - The helper never prompts and never blocks on style: it prints gaps with an exact fix and carries on.
   Exit codes: 0 done · 1 GitHub failed (message says why and what to do) · 2 bad arguments ·
   3 draft written, fill it in and re-run the printed line · 4 claimed by someone else ·
-  5 internal error · 6 incomplete proof or coverage (nothing was closed).
+  5 internal error · 6 incomplete proof or coverage (nothing was closed) · 7 mutation audit
+  incomplete, do not retry · 8 mutation outcome ambiguous or partially applied, reconcile before
+  retrying.
 
 ## First: does this need an issue at all?
 
@@ -188,7 +194,8 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
   branch). Re-claiming your own issue after a restart is fine. If someone else holds an active claim,
   the helper exits 4 and says who and when — pick other work. A claim ends with a `handoff`, and one
   that has been quiet for several days (the repo's `staleClaimDays`, default 3) may be taken over;
-  the helper records the takeover.
+  the helper records the takeover and re-reads comments after posting. If that final read names a
+  different latest claimant, it exits 4; do not continue work or post another claim automatically.
 - **Log milestones only** with `log N <event> "<text>"`:
   - `finding` — something that changes the understanding (and update the description to match);
   - `handoff` — you are stopping: where you stopped, what's next, any uncommitted changes;
@@ -210,7 +217,9 @@ the scenario, expected and observed result, relevant revision/deployment/environ
 when material. For external or time-sensitive facts, identify the authority and `as of` time. A primary
 source may establish the fact while a test/deployment artifact establishes that the change used it.
 "I checked it", a bare URL, pasted output and summaries are not sufficient evidence. Run the check now
-rather than recalling an earlier run.
+rather than recalling an earlier run. A reopened issue starts a new evidence epoch: the helper ignores
+verification comments recorded before the latest reopen event and refuses to close until the current
+epoch has fresh proof.
 
 The evidence must prove what the criterion claims. A passing run proves "passes after" but not "fails
 before"; when part of a criterion cannot be proved, say so on its line (`AC2 partly: passing run <link>,
@@ -235,7 +244,8 @@ the delivery process, not the issue.
 
 - `close N --done "<one line>" [--success "<how the success criteria were checked + proof pointer>"]` — posts
   `Done / Evidence / Success check` and closes only when every applicable AC has verified evidence and
-  every success criterion is checked or explicitly transferred to a valid open `Verify:` task. Missing
+  every success criterion has a positive observed result or is explicitly transferred to a valid open
+  `Verify:` task. Failed and inconclusive observations are not success proof. Missing
   proof is a closure error, not a style warning. `--success` is for issues with success criteria
   (change, epic); a bug or task closes on its acceptance criteria plus the applicable Definition of Done.
   An explicit owner-approved residual-risk exception may record why proof is unavailable, its expiry and
@@ -265,7 +275,10 @@ children are all closed is a prompt to check it, not a reason to close it: its o
 beyond the children that were filed, so close it only when those criteria are met.
 
 After a real `new` or `close` mutation, exit 7 means the mutation succeeded but its post-mutation
-backlog audit was incomplete; do not retry the mutation until `report` reconciles the state.
+backlog audit was incomplete; do not retry the mutation until `report` reconciles the state. Exit 8
+means the remote mutation outcome is ambiguous or a multi-write close is partially applied; re-read
+and reconcile the issue before any retry. The helper applies the same open-state preflight to every
+close mode, so an externally closed issue receives no new closure comment.
 
 `setup` (once per repo) creates the missing labels and copies the templates into
 `.github/ISSUE_TEMPLATE/`; it never renames, deletes or overwrites anything. The copied files are new
