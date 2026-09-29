@@ -549,7 +549,9 @@ function parseDoneClosure(comment, issueNumber, repo) {
   const evidence = lines.filter((line) => /^Evidence:/i.test(line));
   if (evidence.length !== 1 || !/^Evidence: .+$/.test(evidence[0])) return { ok: false };
   const evidenceText = evidence[0].slice('Evidence: '.length);
-  if (!hasDurablePointer(evidenceText) || /\b(?:none\s+recorded|forged|placeholder|tbd|todo)\b/i.test(evidenceText)) return { ok: false };
+  const deferredWithoutDirectEvidence = deferredMatch && evidenceText === 'none recorded';
+  if ((!hasDurablePointer(evidenceText) && !deferredWithoutDirectEvidence)
+    || /\b(?:forged|placeholder|tbd|todo)\b/i.test(evidenceText)) return { ok: false };
   const flags = {
     done: doneMatch[1],
     ...(success !== undefined ? { success } : {}),
