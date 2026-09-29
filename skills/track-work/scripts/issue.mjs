@@ -10,7 +10,7 @@
 //   node issue.mjs close <N> --not-planned --why "<text>" [--dry-run] [--repo O/R]
 //   node issue.mjs close <N> --duplicate-of M [--dry-run] [--repo O/R]
 //   node issue.mjs link <N> [--parent M] [--blocked-by M,K] [--dry-run] [--repo O/R]
-//   node issue.mjs report [--json] [--repo O/R]
+//   node issue.mjs report [--json] [--since YYYY-MM-DD] [--repo O/R]
 //   node issue.mjs setup [--dry-run] [--repo O/R]
 //   node issue.mjs help | --help
 //
@@ -86,6 +86,7 @@ const CLOSED_STATE_REASONS = new Set([null, 'completed', 'not planned']);
 const VALUE_FLAGS = new Set([
   '--parent', '--blocked-by', '--priority', '--body-file', '--repo',
   '--done', '--deferred-to', '--why', '--duplicate-of', '--as', '--success', '--reconcile-key',
+  '--since',
 ]);
 const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned']);
 const REPORT_API_CALL_CAP = 60;
@@ -185,6 +186,11 @@ function issueSearchArgs(repo, state, since = null) {
   const filters = [`repo:${repo}`, 'is:issue', `state:${state}`];
   if (since) filters.push(`closed:>=${since.slice(0, 10)}`);
   const query = encodeURIComponent(filters.join(' '));
+  return ['api', `search/issues?q=${query}&per_page=100`, '--paginate', '--slurp'];
+}
+
+function quietClaimSearchArgs(repo) {
+  const query = encodeURIComponent(`repo:${repo} is:issue state:open in:comments "Log · claimed:"`);
   return ['api', `search/issues?q=${query}&per_page=100`, '--paginate', '--slurp'];
 }
 
@@ -825,6 +831,40 @@ function handoffHint(word) {
 
 function verifyHint(n, ac) {
   return `run "issue.mjs log ${n} verified 'AC${ac} ✔ scenario/result/context <url>'" first, or close with --deferred-to <issue>`;
+}
+
+function repairHintForClosedFinding(repo, finding) {
+  const missing = finding.missing || [];
+  const criteria = missing
+    .filter((item) => /^\d+$/.test(String(item)))
+    .map((item) => `AC${item}`);
+  const hasSuccessGap = missing.some((item) => /success criteria/i.test(item));
+  const steps = [`reopen #${finding.number}`];
+  if (criteria.length) {
+    for (const criterion of criteria) {
+      steps.push(`run "issue.mjs log ${finding.number} verified '${criterion} ✔ scenario/result/context <url>' --repo ${repo}"`);
+    }
+  }
+  if (hasSuccessGap) {
+    steps.push(`close it with --success "positive observation and durable URL" or defer it with --deferred-to <Verify issue>`);
+  } else if (criteria.length) {
+    steps.push('close it again with the completed evidence');
+  } else {
+    steps.push(`repair ${missing.join(', ')} and close it again`);
+  }
+  return steps.join('; ') + '.';
+}
+
+function repairHintForQuietClaim(repo, finding) {
+  return `run "issue.mjs claim ${finding.number} --repo ${repo}"; it will refuse a fresh claim and allow takeover only when the configured quiet threshold is met.`;
+}
+
+function parseReportSince(raw) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(raw)) return null;
+  const parsed = new Date(`${raw}T00:00:00.000Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === raw
+    ? parsed.toISOString()
+    : null;
 }
 
 function lintBody(kind, required, bodyText, flags) {
@@ -2261,6 +2301,12 @@ function isVerifyOverdue(body, today) {
 function cmdReport(args, flags, deps) {
   const repo = repoOrFail(flags, deps);
   if (!repo) return EXIT_CODES.GH_FAILURE;
+  const requestedSince = flags.since === undefined ? null : parseReportSince(flags.since);
+  if (flags.since !== undefined && requestedSince === null) {
+    printUsage(deps, `--since '${flags.since}' is not a valid date`, 'report --since narrows the closed-issue audit',
+      'pass a calendar date such as --since 2026-09-01');
+    return EXIT_CODES.USAGE_ERROR;
+  }
   const repoRoot = findRepoRoot(deps);
   const settings = loadSettingsForRepo(flags, repo, deps, flags.json ? deps.stderr : deps.stdout);
 
@@ -2312,7 +2358,10 @@ function cmdReport(args, flags, deps) {
   const flaggedDuplicates = openIssues.filter((it) => (it.body || '').includes('Possible duplicates:'));
   const doneParents = openIssues.filter((it) => it.sub_issues_summary && it.sub_issues_summary.total > 0 && it.sub_issues_summary.completed === it.sub_issues_summary.total);
 
-  const sinceDate = new Date(nowMs - 7 * DAY).toISOString();
+  const sinceDate = requestedSince || new Date(nowMs - 7 * DAY).toISOString();
+  let recentlyClosedEligible = 0;
+  let closedExamined = 0;
+  const closedCallsStart = calls;
   const closedArgs = issueSearchArgs(repo, 'closed', sinceDate);
   const closedResult = callGh(closedArgs);
   let recentlyClosed = [];
@@ -2329,8 +2378,13 @@ function cmdReport(args, flags, deps) {
       // `since` filters on updated_at, not closed_at — a comment on an old closure would otherwise
       // slip into "this week's" review, so re-check the actual close time here.
       .filter((it) => it.closed_at && it.closed_at >= sinceDate);
-      if (recentlyClosed.length > 30) truncated.add('closed-as-done review');
-      recentlyClosed = recentlyClosed.slice(0, 30);
+      recentlyClosedEligible = recentlyClosed.length;
+      if (recentlyClosedEligible > 30) {
+        // Do not spend the shared safety budget on a knowingly partial sample. The caller can
+        // rerun with --since and receive a complete, bounded audit for a smaller date slice.
+        truncated.add('closed-as-done review');
+        recentlyClosed = [];
+      }
     }
   } else {
     truncated.add('closed-as-done review');
@@ -2489,6 +2543,7 @@ function cmdReport(args, flags, deps) {
       }
     }
     if (issueGap && !deferredTransferValid) acGaps.push(issueGap);
+    closedExamined++;
 
     const prEvidenceComments = evidenceComments.filter((comment) => /(?:Log · verified|Success check:|^Done:)/im.test(comment.body));
     for (const c of prEvidenceComments) {
@@ -2525,8 +2580,24 @@ function cmdReport(args, flags, deps) {
     }
   }
 
+  const closedCallsUsed = calls - closedCallsStart;
+  let quietCandidates = [];
+  let quietExamined = 0;
   const quietClaims = [];
-  for (const issue of openIssues) {
+  const quietCallsStart = calls;
+  const quietSearchArgs = quietClaimSearchArgs(repo);
+  const quietSearchResult = callGh(quietSearchArgs);
+  if (!processSucceeded(quietSearchResult)) {
+    truncated.add('quiet-claims review');
+  } else {
+    const quietParsed = readIssueSearch(quietSearchResult, 'quiet-claim candidate list', { repo });
+    if (!quietParsed.ok) {
+      truncated.add('quiet-claims review');
+    } else {
+      quietCandidates = countedOpenIssues(quietParsed.value, settings);
+    }
+  }
+  for (const issue of quietCandidates) {
     if (calls >= REPORT_API_CALL_CAP) {
       truncated.add('quiet-claims review');
       break;
@@ -2542,10 +2613,48 @@ function cmdReport(args, flags, deps) {
       truncated.add('quiet-claims review');
       continue;
     }
+    quietExamined++;
     const active = activeClaimStatus(commentsParsed.value);
     if (!active) continue;
     const ageDays = Math.floor((nowMs - active.lastCommentAt) / DAY);
     if (ageDays >= settings.staleClaimDays) quietClaims.push({ number: issue.number, ageDays });
+  }
+  const quietCallsUsed = calls - quietCallsStart;
+
+  const coverage = {
+    closedAsDone: {
+      eligible: recentlyClosedEligible,
+      examined: closedExamined,
+      callsUsed: closedCallsUsed,
+      complete: !truncated.has('closed-as-done review'),
+    },
+    quietClaims: {
+      eligible: quietCandidates.length,
+      examined: quietExamined,
+      callsUsed: quietCallsUsed,
+      complete: !truncated.has('quiet-claims review'),
+    },
+  };
+  const repairableFindings = [];
+  if (coverage.closedAsDone.complete) {
+    for (const finding of acGaps) {
+      repairableFindings.push({
+        kind: 'closed-as-done',
+        number: finding.number,
+        missing: finding.missing,
+        repair: repairHintForClosedFinding(repo, finding),
+      });
+    }
+  }
+  if (coverage.quietClaims.complete) {
+    for (const finding of quietClaims) {
+      repairableFindings.push({
+        kind: 'quiet-claim',
+        number: finding.number,
+        ageDays: finding.ageDays,
+        repair: repairHintForQuietClaim(repo, finding),
+      });
+    }
   }
 
   const legacyFound = findLegacyTrackers(deps, repoRoot);
@@ -2564,6 +2673,8 @@ function cmdReport(args, flags, deps) {
     closedWithMissingEvidence: acGaps,
     evidenceThatDoesNotBelong: badEvidence,
     claimedButQuiet: quietClaims,
+    coverage,
+    repairableFindings,
     legacyTrackers: legacyFound,
     truncatedSections: [...truncated],
   };
@@ -2585,11 +2696,23 @@ function cmdReport(args, flags, deps) {
   print(deps.stdout, `Possible duplicates flagged at filing: ${flaggedDuplicates.length}${list(data.possibleDuplicatesFlagged)}`);
   print(deps.stdout, `Open parents whose children are all closed: ${doneParents.length}${list(data.doneParents)}`
     + (doneParents.length ? "\n  (check each parent's own criteria before closing — closed children don't mean it is done)" : ''));
-  print(deps.stdout, `Closed as done (last 7d) with missing or incomplete acceptance evidence: ${acGaps.length}${list(acGaps.map((g) => g.number))}`);
+  const closedWindowLabel = flags.since === undefined ? 'last 7d' : `since ${sinceDate.slice(0, 10)}`;
+  print(deps.stdout, `Closed as done (${closedWindowLabel}) with missing or incomplete acceptance evidence: ${acGaps.length}${list(acGaps.map((g) => g.number))}`);
+  print(deps.stdout, `Closed-as-done review coverage: ${coverage.closedAsDone.examined}/${coverage.closedAsDone.eligible} examined (${coverage.closedAsDone.callsUsed} API calls${coverage.closedAsDone.complete ? ', complete' : ', incomplete'})`);
   print(deps.stdout, `Evidence that doesn't belong: ${badEvidence.length}${badEvidence.length ? ' — ' + badEvidence.map((b) => `#${b.issue}(PR #${b.pr}: ${b.reason})`).join(' ') : ''}`);
   print(deps.stdout, `Claimed but quiet ${settings.staleClaimDays}+ days: ${quietClaims.length}${quietClaims.length ? ' — ' + quietClaims.map((q) => `#${q.number}(${q.ageDays}d)`).join(' ') : ''}`);
+  print(deps.stdout, `Quiet-claims review coverage: ${coverage.quietClaims.examined}/${coverage.quietClaims.eligible} examined (${coverage.quietClaims.callsUsed} API calls${coverage.quietClaims.complete ? ', complete' : ', incomplete'})`);
+  for (const finding of repairableFindings) print(deps.stdout, `Repair #${finding.number}: ${finding.repair}`);
   print(deps.stdout, `Legacy trackers present: ${legacyFound.length ? legacyFound.join(', ') + ' — migrate or retire' : 'none'}`);
-  if (truncated.size) print(deps.stdout, `Note: some sections were incomplete or truncated${calls >= REPORT_API_CALL_CAP ? ' (API call cap reached)' : ''}: ${[...truncated].join('; ')}`);
+  if (truncated.size) {
+    print(deps.stdout, `Note: some sections were incomplete or truncated${calls >= REPORT_API_CALL_CAP ? ' (API call cap reached)' : ''}: ${[...truncated].join('; ')}`);
+    if (truncated.has('closed-as-done review')) {
+      print(deps.stdout, 'Next: rerun with a narrower --since date until the closed-as-done coverage is complete.');
+    }
+    if (truncated.has('quiet-claims review')) {
+      print(deps.stdout, 'Next: repair the quiet-claim candidate search or rerun after GitHub search is complete; no partial quiet-claim result is actionable.');
+    }
+  }
 
   return truncated.size || acGaps.length || badEvidence.length ? EXIT_CODES.INCOMPLETE : EXIT_CODES.OK;
 }
@@ -2663,7 +2786,7 @@ function printHelp(deps) {
     '  close <N> --not-planned --why "<text>" [--dry-run] [--repo O/R]',
     '  close <N> --duplicate-of M [--dry-run] [--repo O/R]',
     '  link <N> [--parent M] [--blocked-by M,K] [--dry-run] [--repo O/R]',
-    '  report [--json] [--repo O/R]',
+    '  report [--json] [--since YYYY-MM-DD] [--repo O/R]',
     '  setup [--dry-run] [--repo O/R]',
     '  help | --help',
     '',
