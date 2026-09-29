@@ -251,7 +251,7 @@ a status-zero API response alone is not proof.
 - `close N --done "<one line>" [--success "<how the success criteria were checked + proof pointer>"]` — posts
   `Done / Evidence / Success check` and closes only when every applicable AC has verified evidence and
   every success criterion has a positive observed result or is explicitly transferred to a valid open
-  `Verify:` task. Failed and inconclusive observations are not success proof. Missing
+  `Verify:` task. Failed, blocked and inconclusive observations are not success proof. Missing
   proof is a closure error, not a style warning. `--success` is for issues with success criteria
   (change, epic); a bug or task closes on its acceptance criteria plus the applicable Definition of Done.
   An explicit owner-approved residual-risk exception may record why proof is unavailable, its expiry and
@@ -299,7 +299,8 @@ identity is validated separately when PR evidence is consumed. If the key matche
 distinct canonical issue, reconciliation is ambiguous and returns incomplete rather than choosing one.
 If the key is not found, the reconciliation attempt stops without filing; confirm the original create
 did not land, then start a fresh `new` command without the key. A failed reconciliation read is
-incomplete and files nothing.
+incomplete and files nothing; a search response whose `total_count` exceeds its returned item count is
+also incomplete, because a truncated result cannot establish a unique match.
 
 close --duplicate-of first validates that the duplicate target is a real, identity-matching issue in
 the same repository, then records a closure marker before the remote close so an ambiguous close can

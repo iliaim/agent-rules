@@ -119,7 +119,7 @@ function okJson(data) {
     }
     if (normalizedValue && typeof normalizedValue === 'object' && Array.isArray(normalizedValue.items)
       && !Object.prototype.hasOwnProperty.call(normalizedValue, 'incomplete_results')) {
-      return { incomplete_results: false, ...normalizedValue };
+      return { incomplete_results: false, total_count: normalizedValue.items.length, ...normalizedValue };
     }
     return normalizedValue;
   };
@@ -578,6 +578,22 @@ test('new: incomplete GitHub search results fail closed during reconciliation', 
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
 });
 
+test('new: truncated reconciliation search results fail closed even when incomplete_results is false', async () => {
+  const key = '45444444-4444-4444-8444-444444444444';
+  const { deps, repoDir, stderr } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes('track-work submission-key:')),
+        okJson({ total_count: 2, items: [{ number: 77, title: 'Bug: Odds broken', state: 'open', body: `track-work submission-key: ${key}`, html_url: `https://github.com/${REPO}/issues/77`, url: `https://api.github.com/repos/${REPO}/issues/77` }] })],
+      [(a) => isCmd(a, 'issue', 'create'), () => { throw new Error('truncated reconciliation must not create'); }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--reconcile-key', key], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stderr.text(), /submission-key reconciliation returned incomplete data/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
+});
+
 test('new: a 404-style gh failure hints at the issue number and --repo', async () => {
   const { deps, repoDir, stderr } = makeDeps({
     gh: routerGh([
@@ -933,6 +949,16 @@ test('close --done: a failed observation is not acceptance evidence', async () =
     comments: [{ body: 'Log · verified: AC1 ✔ regression failed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
   });
   assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /AC1 has no verified evidence linked/);
+});
+
+test('close --done: a blocked observation is not acceptance evidence', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [{ body: 'Log · verified: AC1 ✔ blocked by auth https://example.com/proof', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /AC1 has no verified evidence linked/);
 });
 
@@ -1541,6 +1567,17 @@ test('close: rejects contradictory canonical issue URLs', async () => {
   assert.match(stderr.text(), /returned issue identity does not match/);
 });
 
+test('close: rejects an issue detail carrying a non-null pull request marker', async () => {
+  const { deps, stderr } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'mixed issue and pull request', labels: [], body: '', number: 7, html_url: `https://github.com/${REPO}/issues/7`, url: `https://api.github.com/repos/${REPO}/issues/7`, pull_request: { html_url: `https://github.com/${REPO}/pull/7` } })],
+    ]),
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stderr.text(), /returned issue identity does not match|malformed/);
+});
+
 test('report: rejects issue-list records that are PR-shaped or have mixed canonical URLs', async () => {
   for (const issue of [
     { number: 1, title: 'pull-shaped', state: 'open', body: '', labels: [], html_url: `https://github.com/${REPO}/pull/1`, url: `https://api.github.com/repos/${REPO}/pulls/1` },
@@ -2114,7 +2151,7 @@ test('report: malformed issue, comment, and PR JSON are incomplete', async (t) =
 
 test('close --done --success: rejects a failed or inconclusive success observation', async () => {
   const { deps, stdout } = closeDeps({ issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n\n## Success criteria\nThe live page passes.\n', comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://x/1' }] });
-  for (const success of ['failed to load #99', 'no page loaded #99', 'failure observed #99', 'unverified production pass #99', 'unconfirmed production pass #99', 'unchecked production pass #99', 'pass is impossible #99', "didn't pass #99", "won't pass #99", "couldn't pass #99", "don't pass #99", "hasn't passed #99", "haven't passed #99", 'if the production page passes https://x/check', 'the production page should pass https://x/check', 'the production page will pass https://x/check', 'the production page could pass https://x/check', 'maybe the production page passes https://x/check']) {
+  for (const success of ['failed to load #99', 'no page loaded #99', 'failure observed #99', 'blocked by auth https://x/check', 'unverified production pass #99', 'unconfirmed production pass #99', 'unchecked production pass #99', 'pass is impossible #99', "didn't pass #99", "won't pass #99", "couldn't pass #99", "don't pass #99", "hasn't passed #99", "haven't passed #99", 'if the production page passes https://x/check', 'the production page should pass https://x/check', 'the production page will pass https://x/check', 'the production page could pass https://x/check', 'maybe the production page passes https://x/check']) {
     const code = await run(['close', '7', '--done', 'shipped the fix', '--success', success, '--repo', REPO], deps);
     assert.equal(code, EXIT_CODES.INCOMPLETE, success);
   }

@@ -247,6 +247,7 @@ function isIssueDetail(item) {
     && (item.body === null || typeof item.body === 'string')
     && Array.isArray(item.labels)
     && item.labels.every(isLabel)
+    && (!hasOwn(item, 'pull_request') || item.pull_request === null)
     && (!hasOwn(item, 'events_url') || isHttpUrl(item.events_url))
     && (!hasOwn(item, 'timeline_url') || isHttpUrl(item.timeline_url));
 }
@@ -871,7 +872,7 @@ function hasEvidenceContext(line) {
 function hasPositiveEvidenceContext(line) {
   return hasEvidenceContext(line)
     && !hasUnsupportedResultModality(line)
-    && !/\b(?:fail(?:ed|ure|ing|s)?|inconclusive|no|not|without|missing|error|broken)\b/i.test(String(line));
+    && !/\b(?:fail(?:ed|ure|ing|s)?|inconclusive|no|not|without|missing|error|broken|blocked)\b/i.test(String(line));
 }
 
 function hasUnsupportedResultModality(text) {
@@ -881,7 +882,7 @@ function hasUnsupportedResultModality(text) {
 function hasPositiveSuccessResult(text) {
   const value = String(text);
   if (hasUnsupportedResultModality(value)) return false;
-  if (/\b(?:no|not|never|without|pending|tbd|todo|unknown|unverified|unconfirmed|unchecked|unvalidated|impossible|unattainable|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.test(value)) return false;
+  if (/\b(?:no|not|never|without|pending|tbd|todo|unknown|unverified|unconfirmed|unchecked|unvalidated|impossible|unattainable|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|blocked|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.test(value)) return false;
   return /\b(?:pass(?:ed|es)?|success(?:ful(?:ly)?)?|succeed(?:ed|s)?|verified|observed|rendered|matched|confirmed|shows?|returns?)\b/i.test(value);
 }
 
@@ -1259,6 +1260,7 @@ function cmdNew(args, flags, deps) {
     }
     const parsedReconciliation = readObject(reconciled, 'submission-key reconciliation', (value) => isRecord(value)
       && value.incomplete_results === false
+      && Number.isInteger(value.total_count) && value.total_count === value.items?.length
       && Array.isArray(value.items) && value.items.every((item) => isDuplicateSearch(item)
         && hasCanonicalIssueIdentity(item, repo, item.number)));
     if (!parsedReconciliation.ok) {
