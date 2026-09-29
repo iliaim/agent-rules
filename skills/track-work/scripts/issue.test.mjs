@@ -106,6 +106,17 @@ function okJson(data) {
         url: `https://api.github.com/repos/${REPO}/issues/${normalizedValue.number}`,
       };
     }
+    if (normalizedValue && typeof normalizedValue === 'object'
+      && Number.isInteger(normalizedValue.number)
+      && typeof normalizedValue.title === 'string'
+      && (normalizedValue.state === 'open' || normalizedValue.state === 'closed')
+      && !Object.prototype.hasOwnProperty.call(normalizedValue, 'html_url')) {
+      normalizedValue = {
+        ...normalizedValue,
+        html_url: `https://github.com/${REPO}/issues/${normalizedValue.number}`,
+        url: `https://api.github.com/repos/${REPO}/issues/${normalizedValue.number}`,
+      };
+    }
     if (normalizedValue && typeof normalizedValue === 'object' && Array.isArray(normalizedValue.items)
       && !Object.prototype.hasOwnProperty.call(normalizedValue, 'incomplete_results')) {
       return { incomplete_results: false, ...normalizedValue };
@@ -383,7 +394,7 @@ test('new: appends a Possible duplicates line to the filed body when candidates 
   let finalBody;
   const { deps, repoDir } = makeDeps({
     gh: routerGh([
-      [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes('in:title')), okJson({ items: [{ number: 42, state: 'open', title: 'Odds broken again' }] })],
+      [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes('in:title')), okJson({ items: [{ number: 42, state: 'open', title: 'Odds broken again', html_url: `https://github.com/${REPO}/issues/42`, url: `https://api.github.com/repos/${REPO}/issues/42` }] })],
       zeroBacklog,
       [(a) => isCmd(a, 'issue', 'create'), (a) => {
         // The temp body file is deleted right after a successful create (fix 12), so read it
@@ -470,7 +481,7 @@ test('new: an explicit reconciliation key finds an already-filed issue without c
     gh: routerGh([
       [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes(`track-work submission-key: ${key}`)),
         okJson({ items: [{ number: 77, title: 'Bug: Odds broken', state: 'open', body: `track-work submission-key: ${key}`, html_url: `https://github.com/${REPO}/issues/77`, url: `https://api.github.com/repos/${REPO}/issues/77` }] })],
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/77`, okJson({ number: 77, state: 'open', title: 'Bug: Odds broken', labels: [], body: `track-work submission-key: ${key}`, events_url: `https://api.github.com/repos/${REPO}/issues/77/events`, timeline_url: `https://api.github.com/repos/${REPO}/issues/77/timeline` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/77`, okJson({ number: 77, state: 'open', title: 'Bug: Odds broken', labels: [], body: `<!-- track-work submission-key: ${key} -->`, events_url: `https://api.github.com/repos/${REPO}/issues/77/events`, timeline_url: `https://api.github.com/repos/${REPO}/issues/77/timeline` })],
       zeroBacklog,
       [(a) => isCmd(a, 'issue', 'create'), () => { throw new Error('reconciliation must prevent a second create'); }],
     ]),
@@ -488,7 +499,7 @@ test('new: reconciliation rejects a search hit whose canonical issue does not ca
     gh: routerGh([
       [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes(`track-work submission-key: ${key}`)),
         okJson({ items: [{ number: 77, title: 'Bug: Odds broken', state: 'open', body: `track-work submission-key: ${key}`, html_url: `https://github.com/${REPO}/issues/77`, url: `https://api.github.com/repos/${REPO}/issues/77` }] })],
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/77`, okJson({ number: 77, state: 'open', title: 'Bug: Odds broken', labels: [], body: 'different marker', events_url: `https://api.github.com/repos/${REPO}/issues/77/events`, timeline_url: `https://api.github.com/repos/${REPO}/issues/77/timeline` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/77`, okJson({ number: 77, state: 'open', title: 'Bug: Odds broken', labels: [], body: `track-work submission-key: ${key}-suffix`, events_url: `https://api.github.com/repos/${REPO}/issues/77/events`, timeline_url: `https://api.github.com/repos/${REPO}/issues/77/timeline` })],
       [(a) => isCmd(a, 'issue', 'create'), () => { throw new Error('unverified reconciliation must not create'); }],
     ]),
   });
@@ -497,6 +508,28 @@ test('new: reconciliation rejects a search hit whose canonical issue does not ca
   assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.match(stderr.text(), /unverified candidate/);
 });
+
+test('new: reconciliation refuses multiple canonical issues carrying the same submission marker', async () => {
+  const key = '13111111-1111-4111-8111-111111111111';
+  const marker = `<!-- track-work submission-key: ${key} -->`;
+  const { deps, repoDir, stderr } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes(`track-work submission-key: ${key}`)),
+        okJson({ items: [
+          { number: 77, title: 'Bug: Odds broken', state: 'open', body: `track-work submission-key: ${key}`, html_url: `https://github.com/${REPO}/issues/77`, url: `https://api.github.com/repos/${REPO}/issues/77` },
+          { number: 78, title: 'Bug: Odds broken duplicate', state: 'open', body: `track-work submission-key: ${key}`, html_url: `https://github.com/${REPO}/issues/78`, url: `https://api.github.com/repos/${REPO}/issues/78` },
+        ] })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/77`, okJson({ number: 77, state: 'open', title: 'Bug: Odds broken', labels: [], body: marker, events_url: `https://api.github.com/repos/${REPO}/issues/77/events`, timeline_url: `https://api.github.com/repos/${REPO}/issues/77/timeline` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/78`, okJson({ number: 78, state: 'open', title: 'Bug: Odds broken duplicate', labels: [], body: marker, events_url: `https://api.github.com/repos/${REPO}/issues/78/events`, timeline_url: `https://api.github.com/repos/${REPO}/issues/78/timeline` })],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--reconcile-key', key], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stderr.text(), /reconciliation is ambiguous/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
+});
+
 test('new: an explicit reconciliation key fails closed when no issue matches', async () => {
   const key = '22222222-2222-4222-8222-222222222222';
   const { deps, repoDir, stdout } = makeDeps({
@@ -1497,6 +1530,29 @@ test('close: rejects a status-zero issue response with the wrong identity', asyn
   assert.match(stderr.text(), /returned issue identity does not match/);
 });
 
+test('close: rejects contradictory canonical issue URLs', async () => {
+  const { deps, stderr } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'mixed identity', labels: [], body: '', number: 7, html_url: `https://github.com/${REPO}/issues/7`, url: `https://api.github.com/repos/other/widgets/issues/7` })],
+    ]),
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stderr.text(), /returned issue identity does not match/);
+});
+
+test('report: rejects issue-list records that are PR-shaped or have mixed canonical URLs', async () => {
+  for (const issue of [
+    { number: 1, title: 'pull-shaped', state: 'open', body: '', labels: [], html_url: `https://github.com/${REPO}/pull/1`, url: `https://api.github.com/repos/${REPO}/pulls/1` },
+    { number: 2, title: 'mixed identity', state: 'open', body: '', labels: [], html_url: `https://github.com/${REPO}/issues/2`, url: `https://api.github.com/repos/other/widgets/issues/2` },
+  ]) {
+    const { deps } = makeDeps({
+      gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([issue])]]),
+    });
+    assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE, issue.title);
+  }
+});
+
 test('report: treats a status-zero PR response with the wrong identity as incomplete', async () => {
   const closed = {
     number: 42, title: 'work', labels: [{ name: 'type:bug' }], state_reason: 'completed',
@@ -2058,7 +2114,7 @@ test('report: malformed issue, comment, and PR JSON are incomplete', async (t) =
 
 test('close --done --success: rejects a failed or inconclusive success observation', async () => {
   const { deps, stdout } = closeDeps({ issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n\n## Success criteria\nThe live page passes.\n', comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://x/1' }] });
-  for (const success of ['failed to load #99', 'no page loaded #99', 'failure observed #99', 'unverified production pass #99', 'unconfirmed production pass #99', 'unchecked production pass #99', 'pass is impossible #99', "didn't pass #99", "won't pass #99", "couldn't pass #99", "don't pass #99", "hasn't passed #99", "haven't passed #99"]) {
+  for (const success of ['failed to load #99', 'no page loaded #99', 'failure observed #99', 'unverified production pass #99', 'unconfirmed production pass #99', 'unchecked production pass #99', 'pass is impossible #99', "didn't pass #99", "won't pass #99", "couldn't pass #99", "don't pass #99", "hasn't passed #99", "haven't passed #99", 'if the production page passes https://x/check', 'the production page should pass https://x/check', 'the production page will pass https://x/check', 'the production page could pass https://x/check', 'maybe the production page passes https://x/check']) {
     const code = await run(['close', '7', '--done', 'shipped the fix', '--success', success, '--repo', REPO], deps);
     assert.equal(code, EXIT_CODES.INCOMPLETE, success);
   }

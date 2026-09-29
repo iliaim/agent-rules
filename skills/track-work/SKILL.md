@@ -293,9 +293,13 @@ close mode, so an externally closed issue receives no new closure comment.
 For an ambiguous `new`, retry only with the exact printed `--reconcile-key`; the helper searches for
 that hidden submission marker first and returns the existing issue without filing another one when it
 is found. It then re-reads the canonical issue and requires the exact marker plus matching repository
-and issue identity before returning success. If the key is not found, the reconciliation attempt
-stops without filing; confirm the original create did not land, then start a fresh `new` command
-without the key. A failed reconciliation read is incomplete and files nothing.
+and issue identity before returning success. Issue-list and duplicate-search records must be canonical
+issue records (not pull requests), and every supplied GitHub identity URL must agree; pull-request
+identity is validated separately when PR evidence is consumed. If the key matches more than one
+distinct canonical issue, reconciliation is ambiguous and returns incomplete rather than choosing one.
+If the key is not found, the reconciliation attempt stops without filing; confirm the original create
+did not land, then start a fresh `new` command without the key. A failed reconciliation read is
+incomplete and files nothing.
 
 close --duplicate-of first validates that the duplicate target is a real, identity-matching issue in
 the same repository, then records a closure marker before the remote close so an ambiguous close can

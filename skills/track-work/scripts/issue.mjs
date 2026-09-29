@@ -229,7 +229,7 @@ function isIssueListItem(item, { closed = false, repo = null } = {}) {
     && (!hasOwn(item, 'pull_request') || item.pull_request === null || isPullRequestMarker(item.pull_request))
     && (!hasOwn(item, 'events_url') || isHttpUrl(item.events_url))
     && (!hasOwn(item, 'timeline_url') || isHttpUrl(item.timeline_url))
-    && (!repo || hasCanonicalRepositoryIdentity(item, repo, item.number))
+    && (!repo || hasCanonicalIssueIdentity(item, repo, item.number))
     && (!hasOwn(item, 'sub_issues_summary') || isSubIssuesSummary(item.sub_issues_summary))
     && isTimestamp(item.created_at)
     && isTimestamp(item.updated_at)
@@ -278,35 +278,14 @@ function hasCanonicalIssueIdentity(item, repo, number) {
   if (!Number.isInteger(item?.number) || item.number !== expectedNumber) return false;
   const expectedHtmlPath = `/${repo}/issues/${expectedNumber}`.toLowerCase();
   const expectedApiPath = `/repos/${repo}/issues/${expectedNumber}`.toLowerCase();
-  return [item.html_url, item.url].some((value) => {
+  const presentUrls = [item.html_url, item.url].filter((value) => value !== undefined);
+  return presentUrls.length > 0 && presentUrls.every((value) => {
     if (!isHttpUrl(value)) return false;
     try {
       const url = new URL(value);
       const path = url.pathname.toLowerCase();
       return (url.hostname.toLowerCase() === 'github.com' && path === expectedHtmlPath)
         || (url.hostname.toLowerCase() === 'api.github.com' && path === expectedApiPath);
-    } catch {
-      return false;
-    }
-  });
-}
-
-function hasCanonicalRepositoryIdentity(item, repo, number) {
-  const expectedNumber = Number(number);
-  if (!Number.isInteger(item?.number) || item.number !== expectedNumber) return false;
-  const expectedIssuePath = `/issues/${expectedNumber}`.toLowerCase();
-  const expectedPullPath = `/pull/${expectedNumber}`.toLowerCase();
-  const expectedApiIssuePath = `/repos/${repo}/issues/${expectedNumber}`.toLowerCase();
-  const expectedApiPullPath = `/repos/${repo}/pulls/${expectedNumber}`.toLowerCase();
-  return [item.html_url, item.url].some((value) => {
-    if (!isHttpUrl(value)) return false;
-    try {
-      const url = new URL(value);
-      const path = url.pathname.toLowerCase();
-      return (url.hostname.toLowerCase() === 'github.com'
-        && (path === `/${repo.toLowerCase()}${expectedIssuePath}` || path === `/${repo.toLowerCase()}${expectedPullPath}`))
-        || (url.hostname.toLowerCase() === 'api.github.com'
-          && (path === expectedApiIssuePath || path === expectedApiPullPath));
     } catch {
       return false;
     }
@@ -326,7 +305,8 @@ function hasCanonicalPullRequestIdentity(item, repo, number) {
   if (!Number.isInteger(item?.number) || item.number !== Number(number)) return false;
   const expectedHtmlPath = `/${repo}/pull/${number}`.toLowerCase();
   const expectedApiPath = `/repos/${repo}/pulls/${number}`.toLowerCase();
-  return [item.html_url, item.url].some((value) => {
+  const presentUrls = [item.html_url, item.url].filter((value) => value !== undefined);
+  return presentUrls.length > 0 && presentUrls.every((value) => {
     if (!isHttpUrl(value)) return false;
     try {
       const url = new URL(value);
@@ -363,7 +343,13 @@ function isDuplicateSearch(item) {
     && Number.isInteger(item.number)
     && item.number > 0
     && typeof item.title === 'string'
-    && (item.state === 'open' || item.state === 'closed');
+    && (item.state === 'open' || item.state === 'closed')
+    && (!hasOwn(item, 'pull_request') || item.pull_request === null);
+}
+
+function hasExactSubmissionMarker(body, key) {
+  const marker = `<!-- track-work submission-key: ${key} -->`;
+  return String(body || '').split(/\r?\n/).some((line) => line.trim() === marker);
 }
 
 function parseIssueNumber(raw) {
@@ -884,11 +870,17 @@ function hasEvidenceContext(line) {
 
 function hasPositiveEvidenceContext(line) {
   return hasEvidenceContext(line)
+    && !hasUnsupportedResultModality(line)
     && !/\b(?:fail(?:ed|ure|ing|s)?|inconclusive|no|not|without|missing|error|broken)\b/i.test(String(line));
+}
+
+function hasUnsupportedResultModality(text) {
+  return /\b(?:if|unless|should|shall|will|would|could|may|might|maybe|possibly|expect(?:ed)?|hopefully|later|eventually)\b/i.test(String(text));
 }
 
 function hasPositiveSuccessResult(text) {
   const value = String(text);
+  if (hasUnsupportedResultModality(value)) return false;
   if (/\b(?:no|not|never|without|pending|tbd|todo|unknown|unverified|unconfirmed|unchecked|unvalidated|impossible|unattainable|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.test(value)) return false;
   return /\b(?:pass(?:ed|es)?|success(?:ful(?:ly)?)?|succeed(?:ed|s)?|verified|observed|rendered|matched|confirmed|shows?|returns?)\b/i.test(value);
 }
@@ -1268,27 +1260,31 @@ function cmdNew(args, flags, deps) {
     const parsedReconciliation = readObject(reconciled, 'submission-key reconciliation', (value) => isRecord(value)
       && value.incomplete_results === false
       && Array.isArray(value.items) && value.items.every((item) => isDuplicateSearch(item)
-        && (!hasOwn(item, 'pull_request') || item.pull_request === null)
-        && hasCanonicalRepositoryIdentity(item, repo, item.number)));
+        && hasCanonicalIssueIdentity(item, repo, item.number)));
     if (!parsedReconciliation.ok) {
       print(deps.stderr, msg('submission-key reconciliation returned incomplete data', parsedReconciliation.reason, 'repair the GitHub response before retrying'));
       return EXIT_CODES.INCOMPLETE;
     }
     const matching = [];
-    for (const candidate of parsedReconciliation.value.items) {
-      const existingArgs = ['api', `repos/${repo}/issues/${candidate.number}`];
+    const candidateNumbers = [...new Set(parsedReconciliation.value.items.map((candidate) => candidate.number))];
+    for (const candidateNumber of candidateNumbers) {
+      const existingArgs = ['api', `repos/${repo}/issues/${candidateNumber}`];
       const existingResult = deps.gh(existingArgs);
       if (!processSucceeded(existingResult)) {
         reportGhFailure(deps, existingArgs, existingResult);
         print(deps.stdout, 'Reconciliation could not verify the candidate issue; no new issue was filed. Repair the GitHub read and retry the reconciliation key.');
         return EXIT_CODES.INCOMPLETE;
       }
-      const existingParsed = readIssueFor(repo, candidate.number, existingResult, `reconciled issue #${candidate.number}`);
-      if (!existingParsed.ok || !String(existingParsed.value.body || '').includes(`track-work submission-key: ${submissionKey}`)) {
+      const existingParsed = readIssueFor(repo, candidateNumber, existingResult, `reconciled issue #${candidateNumber}`);
+      if (!existingParsed.ok || !hasExactSubmissionMarker(existingParsed.value.body, submissionKey)) {
         print(deps.stderr, msg('submission-key reconciliation found an unverified candidate', 'the exact submission marker or issue identity was not present in the canonical issue response', 'repair the GitHub response before retrying the reconciliation key'));
         return EXIT_CODES.INCOMPLETE;
       }
       matching.push(existingParsed.value);
+    }
+    if (matching.length > 1) {
+      print(deps.stderr, msg('submission-key reconciliation is ambiguous', 'more than one canonical issue carries this exact submission marker', 'inspect the matching issues and retry with an explicit decision; no issue was treated as authoritative'));
+      return EXIT_CODES.INCOMPLETE;
     }
     if (matching.length) {
       const existing = matching[0];
@@ -1303,7 +1299,9 @@ function cmdNew(args, flags, deps) {
   const dupRaw = deps.gh(dupArgs);
   let duplicates = [];
   if (processSucceeded(dupRaw)) {
-    const parsed = readObject(dupRaw, 'duplicate search', (value) => isRecord(value) && Array.isArray(value.items) && value.items.every(isDuplicateSearch));
+    const parsed = readObject(dupRaw, 'duplicate search', (value) => isRecord(value)
+      && Array.isArray(value.items) && value.items.every((item) => isDuplicateSearch(item)
+        && hasCanonicalIssueIdentity(item, repo, item.number)));
     if (!parsed.ok) {
       print(deps.stderr, msg('duplicate search returned incomplete data', parsed.reason, 'continuing without duplicate candidates; retry the search before filing if this matters'));
     } else {
