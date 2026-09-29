@@ -204,8 +204,17 @@ function isLabel(value) {
   return typeof value === 'string' || (isRecord(value) && typeof value.name === 'string');
 }
 
-function isPullRequestMarker(value) {
-  return isRecord(value) && isHttpUrl(value.html_url);
+function isPullRequestMarker(value, repo = null, number = null) {
+  if (!isRecord(value) || !isHttpUrl(value.html_url)) return false;
+  if (!repo || !Number.isInteger(number)) return true;
+  try {
+    const url = new URL(value.html_url);
+    return url.protocol === 'https:'
+      && url.hostname.toLowerCase() === 'github.com'
+      && url.pathname.toLowerCase() === `/${repo}/pull/${number}`.toLowerCase();
+  } catch {
+    return false;
+  }
 }
 
 function isSubIssuesSummary(value) {
@@ -226,7 +235,7 @@ function isIssueListItem(item, { closed = false, repo = null } = {}) {
     && (item.body === null || typeof item.body === 'string')
     && Array.isArray(item.labels)
     && item.labels.every(isLabel)
-    && (!hasOwn(item, 'pull_request') || item.pull_request === null || isPullRequestMarker(item.pull_request))
+    && (!hasOwn(item, 'pull_request') || item.pull_request === null || isPullRequestMarker(item.pull_request, repo, item.number))
     && (!hasOwn(item, 'events_url') || isHttpUrl(item.events_url))
     && (!hasOwn(item, 'timeline_url') || isHttpUrl(item.timeline_url))
     && (!repo || hasCanonicalIssueIdentity(item, repo, item.number))
@@ -241,7 +250,7 @@ function isIssueListItem(item, { closed = false, repo = null } = {}) {
 
 function isIssueDetail(item) {
   return isRecord(item)
-    && typeof item.state === 'string'
+    && (item.state === 'open' || item.state === 'closed')
     && typeof item.title === 'string'
     && hasOwn(item, 'body')
     && (item.body === null || typeof item.body === 'string')
@@ -876,7 +885,8 @@ function hasPositiveEvidenceContext(line) {
 }
 
 function hasUnsupportedResultModality(text) {
-  return /\b(?:if|unless|should|shall|will|would|could|may|might|maybe|possibly|expect(?:ed)?|hopefully|later|eventually)\b/i.test(String(text));
+  return /\b(?:if|unless|should|shall|will|would|could|may|might|maybe|possibly|expect(?:ed)?|hopefully|later|eventually|conditionally|caveat(?:ed)?|assuming)\b/i.test(String(text))
+    || /\b(?:provided\s+that|subject\s+to|except\s+for|with\s+(?:a\s+)?caveat)\b/i.test(String(text));
 }
 
 function hasPositiveSuccessResult(text) {
@@ -1026,7 +1036,7 @@ function evidenceAfterEpoch(comments, epoch, until = Infinity) {
 }
 
 function isValidDeferredVerify(issue, repo, parentNumber, successText) {
-  if (!issue || issue.state !== 'open' || !/^Verify:\s+/i.test(issue.title || '')) return false;
+  if (!issue || !['open', 'closed'].includes(issue.state) || !/^Verify:\s+/i.test(issue.title || '')) return false;
   if (!deferredParentMatches(issue, repo, parentNumber)) return false;
   const body = issue.body || '';
   const sections = parseSections(body);
@@ -1733,7 +1743,10 @@ function cmdClose(args, flags, deps) {
       print(deps.stderr, msg('closure reconciliation returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
       return EXIT_CODES.INCOMPLETE;
     }
-    if (parsedComments.value.some((comment) => comment.body.includes('Closure key: ' + closureKey))) {
+    const reopen = latestReopenTime(issue, deps, deps.gh, repo);
+    if (!reopen.ok) return EXIT_CODES.INCOMPLETE;
+    const currentEpochComments = evidenceAfterEpoch(parsedComments.value, reopen.time);
+    if (currentEpochComments.some((comment) => comment.body.includes('Closure key: ' + closureKey))) {
       print(deps.stdout, 'Reconciled closure for #' + n + '.');
       return mutationAuditResult(deps, repo, settings);
     }
@@ -1959,7 +1972,10 @@ function cmdClose(args, flags, deps) {
       return EXIT_CODES.INCOMPLETE;
     }
     const closingBody = `Closed as not planned: ${flags.why}\nClosure key: ${closureKey}`;
-    const existingClosure = parsedComments.value.some((comment) => comment.body.includes(`Closure key: ${closureKey}`)
+    const reopen = latestReopenTime(issue, deps, deps.gh, repo);
+    if (!reopen.ok) return EXIT_CODES.INCOMPLETE;
+    const currentEpochComments = evidenceAfterEpoch(parsedComments.value, reopen.time);
+    const existingClosure = currentEpochComments.some((comment) => comment.body.includes(`Closure key: ${closureKey}`)
       || comment.body.startsWith(`Closed as not planned: ${flags.why}`));
     if (!existingClosure) writeCommands.push(['issue', 'comment', String(n), '--repo', repo, '--body', closingBody]);
     writeCommands.push(['issue', 'close', String(n), '--repo', repo, '--reason', 'not planned']);
@@ -1976,7 +1992,10 @@ function cmdClose(args, flags, deps) {
       return EXIT_CODES.INCOMPLETE;
     }
     const closingBody = 'Closed as duplicate of #' + flags['duplicate-of'] + '\nClosure key: ' + closureKey;
-    const existingClosure = parsedComments.value.some((comment) => comment.body.includes('Closure key: ' + closureKey));
+    const reopen = latestReopenTime(issue, deps, deps.gh, repo);
+    if (!reopen.ok) return EXIT_CODES.INCOMPLETE;
+    const currentEpochComments = evidenceAfterEpoch(parsedComments.value, reopen.time);
+    const existingClosure = currentEpochComments.some((comment) => comment.body.includes('Closure key: ' + closureKey));
     if (!existingClosure) writeCommands.push(['issue', 'comment', String(n), '--repo', repo, '--body', closingBody]);
     writeCommands.push(['issue', 'close', String(n), '--repo', repo, '--duplicate-of', flags['duplicate-of']]);
   }
@@ -2223,6 +2242,28 @@ function cmdReport(args, flags, deps) {
             if (deferredParsed.ok) {
               deferredValid = !isEmptyOrPlaceholder(sections['Success criteria'])
                 && isValidDeferredVerify(deferredParsed.value, repo, issue.number, sections['Success criteria']);
+              if (deferredValid && deferredParsed.value.state === 'closed') {
+                if (calls >= REPORT_API_CALL_CAP) {
+                  truncated.add('closed-as-done review');
+                } else {
+                  const deferredCommentsArgs = ['api', `repos/${repo}/issues/${deferredNumber}/comments`, '--paginate', '--slurp'];
+                  const deferredCommentsResult = callGh(deferredCommentsArgs);
+                  if (!processSucceeded(deferredCommentsResult)) {
+                    truncated.add('closed-as-done review');
+                    deferredValid = false;
+                  } else {
+                    const deferredCommentsParsed = readPaginated(deferredCommentsResult, `comments for deferred Verify #${deferredNumber}`, isIssueComment, { requireSlurp: true });
+                    if (!deferredCommentsParsed.ok) {
+                      truncated.add('closed-as-done review');
+                      deferredValid = false;
+                    } else {
+                      const terminal = verifyClosureEvidence(deferredCommentsParsed.value, deferredNumber, repo, callGh);
+                      if (terminal.status === 'incomplete') truncated.add('closed-as-done review');
+                      deferredValid = terminal.status === 'ok';
+                    }
+                  }
+                }
+              }
             } else {
               truncated.add('closed-as-done review');
             }

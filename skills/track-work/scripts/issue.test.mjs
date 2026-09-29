@@ -11,6 +11,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { run, runProcess, EXIT_CODES } from './issue.mjs';
 
 const REPO = 'acme/widgets';
@@ -1582,6 +1583,7 @@ test('report: rejects issue-list records that are PR-shaped or have mixed canoni
   for (const issue of [
     { number: 1, title: 'pull-shaped', state: 'open', body: '', labels: [], html_url: `https://github.com/${REPO}/pull/1`, url: `https://api.github.com/repos/${REPO}/pulls/1` },
     { number: 2, title: 'mixed identity', state: 'open', body: '', labels: [], html_url: `https://github.com/${REPO}/issues/2`, url: `https://api.github.com/repos/other/widgets/issues/2` },
+    { number: 3, title: 'wrong pull marker', state: 'open', body: '', labels: [], html_url: `https://github.com/${REPO}/issues/3`, url: `https://api.github.com/repos/${REPO}/issues/3`, pull_request: { html_url: 'https://github.com/other/widgets/pull/3' } },
   ]) {
     const { deps } = makeDeps({
       gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([issue])]]),
@@ -2151,7 +2153,7 @@ test('report: malformed issue, comment, and PR JSON are incomplete', async (t) =
 
 test('close --done --success: rejects a failed or inconclusive success observation', async () => {
   const { deps, stdout } = closeDeps({ issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n\n## Success criteria\nThe live page passes.\n', comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://x/1' }] });
-  for (const success of ['failed to load #99', 'no page loaded #99', 'failure observed #99', 'blocked by auth https://x/check', 'unverified production pass #99', 'unconfirmed production pass #99', 'unchecked production pass #99', 'pass is impossible #99', "didn't pass #99", "won't pass #99", "couldn't pass #99", "don't pass #99", "hasn't passed #99", "haven't passed #99", 'if the production page passes https://x/check', 'the production page should pass https://x/check', 'the production page will pass https://x/check', 'the production page could pass https://x/check', 'maybe the production page passes https://x/check']) {
+  for (const success of ['failed to load #99', 'no page loaded #99', 'failure observed #99', 'blocked by auth https://x/check', 'passed conditionally https://x/check', 'passed with a caveat https://x/check', 'unverified production pass #99', 'unconfirmed production pass #99', 'unchecked production pass #99', 'pass is impossible #99', "didn't pass #99", "won't pass #99", "couldn't pass #99", "don't pass #99", "hasn't passed #99", "haven't passed #99", 'if the production page passes https://x/check', 'the production page should pass https://x/check', 'the production page will pass https://x/check', 'the production page could pass https://x/check', 'maybe the production page passes https://x/check']) {
     const code = await run(['close', '7', '--done', 'shipped the fix', '--success', success, '--repo', REPO], deps);
     assert.equal(code, EXIT_CODES.INCOMPLETE, success);
   }
@@ -2174,6 +2176,30 @@ test('close: refuses to reuse verification from before an issue reopen', async (
   const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /AC1 has no verified evidence linked/);
+});
+
+test('close: does not reconcile a closure marker from before the latest reopen', async () => {
+  const closureKey = createHash('sha256').update(`${REPO}\0${7}\0done:shipped the fix\0success:\0deferred:`).digest('hex').slice(0, 16);
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    issueState: 'closed',
+    comments: [{ body: `Done: shipped the fix\nEvidence: prior proof https://x/1\nClosure key: ${closureKey}`, created_at: '2026-09-20T12:00:00Z' }],
+    events: [{ event: 'reopened', created_at: '2026-09-24T12:00:00Z' }],
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /issue is not open/);
+});
+
+test('close: rejects an issue detail with an unknown state', async () => {
+  const { deps, stderr } = makeDeps({
+    gh: routerGh([[
+      (a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`,
+      okJson({ state: 'unknown', title: 'malformed state', labels: [], body: '', number: 7, html_url: `https://github.com/${REPO}/issues/7`, url: `https://api.github.com/repos/${REPO}/issues/7` }),
+    ]]),
+  });
+  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stderr.text(), /issue lookup returned incomplete data/);
 });
 
 test('close: reports a dedicated reconcile result after a partial write', async () => {
@@ -2526,6 +2552,41 @@ test('report: closed success criteria need a success check or a valid deferred V
   });
   assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
   assert.deepEqual(JSON.parse(stdout.text()).closedWithMissingEvidence, [{ number: 7, missing: ['1', 'success criteria evidence'] }]);
+});
+
+test('report: a deferred Verify may close later when its terminal result passes', async () => {
+  const parent = {
+    number: 7,
+    state: 'closed',
+    title: 'deferred success',
+    labels: [{ name: 'type:change' }],
+    created_at: '2026-09-01T00:00:00Z',
+    updated_at: '2026-09-24T00:00:00Z',
+    body: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
+  };
+  const verify = {
+    number: 99,
+    state: 'closed',
+    title: 'Verify: post-deploy success check',
+    labels: [{ name: 'type:task' }],
+    body: '## What to confirm\nSuccess criteria for #7: odds page loads correctly\n\n## Check when\n2026-10-01\n\n## How to check\nOpen https://example.com/deployed and record pass, fail or inconclusive.\n',
+    parent: { number: 7, html_url: `https://github.com/${REPO}/issues/7`, url: `https://api.github.com/repos/${REPO}/issues/7` },
+  };
+  const { deps, stdout } = reportDeps({ closed: [parent] });
+  deps.gh = routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([{ ...parent, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` }])],
+    [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/7/timeline`, okJson([])],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7/comments`, okJson([
+      { body: 'Log · verified: AC1 ✔ scenario passed https://x/ac1', created_at: '2026-09-23T00:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` },
+      { body: 'Done: shipped\nEvidence: release merged\nClosure key: 0123456789abcdef\nVerification deferred to #99', created_at: '2026-09-23T12:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-2` },
+    ])],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99`, okJson(verify)],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99/comments`, okJson([
+      { body: 'Done: pass: production check passed https://example.com/proof\nEvidence: canonical live check', created_at: '2026-10-01T00:00:00Z', html_url: `https://github.com/${REPO}/issues/99#issuecomment-3` },
+    ])],
+  ]);
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
 });
 
 test('report: incidental deferral text is not authoritative closure evidence', async () => {

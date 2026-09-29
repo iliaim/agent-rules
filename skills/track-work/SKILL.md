@@ -251,7 +251,8 @@ a status-zero API response alone is not proof.
 - `close N --done "<one line>" [--success "<how the success criteria were checked + proof pointer>"]` — posts
   `Done / Evidence / Success check` and closes only when every applicable AC has verified evidence and
   every success criterion has a positive observed result or is explicitly transferred to a valid open
-  `Verify:` task. Failed, blocked and inconclusive observations are not success proof. Missing
+  `Verify:` task. Failed, blocked and inconclusive observations are not success proof. A deferred
+  Verify task may later close; its own terminal result must still be checked. Missing
   proof is a closure error, not a style warning. `--success` is for issues with success criteria
   (change, epic); a bug or task closes on its acceptance criteria plus the applicable Definition of Done.
   An explicit owner-approved residual-risk exception may record why proof is unavailable, its expiry and
