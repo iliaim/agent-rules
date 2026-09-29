@@ -78,6 +78,10 @@ function okJson(data) {
       && !Object.prototype.hasOwnProperty.call(value, 'state')) {
       return { state: value.closed_at ? 'closed' : 'open', ...value };
     }
+    if (value && typeof value === 'object' && Array.isArray(value.items)
+      && !Object.prototype.hasOwnProperty.call(value, 'incomplete_results')) {
+      return { incomplete_results: false, ...value };
+    }
     return value;
   };
   const normalized = normalize(data);
@@ -462,6 +466,22 @@ test('new: malformed reconciliation matches fail closed', async () => {
       [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes('track-work submission-key:')),
         okJson({ items: [{ number: 0, title: 'bad match', state: 'unknown' }] })],
       [(a) => isCmd(a, 'issue', 'create'), () => { throw new Error('malformed reconciliation must not create'); }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--reconcile-key', key], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stderr.text(), /submission-key reconciliation returned incomplete data/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
+});
+
+test('new: incomplete GitHub search results fail closed during reconciliation', async () => {
+  const key = '44444444-4444-4444-8444-444444444444';
+  const { deps, repoDir, stderr } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes('track-work submission-key:')),
+        okJson({ incomplete_results: true, items: [] })],
+      [(a) => isCmd(a, 'issue', 'create'), () => { throw new Error('incomplete reconciliation must not create'); }],
     ]),
   });
   const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);

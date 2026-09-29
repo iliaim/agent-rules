@@ -1185,6 +1185,7 @@ function cmdNew(args, flags, deps) {
       return EXIT_CODES.INCOMPLETE;
     }
     const parsedReconciliation = readObject(reconciled, 'submission-key reconciliation', (value) => isRecord(value)
+      && value.incomplete_results === false
       && Array.isArray(value.items) && value.items.every(isDuplicateSearch));
     if (!parsedReconciliation.ok) {
       print(deps.stderr, msg('submission-key reconciliation returned incomplete data', parsedReconciliation.reason, 'repair the GitHub response before retrying'));
