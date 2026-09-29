@@ -256,6 +256,10 @@ a status-zero API response alone is not proof.
   (change, epic); a bug or task closes on its acceptance criteria plus the applicable Definition of Done.
   An explicit owner-approved residual-risk exception may record why proof is unavailable, its expiry and
   the next check; it must not be presented as verified.
+- A deferred success transfer is authoritative only when the current post-reopen `Done:` closure
+  record carries its `Closure key:` and `Verification deferred to #N` marker. The Verify issue must
+  identify the parent by a canonical URL/object in this repository; matching issue numbers alone are
+  not sufficient.
 - `close N --not-planned --why "<original purpose and why it no longer applies>"` — find out why the
   issue was filed before closing it; "nobody reads it" is not a reason on its own.
 - `close N --duplicate-of M`.
@@ -288,9 +292,10 @@ close mode, so an externally closed issue receives no new closure comment.
 
 For an ambiguous `new`, retry only with the exact printed `--reconcile-key`; the helper searches for
 that hidden submission marker first and returns the existing issue without filing another one when it
-is found. If the key is not found, the reconciliation attempt stops without filing; confirm the
-original create did not land, then start a fresh `new` command without the key. A failed
-reconciliation read is incomplete and files nothing.
+is found. It then re-reads the canonical issue and requires the exact marker plus matching repository
+and issue identity before returning success. If the key is not found, the reconciliation attempt
+stops without filing; confirm the original create did not land, then start a fresh `new` command
+without the key. A failed reconciliation read is incomplete and files nothing.
 
 close --duplicate-of first validates that the duplicate target is a real, identity-matching issue in
 the same repository, then records a closure marker before the remote close so an ambiguous close can

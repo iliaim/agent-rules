@@ -215,7 +215,7 @@ function isSubIssuesSummary(value) {
     && value.completed <= value.total);
 }
 
-function isIssueListItem(item, { closed = false } = {}) {
+function isIssueListItem(item, { closed = false, repo = null } = {}) {
   return isRecord(item)
     && Number.isInteger(item.number)
     && item.number > 0
@@ -229,6 +229,7 @@ function isIssueListItem(item, { closed = false } = {}) {
     && (!hasOwn(item, 'pull_request') || item.pull_request === null || isPullRequestMarker(item.pull_request))
     && (!hasOwn(item, 'events_url') || isHttpUrl(item.events_url))
     && (!hasOwn(item, 'timeline_url') || isHttpUrl(item.timeline_url))
+    && (!repo || hasCanonicalRepositoryIdentity(item, repo, item.number))
     && (!hasOwn(item, 'sub_issues_summary') || isSubIssuesSummary(item.sub_issues_summary))
     && isTimestamp(item.created_at)
     && isTimestamp(item.updated_at)
@@ -284,6 +285,28 @@ function hasCanonicalIssueIdentity(item, repo, number) {
       const path = url.pathname.toLowerCase();
       return (url.hostname.toLowerCase() === 'github.com' && path === expectedHtmlPath)
         || (url.hostname.toLowerCase() === 'api.github.com' && path === expectedApiPath);
+    } catch {
+      return false;
+    }
+  });
+}
+
+function hasCanonicalRepositoryIdentity(item, repo, number) {
+  const expectedNumber = Number(number);
+  if (!Number.isInteger(item?.number) || item.number !== expectedNumber) return false;
+  const expectedIssuePath = `/issues/${expectedNumber}`.toLowerCase();
+  const expectedPullPath = `/pull/${expectedNumber}`.toLowerCase();
+  const expectedApiIssuePath = `/repos/${repo}/issues/${expectedNumber}`.toLowerCase();
+  const expectedApiPullPath = `/repos/${repo}/pulls/${expectedNumber}`.toLowerCase();
+  return [item.html_url, item.url].some((value) => {
+    if (!isHttpUrl(value)) return false;
+    try {
+      const url = new URL(value);
+      const path = url.pathname.toLowerCase();
+      return (url.hostname.toLowerCase() === 'github.com'
+        && (path === `/${repo.toLowerCase()}${expectedIssuePath}` || path === `/${repo.toLowerCase()}${expectedPullPath}`))
+        || (url.hostname.toLowerCase() === 'api.github.com'
+          && (path === expectedApiIssuePath || path === expectedApiPullPath));
     } catch {
       return false;
     }
@@ -866,7 +889,7 @@ function hasPositiveEvidenceContext(line) {
 
 function hasPositiveSuccessResult(text) {
   const value = String(text);
-  if (/\b(?:no|not|never|without|pending|tbd|todo|unknown|unverified|unconfirmed|unchecked|unvalidated|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.test(value)) return false;
+  if (/\b(?:no|not|never|without|pending|tbd|todo|unknown|unverified|unconfirmed|unchecked|unvalidated|impossible|unattainable|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.test(value)) return false;
   return /\b(?:pass(?:ed|es)?|success(?:ful(?:ly)?)?|succeed(?:ed|s)?|verified|observed|rendered|matched|confirmed|shows?|returns?)\b/i.test(value);
 }
 
@@ -945,7 +968,10 @@ function hasSuccessEvidence(comments, issueNumber = null, repo = null, validateP
 }
 
 function deferredVerifyNumber(comments) {
-  for (const comment of comments) {
+  const closures = comments
+    .filter((comment) => /^Done:\s/i.test(comment.body || '') && /Closure key:\s*[0-9a-f]{16}\b/i.test(comment.body || ''))
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
+  for (const comment of closures) {
     const m = comment.body.match(/Verification deferred to #([0-9]+)/i);
     if (m) return Number(m[1]);
   }
@@ -1006,9 +1032,9 @@ function evidenceAfterEpoch(comments, epoch, until = Infinity) {
   });
 }
 
-function isValidDeferredVerify(issue, parentNumber, successText) {
+function isValidDeferredVerify(issue, repo, parentNumber, successText) {
   if (!issue || issue.state !== 'open' || !/^Verify:\s+/i.test(issue.title || '')) return false;
-  if (deferredParentNumber(issue) !== parentNumber) return false;
+  if (!deferredParentMatches(issue, repo, parentNumber)) return false;
   const body = issue.body || '';
   const sections = parseSections(body);
   for (const heading of ['What to confirm', 'Check when', 'How to check']) {
@@ -1091,7 +1117,7 @@ function backlogStatusLine(n, budget) {
 function fetchOpenBacklogCount(deps, repo, settings) {
   const args = ['api', `repos/${repo}/issues?state=open&per_page=100`, '--paginate', '--slurp'];
   const r = deps.gh(args);
-  const parsed = readPaginated(r, 'open backlog', isIssueListItem, { requireSlurp: true });
+  const parsed = readPaginated(r, 'open backlog', (item) => isIssueListItem(item, { repo }), { requireSlurp: true });
   if (!parsed.ok) return null;
   return countedOpenIssues(parsed.value, settings).length;
 }
@@ -1241,13 +1267,31 @@ function cmdNew(args, flags, deps) {
     }
     const parsedReconciliation = readObject(reconciled, 'submission-key reconciliation', (value) => isRecord(value)
       && value.incomplete_results === false
-      && Array.isArray(value.items) && value.items.every(isDuplicateSearch));
+      && Array.isArray(value.items) && value.items.every((item) => isDuplicateSearch(item)
+        && (!hasOwn(item, 'pull_request') || item.pull_request === null)
+        && hasCanonicalRepositoryIdentity(item, repo, item.number)));
     if (!parsedReconciliation.ok) {
       print(deps.stderr, msg('submission-key reconciliation returned incomplete data', parsedReconciliation.reason, 'repair the GitHub response before retrying'));
       return EXIT_CODES.INCOMPLETE;
     }
-    if (parsedReconciliation.value.items.length) {
-      const existing = parsedReconciliation.value.items[0];
+    const matching = [];
+    for (const candidate of parsedReconciliation.value.items) {
+      const existingArgs = ['api', `repos/${repo}/issues/${candidate.number}`];
+      const existingResult = deps.gh(existingArgs);
+      if (!processSucceeded(existingResult)) {
+        reportGhFailure(deps, existingArgs, existingResult);
+        print(deps.stdout, 'Reconciliation could not verify the candidate issue; no new issue was filed. Repair the GitHub read and retry the reconciliation key.');
+        return EXIT_CODES.INCOMPLETE;
+      }
+      const existingParsed = readIssueFor(repo, candidate.number, existingResult, `reconciled issue #${candidate.number}`);
+      if (!existingParsed.ok || !String(existingParsed.value.body || '').includes(`track-work submission-key: ${submissionKey}`)) {
+        print(deps.stderr, msg('submission-key reconciliation found an unverified candidate', 'the exact submission marker or issue identity was not present in the canonical issue response', 'repair the GitHub response before retrying the reconciliation key'));
+        return EXIT_CODES.INCOMPLETE;
+      }
+      matching.push(existingParsed.value);
+    }
+    if (matching.length) {
+      const existing = matching[0];
       print(deps.stdout, `Reconciled existing issue #${existing.number}: ${existing.title}`);
       return mutationAuditResult(deps, repo, settings);
     }
@@ -1476,12 +1520,13 @@ function hasConcreteDeferredTarget(text, parentNumber, parentSuccessText) {
   return parentWordSet.size > 0 && sharedWords.length >= Math.min(2, parentWordSet.size);
 }
 
-function deferredParentNumber(issue) {
-  if (Number.isInteger(issue?.parent?.number)) return issue.parent.number;
-  if (Number.isInteger(issue?.parent_issue?.number)) return issue.parent_issue.number;
-  const parentUrl = typeof issue?.parent_issue_url === 'string' ? issue.parent_issue_url : '';
-  const match = parentUrl.match(/\/issues\/(\d+)(?:\D|$)/i);
-  return match ? Number(match[1]) : null;
+function deferredParentMatches(issue, repo, parentNumber) {
+  const parent = issue?.parent || issue?.parent_issue;
+  if (isRecord(parent)) return hasCanonicalIssueIdentity(parent, repo, parentNumber);
+  if (typeof issue?.parent_issue_url === 'string') {
+    return hasCanonicalIssueIdentity({ number: parentNumber, html_url: issue.parent_issue_url }, repo, parentNumber);
+  }
+  return false;
 }
 
 function isPlaceholderLocator(value) {
@@ -1576,7 +1621,7 @@ function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, h
   const problems = [];
   if (!issue || issue.state !== 'open') problems.push('the Verify issue is not open');
   if (!issue || !/^Verify:\s+/i.test(issue.title || '')) problems.push('the issue title does not start with "Verify:"');
-  if (deferredParentNumber(issue) !== parentNumber) problems.push(`the Verify issue is not an actual child of #${parentNumber}`);
+  if (!deferredParentMatches(issue, repo, parentNumber)) problems.push(`the Verify issue is not an actual child of #${parentNumber} in ${repo}`);
   const body = issue?.body || '';
   const sections = parseSections(body);
   for (const heading of ['What to confirm', 'Check when', 'How to check']) {
@@ -2031,7 +2076,7 @@ function cmdReport(args, flags, deps) {
     reportGhFailure(deps, openArgs, openResult);
     return incomplete(`open issue list failed: ${processFailureReason(openResult)}`);
   }
-  const openParsed = readPaginated(openResult, 'open issue list', isIssueListItem, { requireSlurp: true });
+  const openParsed = readPaginated(openResult, 'open issue list', (item) => isIssueListItem(item, { repo }), { requireSlurp: true });
   if (!openParsed.ok) return incomplete(openParsed.reason);
   const openIssues = countedOpenIssues(openParsed.value, settings);
 
@@ -2063,7 +2108,7 @@ function cmdReport(args, flags, deps) {
   const closedResult = callGh(closedArgs);
   let recentlyClosed = [];
   if (processSucceeded(closedResult)) {
-    const closedParsed = readPaginated(closedResult, 'recently closed issue list', (item) => isIssueListItem(item, { closed: true }), { requireSlurp: true });
+    const closedParsed = readPaginated(closedResult, 'recently closed issue list', (item) => isIssueListItem(item, { closed: true, repo }), { requireSlurp: true });
     if (!closedParsed.ok) {
       truncated.add('closed-as-done review');
     } else {
@@ -2177,7 +2222,7 @@ function cmdReport(args, flags, deps) {
             const deferredParsed = readIssueFor(repo, deferredNumber, deferredResult, `deferred Verify #${deferredNumber}`);
             if (deferredParsed.ok) {
               deferredValid = !isEmptyOrPlaceholder(sections['Success criteria'])
-                && isValidDeferredVerify(deferredParsed.value, issue.number, sections['Success criteria']);
+                && isValidDeferredVerify(deferredParsed.value, repo, issue.number, sections['Success criteria']);
             } else {
               truncated.add('closed-as-done review');
             }

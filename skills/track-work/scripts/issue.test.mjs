@@ -469,7 +469,8 @@ test('new: an explicit reconciliation key finds an already-filed issue without c
   const { deps, repoDir, stdout } = makeDeps({
     gh: routerGh([
       [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes(`track-work submission-key: ${key}`)),
-        okJson({ items: [{ number: 77, title: 'Bug: Odds broken', state: 'open' }] })],
+        okJson({ items: [{ number: 77, title: 'Bug: Odds broken', state: 'open', body: `track-work submission-key: ${key}`, html_url: `https://github.com/${REPO}/issues/77`, url: `https://api.github.com/repos/${REPO}/issues/77` }] })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/77`, okJson({ number: 77, state: 'open', title: 'Bug: Odds broken', labels: [], body: `track-work submission-key: ${key}`, events_url: `https://api.github.com/repos/${REPO}/issues/77/events`, timeline_url: `https://api.github.com/repos/${REPO}/issues/77/timeline` })],
       zeroBacklog,
       [(a) => isCmd(a, 'issue', 'create'), () => { throw new Error('reconciliation must prevent a second create'); }],
     ]),
@@ -479,6 +480,22 @@ test('new: an explicit reconciliation key finds an already-filed issue without c
   assert.equal(code, EXIT_CODES.OK);
   assert.match(stdout.text(), /Reconciled existing issue #77/);
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
+});
+
+test('new: reconciliation rejects a search hit whose canonical issue does not carry the exact marker', async () => {
+  const key = '12111111-1111-4111-8111-111111111111';
+  const { deps, repoDir, stderr } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes(`track-work submission-key: ${key}`)),
+        okJson({ items: [{ number: 77, title: 'Bug: Odds broken', state: 'open', body: `track-work submission-key: ${key}`, html_url: `https://github.com/${REPO}/issues/77`, url: `https://api.github.com/repos/${REPO}/issues/77` }] })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/77`, okJson({ number: 77, state: 'open', title: 'Bug: Odds broken', labels: [], body: 'different marker', events_url: `https://api.github.com/repos/${REPO}/issues/77/events`, timeline_url: `https://api.github.com/repos/${REPO}/issues/77/timeline` })],
+      [(a) => isCmd(a, 'issue', 'create'), () => { throw new Error('unverified reconciliation must not create'); }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--reconcile-key', key], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stderr.text(), /unverified candidate/);
 });
 test('new: an explicit reconciliation key fails closed when no issue matches', async () => {
   const key = '22222222-2222-4222-8222-222222222222';
@@ -837,9 +854,9 @@ function closeDeps({ issueBody, comments, deferredIssue, issueState = 'open', is
     state: 'open',
     title: 'Verify: post-deploy check',
     body: '## What to confirm\nAC1 and AC2 for #7\n\n## Check when\n2026-10-01\n\n## How to check\nCheck revision `3e584da` and record pass, fail or inconclusive.\n',
-    parent: { number: 7 },
+    parent: { number: 7, html_url: `https://github.com/${REPO}/issues/7`, url: `https://api.github.com/repos/${REPO}/issues/7` },
     }),
-    parent: deferredIssue?.parent || { number: 7 },
+    parent: deferredIssue?.parent || { number: 7, html_url: `https://github.com/${REPO}/issues/7`, url: `https://api.github.com/repos/${REPO}/issues/7` },
     labels: deferredIssue?.labels || [],
   };
   comments = (comments || []).map((comment, index) => ({
@@ -994,6 +1011,24 @@ test('close --done --deferred-to: refuses an incomplete Verify issue', async () 
   assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /deferred Verify #99 is not ready/);
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
+});
+
+test('close --done --deferred-to: rejects a Verify child linked to the same issue number in another repository', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [],
+    deferredIssue: {
+      number: 99,
+      state: 'open',
+      title: 'Verify: post-deploy check',
+      body: '## What to confirm\nAC1 for #7\n\n## Check when\n2026-10-01\n\n## How to check\nOpen https://example.com and record pass, fail or inconclusive.\n',
+      parent: { number: 7, html_url: 'https://github.com/other/widgets/issues/7', url: 'https://api.github.com/repos/other/widgets/issues/7' },
+      labels: [],
+    },
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /not an actual child/);
 });
 
 test('close --done --deferred-to: refuses a generic Verify issue that names no missing criterion', async () => {
@@ -1478,6 +1513,21 @@ test('report: treats a status-zero PR response with the wrong identity as incomp
   const code = await run(['report', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /incomplete|truncated/i);
+});
+
+test('report: rejects issue-list records bound to another repository or number', async () => {
+  for (const item of [
+    { number: 1, html_url: 'https://github.com/other/widgets/issues/1' },
+    { number: 1, html_url: `https://github.com/${REPO}/issues/2` },
+  ]) {
+    const { deps } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([{
+        ...item, state: 'open', title: 'wrong identity', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z',
+      }])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([])],
+    ]) });
+    assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  }
 });
 
 // =============================================================================
@@ -2008,7 +2058,7 @@ test('report: malformed issue, comment, and PR JSON are incomplete', async (t) =
 
 test('close --done --success: rejects a failed or inconclusive success observation', async () => {
   const { deps, stdout } = closeDeps({ issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n\n## Success criteria\nThe live page passes.\n', comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://x/1' }] });
-  for (const success of ['failed to load #99', 'no page loaded #99', 'failure observed #99', 'unverified production pass #99', 'unconfirmed production pass #99', 'unchecked production pass #99', "didn't pass #99", "won't pass #99", "couldn't pass #99", "don't pass #99", "hasn't passed #99", "haven't passed #99"]) {
+  for (const success of ['failed to load #99', 'no page loaded #99', 'failure observed #99', 'unverified production pass #99', 'unconfirmed production pass #99', 'unchecked production pass #99', 'pass is impossible #99', "didn't pass #99", "won't pass #99", "couldn't pass #99", "don't pass #99", "hasn't passed #99", "haven't passed #99"]) {
     const code = await run(['close', '7', '--done', 'shipped the fix', '--success', success, '--repo', REPO], deps);
     assert.equal(code, EXIT_CODES.INCOMPLETE, success);
   }
@@ -2381,6 +2431,46 @@ test('report: closed success criteria need a success check or a valid deferred V
   const { deps, stdout } = reportDeps({
     closed: [{ number: 7, title: 'missing success proof', labels: [{ name: 'type:change' }], body: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n' }],
   });
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
+  assert.deepEqual(JSON.parse(stdout.text()).closedWithMissingEvidence, [{ number: 7, missing: ['1', 'success criteria evidence'] }]);
+});
+
+test('report: incidental deferral text is not authoritative closure evidence', async () => {
+  const { deps, stdout } = reportDeps({
+    closed: [{ number: 7, title: 'stale deferral', labels: [{ name: 'type:change' }], body: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n' }],
+  });
+  const baseGh = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'api') && args[1].includes('/comments')) {
+      return okJson([{ body: 'Discussion only: Verification deferred to #99', created_at: '2026-09-24T00:00:00Z' }]);
+    }
+    return baseGh(args, opts);
+  };
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
+  assert.deepEqual(JSON.parse(stdout.text()).closedWithMissingEvidence, [{ number: 7, missing: ['1', 'success criteria evidence'] }]);
+});
+
+test('report: a deferred Verify parent must be in this repository', async () => {
+  const { deps, stdout } = reportDeps({
+    closed: [{ number: 7, title: 'cross-repo deferral', labels: [{ name: 'type:change' }], body: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n' }],
+  });
+  const baseGh = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'api') && args[1].includes('/issues/7/comments')) {
+      return okJson([{ body: 'Done: deferred\nClosure key: 0123456789abcdef\nVerification deferred to #99', created_at: '2026-09-24T00:00:00Z' }]);
+    }
+    if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/99`) {
+      return okJson({
+        number: 99,
+        state: 'open',
+        title: 'Verify: cross-repo parent',
+        labels: [],
+        body: '## What to confirm\nAC1 for #7\n\n## Check when\n2026-10-01\n\n## How to check\nOpen https://example.com and record pass, fail or inconclusive.\n',
+        parent: { number: 7, html_url: 'https://github.com/other/widgets/issues/7', url: 'https://api.github.com/repos/other/widgets/issues/7' },
+      });
+    }
+    return baseGh(args, opts);
+  };
   assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
   assert.deepEqual(JSON.parse(stdout.text()).closedWithMissingEvidence, [{ number: 7, missing: ['1', 'success criteria evidence'] }]);
 });
