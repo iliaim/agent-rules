@@ -1078,6 +1078,22 @@ test('close --done --success: rejects a self-referential GitHub issue URL', asyn
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
 });
 
+test('close --done --success: rejects GitHub issue URL aliases that point back to the issue', async () => {
+  for (const pointer of [
+    `https://www.github.com/${REPO}/issues/7`,
+    `https://api.github.com/repos/${REPO}/issues/7`,
+  ]) {
+    const { deps, stdout } = closeDeps({
+      issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
+      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+    });
+    const code = await run(['close', '7', '--done', 'shipped the fix', '--success', `observed the odds check passing in ${pointer}`, '--repo', REPO], deps);
+    assert.equal(code, EXIT_CODES.INCOMPLETE, pointer);
+    assert.match(stdout.text(), /Success check has no durable evidence pointer/, pointer);
+    assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0, pointer);
+  }
+});
+
 test('close --done --success: rejects a missing issue pointer', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
@@ -1487,6 +1503,25 @@ test('report: a PR title containing #4242 does not satisfy an issue #42 referenc
   const text = stdout.text();
   assert.match(text, /Evidence that doesn't belong: 1/);
   assert.match(text, /PR #9: does not reference #42/);
+});
+
+test('report: a merged PR that negates an issue reference does not prove delivery', async () => {
+  const closedIssue = {
+    number: 42, title: 'work', labels: [{ name: 'type:bug' }], state_reason: 'completed',
+    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/42/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n',
+  };
+  const { deps, stdout } = makeDeps();
+  deps.gh = routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
+      { body: `Log · verified: AC1 ✔ PR proof passed https://github.com/${REPO}/pull/10`, created_at: '2026-09-23T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/42#issuecomment-10' },
+    ])],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/10`, okJson({ merged_at: '2026-09-23T00:00:00Z', title: 'Unrelated change', body: 'This does not fix #42.' })],
+  ]);
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /PR #10: does not reference #42/);
 });
 
 test('report: checks every PR link cited in a verified comment, not just the first', async () => {

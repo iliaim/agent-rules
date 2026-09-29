@@ -395,7 +395,7 @@ function validatePullRequestPointers(repo, issueNumber, text, deps) {
       return false;
     }
     const parsed = readObject(result, `PR #${ref.number}`, isPullRequest);
-    if (!parsed.ok || !parsed.value.merged_at || !new RegExp(`#${issueNumber}\\b`).test(`${parsed.value.title || ''} ${parsed.value.body || ''}`)) {
+    if (!parsed.ok || !parsed.value.merged_at || !positivelyReferencesIssue(parsed.value.title || '', parsed.value.body || '', issueNumber, repo)) {
       print(deps.stdout, msg(
         `PR #${ref.number} is not valid closure evidence`,
         'the PR must be merged and reference this issue',
@@ -405,6 +405,15 @@ function validatePullRequestPointers(repo, issueNumber, text, deps) {
     }
   }
   return true;
+}
+
+function positivelyReferencesIssue(title, body, issueNumber, repo) {
+  const text = `${title}\n${body}`;
+  if (!new RegExp(`#${issueNumber}\\b`).test(text)
+    && !issueUrlReferences(text).some((ref) => ref.host === 'github.com' && ref.repo === repo.toLowerCase() && ref.number === issueNumber)) {
+    return false;
+  }
+  return !new RegExp(`(?:unrelated(?:\\s+to)?|does\\s+not|doesn't)\\s+(?:fix|close|resolve|address)?\\s*#${issueNumber}\\b`, 'i').test(text);
 }
 
 function deterministicClosureKey(repo, number, flags) {
@@ -793,9 +802,12 @@ function hasDurablePointer(text) {
 
 function issueUrlReferences(text) {
   const refs = [];
-  const re = /https?:\/\/([^/\s]+)\/([^/\s]+\/[^/\s]+)\/issues\/(\d+)\b/gi;
+  const value = String(text);
+  const browser = /https?:\/\/(?:www\.)?github\.com\/([^/\s]+\/[^/\s]+)\/issues\/(\d+)\b/gi;
+  const api = /https?:\/\/api\.github\.com\/repos\/([^/\s]+\/[^/\s]+)\/issues\/(\d+)\b/gi;
   let match;
-  while ((match = re.exec(String(text)))) refs.push({ host: match[1].toLowerCase(), repo: match[2].toLowerCase(), number: Number(match[3]) });
+  while ((match = browser.exec(value))) refs.push({ host: 'github.com', repo: match[1].toLowerCase(), number: Number(match[2]) });
+  while ((match = api.exec(value))) refs.push({ host: 'github.com', repo: match[1].toLowerCase(), number: Number(match[2]) });
   return refs;
 }
 
@@ -2008,7 +2020,7 @@ function cmdReport(args, flags, deps) {
           continue;
         }
         const pr = prParsed.value;
-        const mentionsIssue = new RegExp(`#${issue.number}\\b`).test(`${pr.title || ''} ${pr.body || ''}`);
+        const mentionsIssue = positivelyReferencesIssue(pr.title || '', pr.body || '', issue.number, repo);
         if (!pr.merged_at || !mentionsIssue) {
           badEvidence.push({ issue: issue.number, pr: prNum, reason: !pr.merged_at ? 'not merged' : `does not reference #${issue.number}` });
         }
