@@ -439,6 +439,21 @@ test('new: an explicit reconciliation key finds an already-filed issue without c
   assert.match(stdout.text(), /Reconciled existing issue #77/);
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
 });
+test('new: an explicit reconciliation key fails closed when no issue matches', async () => {
+  const key = '22222222-2222-4222-8222-222222222222';
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes('track-work submission-key:')),
+        okJson({ items: [] })],
+      [(a) => isCmd(a, 'issue', 'create'), () => { throw new Error('an unresolved reconciliation must not create'); }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--reconcile-key', key], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /no new issue was filed/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
+});
 
 test('new: a 404-style gh failure hints at the issue number and --repo', async () => {
   const { deps, repoDir, stderr } = makeDeps({
@@ -709,6 +724,17 @@ test('log: a passing AC with only a URL warns about missing observation context'
   const code = await run(['log', '5', 'verified', 'AC1 ✔ https://example.com/proof', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.match(stdout.text(), /has no observation context/);
+});
+
+test('log: a pre-write comments read failure remains retryable', async () => {
+  const { deps } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), { status: 1, stdout: '', stderr: 'network unavailable' }],
+      [(a) => isCmd(a, 'issue', 'comment'), () => { throw new Error('must not write after a failed read'); }],
+    ]),
+  });
+  const code = await run(['log', '5', 'finding', 'the read should be retried', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.GH_FAILURE);
 });
 
 test('log: retry after an accepted ambiguous write does not duplicate the log entry', async () => {
@@ -1221,6 +1247,22 @@ test('close --done: Verify issues reject an invalid URL pointer', async () => {
   assert.match(stdout.text(), /Verify closure has no durable evidence pointer/);
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
 });
+test('close --done: Verify issues reject an unresolved issue pointer before writing', async () => {
+  const { deps, stdout } = verifyCloseDeps();
+  const calls = deps.gh.calls;
+  const baseGh = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'api') && args[1] === 'repos/' + REPO + '/issues/999') {
+      return { status: 1, stdout: '', stderr: 'HTTP 404: Not Found' };
+    }
+    return baseGh(args, opts);
+  };
+  const code = await run(['close', '99', '--done', 'pass: checked #999', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /Verify closure evidence issue pointer is not resolvable/);
+  assert.equal(calls.filter((a) => isCmd(a, 'issue', 'comment')).length, 0);
+  assert.equal(calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
+});
 
 test('close --done: a Verify issue can close with an explicit result and pointer', async () => {
   const { deps } = verifyCloseDeps();
@@ -1504,6 +1546,15 @@ test('report: excludes a closed issue whose updated_at is recent but closed_at i
   assert.match(stdout.text(), /Closed as done \(last 7d\) with missing or incomplete acceptance evidence: 0/);
 });
 
+test('report: unknown closed state reasons fail closed instead of disappearing from the audit', async () => {
+  const { deps, stdout } = reportDeps({
+    closed: [{ number: 21, title: 'malformed close', labels: [], state_reason: 'mystery' }],
+  });
+  const code = await run(['report', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /closed-as-done review/);
+});
+
 test('report: a PR title containing #4242 does not satisfy an issue #42 reference (word boundary)', async () => {
   const closedIssue = {
     number: 42, title: 'work', labels: [{ name: 'type:bug' }], state_reason: 'completed',
@@ -1539,7 +1590,7 @@ test('report: a merged PR that negates an issue reference does not prove deliver
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
       { body: `Log · verified: AC1 ✔ PR proof passed https://github.com/${REPO}/pull/10`, created_at: '2026-09-23T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/42#issuecomment-10' },
     ])],
-    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/10`, okJson({ merged_at: '2026-09-23T00:00:00Z', title: 'Unrelated change', body: `This does not address issue https://github.com/${REPO}/issues/42.` })],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/10`, okJson({ merged_at: '2026-09-23T00:00:00Z', title: 'Unrelated change', body: `This won't fix issue https://github.com/${REPO}/issues/42.` })],
   ]);
   const code = await run(['report', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
@@ -1799,14 +1850,15 @@ test('report: malformed issue, comment, and PR JSON are incomplete', async (t) =
       [(a) => isCmd(a, 'api') && a[1].includes('/pulls/91'), { status: 0, stdout: '{', stderr: '' }],
     ]) });
     const code = await run(['report', '--repo', REPO], deps);
-  assert.equal(code, EXIT_CODES.INCOMPLETE);
+    assert.equal(code, EXIT_CODES.INCOMPLETE);
+  });
 });
 
 test('close --done --success: rejects a failed or inconclusive success observation', async () => {
   const { deps, stdout } = closeDeps({ issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n\n## Success criteria\nThe live page passes.\n', comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://x/1' }] });
-  for (const success of ['failed to load #99', 'no page loaded #99', 'failure observed #99']) {
+  for (const success of ['failed to load #99', 'no page loaded #99', 'failure observed #99', "didn't pass #99"]) {
     const code = await run(['close', '7', '--done', 'shipped the fix', '--success', success, '--repo', REPO], deps);
-    assert.equal(code, EXIT_CODES.INCOMPLETE);
+    assert.equal(code, EXIT_CODES.INCOMPLETE, success);
   }
   assert.match(stdout.text(), /not a positive result/);
 });
@@ -1899,7 +1951,6 @@ test('close --not-planned: retry after a partial write does not duplicate the re
   assert.equal(await run(['close', '7', '--not-planned', '--why', 'superseded', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.equal(comments.filter((comment) => comment.body.startsWith('Closed as not planned: superseded')).length, 1);
   assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment')).length, 1);
-});
 });
 
 test('new warns on malformed advisory search and setup rejects malformed label envelopes', async (t) => {

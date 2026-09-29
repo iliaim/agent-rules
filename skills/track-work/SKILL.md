@@ -286,7 +286,9 @@ close mode, so an externally closed issue receives no new closure comment.
 
 For an ambiguous `new`, retry only with the exact printed `--reconcile-key`; the helper searches for
 that hidden submission marker first and returns the existing issue without filing another one when it
-is found. A failed reconciliation read is incomplete and files nothing.
+is found. If the key is not found, the reconciliation attempt stops without filing; confirm the
+original create did not land, then start a fresh `new` command without the key. A failed
+reconciliation read is incomplete and files nothing.
 
 `setup` (once per repo) creates the missing labels and copies the templates into
 `.github/ISSUE_TEMPLATE/`; it never renames, deletes or overwrites anything. The copied files are new

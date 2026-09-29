@@ -82,6 +82,7 @@ const LEGACY_TRACKER_PATHS = [
   '.tasks', 'tasks', 'TASKS.md', '.pm', join('.claude', 'tasks-system'), join('.claude', 'TASKS.md'),
 ];
 const DEFAULT_SETTINGS = { openIssueBudget: 100, automationTitlePrefixes: [], staleClaimDays: 3 };
+const CLOSED_STATE_REASONS = new Set([null, 'completed', 'not planned']);
 const VALUE_FLAGS = new Set([
   '--parent', '--blocked-by', '--priority', '--body-file', '--repo',
   '--done', '--deferred-to', '--why', '--duplicate-of', '--as', '--success', '--reconcile-key',
@@ -231,7 +232,7 @@ function isIssueListItem(item, { closed = false } = {}) {
     && isTimestamp(item.created_at)
     && isTimestamp(item.updated_at)
     && (!closed || (hasOwn(item, 'state_reason')
-      && (item.state_reason === null || typeof item.state_reason === 'string')
+      && CLOSED_STATE_REASONS.has(item.state_reason)
       && isTimestamp(item.closed_at)
       && (item.state_reason !== 'completed' || isHttpUrl(item.events_url))));
 }
@@ -416,7 +417,7 @@ function positivelyReferencesIssue(title, body, issueNumber, repo) {
   let match;
   while ((match = references.exec(text))) {
     const before = text.slice(Math.max(0, match.index - 120), match.index);
-    if (/(?:unrelated(?:\s+to)?|does\s+not|doesn't|do\s+not|not)(?:\s+\w+){0,6}\s*$/i.test(before)) return false;
+    if (/(?:unrelated(?:\s+to)?|does\s+not|doesn't|do\s+not|did(?:n't| not)|won(?:'t| not)|would(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|not)(?:\s+\w+){0,6}\s*$/i.test(before)) return false;
   }
   return true;
 }
@@ -793,7 +794,7 @@ function hasPositiveEvidenceContext(line) {
 
 function hasPositiveSuccessResult(text) {
   const value = String(text);
-  if (/\b(?:no|not|never|without|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|did not|does not|cannot|can't|unable|unavailable|broken|zero)\b/i.test(value)) return false;
+  if (/\b(?:no|not|never|without|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|did(?:n't| not)|does(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.test(value)) return false;
   return /\b(?:pass(?:ed|es)?|success(?:ful(?:ly)?)?|succeed(?:ed|s)?|verified|observed|rendered|matched|confirmed|shows?|returns?)\b/i.test(value);
 }
 
@@ -1176,6 +1177,8 @@ function cmdNew(args, flags, deps) {
       print(deps.stdout, `Reconciled existing issue #${existing.number}: ${existing.title}`);
       return mutationAuditResult(deps, repo, settings);
     }
+    print(deps.stdout, 'No issue matches this reconciliation key; no new issue was filed. Confirm the original issue was not created, then start a fresh new command without --reconcile-key.');
+    return EXIT_CODES.INCOMPLETE;
   }
 
   const dupArgs = ['api', '-X', 'GET', 'search/issues', '-f', `q=${duplicateQuery(repo, finalTitle)}`, '-f', 'per_page=5'];
@@ -1465,7 +1468,7 @@ function cmdLog(args, flags, deps) {
 
   const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate', '--slurp'];
   const existing = execGh(deps, commentsArgs);
-  if (!existing) return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
+  if (!existing) return EXIT_CODES.GH_FAILURE;
   const parsedComments = readPaginated(existing, 'log comments', isIssueComment, { requireSlurp: true });
   if (!parsedComments.ok) {
     print(deps.stderr, msg('log comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
@@ -1747,6 +1750,17 @@ function cmdClose(args, flags, deps) {
         'include the check URL or linked issue in --done'
       ));
       return EXIT_CODES.INCOMPLETE;
+    }
+    if (isVerifyIssue) {
+      const donePointer = validateIssuePointers(repo, n, flags.done, deps);
+      if (!donePointer.ok) {
+        print(deps.stdout, msg(
+          'Verify closure evidence issue pointer is not resolvable',
+          'a referenced issue must exist, belong to this repository and cannot be the issue being closed',
+          'repair the evidence pointer or use a durable check URL'
+        ));
+        return EXIT_CODES.INCOMPLETE;
+      }
     }
 
     if (flags['deferred-to'] !== undefined && missingACs.length) {
