@@ -242,7 +242,9 @@ the implementer or the check must be independently controlled; low-risk work may
 
 The `report` command checks that each PR cited as evidence is merged and references the issue. It
 cannot prove *who* verified — every agent posts as the same user — so independent review comes from
-the delivery process, not the issue.
+the delivery process, not the issue. Before accepting an issue or PR as evidence, the helper also
+requires the returned GitHub object to carry the requested canonical number and repository identity;
+a status-zero API response alone is not proof.
 
 ## Closing
 
@@ -290,8 +292,9 @@ is found. If the key is not found, the reconciliation attempt stops without fili
 original create did not land, then start a fresh `new` command without the key. A failed
 reconciliation read is incomplete and files nothing.
 
-close --duplicate-of records a closure marker before the remote close so an ambiguous close can be
-reconciled by the exact duplicate target. If the issue is already closed without that marker, the
+close --duplicate-of first validates that the duplicate target is a real, identity-matching issue in
+the same repository, then records a closure marker before the remote close so an ambiguous close can
+be reconciled by the exact duplicate target. If the issue is already closed without that marker, the
 helper fails closed rather than assuming the duplicate close succeeded.
 
 `setup` (once per repo) creates the missing labels and copies the templates into

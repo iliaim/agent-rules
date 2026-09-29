@@ -272,6 +272,59 @@ function isPullRequest(item) {
     && (item.merged_at === null || isTimestamp(item.merged_at));
 }
 
+function hasCanonicalIssueIdentity(item, repo, number) {
+  const expectedNumber = Number(number);
+  if (!Number.isInteger(item?.number) || item.number !== expectedNumber) return false;
+  const expectedHtmlPath = `/${repo}/issues/${expectedNumber}`.toLowerCase();
+  const expectedApiPath = `/repos/${repo}/issues/${expectedNumber}`.toLowerCase();
+  return [item.html_url, item.url].some((value) => {
+    if (!isHttpUrl(value)) return false;
+    try {
+      const url = new URL(value);
+      const path = url.pathname.toLowerCase();
+      return (url.hostname.toLowerCase() === 'github.com' && path === expectedHtmlPath)
+        || (url.hostname.toLowerCase() === 'api.github.com' && path === expectedApiPath);
+    } catch {
+      return false;
+    }
+  });
+}
+
+function readIssueFor(repo, number, result, label) {
+  const parsed = readObject(result, label, isIssueDetail);
+  if (!parsed.ok) return parsed;
+  if (!hasCanonicalIssueIdentity(parsed.value, repo, number)) {
+    return { ok: false, reason: `${label}: returned issue identity does not match ${repo}#${number}` };
+  }
+  return parsed;
+}
+
+function hasCanonicalPullRequestIdentity(item, repo, number) {
+  if (!Number.isInteger(item?.number) || item.number !== Number(number)) return false;
+  const expectedHtmlPath = `/${repo}/pull/${number}`.toLowerCase();
+  const expectedApiPath = `/repos/${repo}/pulls/${number}`.toLowerCase();
+  return [item.html_url, item.url].some((value) => {
+    if (!isHttpUrl(value)) return false;
+    try {
+      const url = new URL(value);
+      const path = url.pathname.toLowerCase();
+      return (url.hostname.toLowerCase() === 'github.com' && path === expectedHtmlPath)
+        || (url.hostname.toLowerCase() === 'api.github.com' && path === expectedApiPath);
+    } catch {
+      return false;
+    }
+  });
+}
+
+function readPullRequestFor(repo, number, result, label) {
+  const parsed = readObject(result, label, isPullRequest);
+  if (!parsed.ok) return parsed;
+  if (!hasCanonicalPullRequestIdentity(parsed.value, repo, number)) {
+    return { ok: false, reason: `${label}: returned pull request identity does not match ${repo}#${number}` };
+  }
+  return parsed;
+}
+
 function isHttpUrl(value) {
   if (typeof value !== 'string' || !value.trim()) return false;
   try {
@@ -398,7 +451,7 @@ function validatePullRequestPointers(repo, issueNumber, text, deps) {
       reportGhFailure(deps, args, result);
       return false;
     }
-    const parsed = readObject(result, `PR #${ref.number}`, isPullRequest);
+    const parsed = readPullRequestFor(repo, ref.number, result, `PR #${ref.number}`);
     if (!parsed.ok || !parsed.value.merged_at || !positivelyReferencesIssue(parsed.value.title || '', parsed.value.body || '', issueNumber, repo)) {
       print(deps.stdout, msg(
         `PR #${ref.number} is not valid closure evidence`,
@@ -813,7 +866,7 @@ function hasPositiveEvidenceContext(line) {
 
 function hasPositiveSuccessResult(text) {
   const value = String(text);
-  if (/\b(?:no|not|never|without|pending|tbd|todo|unknown|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.test(value)) return false;
+  if (/\b(?:no|not|never|without|pending|tbd|todo|unknown|unverified|unconfirmed|unchecked|unvalidated|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.test(value)) return false;
   return /\b(?:pass(?:ed|es)?|success(?:ful(?:ly)?)?|succeed(?:ed|s)?|verified|observed|rendered|matched|confirmed|shows?|returns?)\b/i.test(value);
 }
 
@@ -864,7 +917,7 @@ function validateIssuePointers(repo, issueNumber, text, deps, request = deps.gh)
     const result = request(args);
     if (result?.cap) return { ok: false, reason: 'cap' };
     if (!processSucceeded(result)) return { ok: false, reason: 'unavailable' };
-    const parsed = readObject(result, `evidence issue #${number}`, isIssueDetail);
+    const parsed = readIssueFor(repo, number, result, `evidence issue #${number}`);
     if (!parsed.ok) return { ok: false, reason: 'invalid' };
   }
   return { ok: true };
@@ -1514,7 +1567,7 @@ function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, h
     return { status: 'gh-failure' };
   }
 
-  const parsedIssue = readObject(issueResult, 'deferred Verify issue', isIssueDetail);
+  const parsedIssue = readIssueFor(repo, deferredNumber, issueResult, 'deferred Verify issue');
   if (!parsedIssue.ok) {
     print(deps.stderr, msg('deferred Verify lookup returned incomplete data', parsedIssue.reason, 'repair the GitHub response and retry'));
     return { status: 'incomplete' };
@@ -1612,7 +1665,7 @@ function cmdClose(args, flags, deps) {
     reportGhFailure(deps, issueArgs, issueResult);
     return EXIT_CODES.GH_FAILURE;
   }
-  const parsedIssue = readObject(issueResult, 'issue', isIssueDetail);
+  const parsedIssue = readIssueFor(repo, n, issueResult, 'issue');
   if (!parsedIssue.ok) {
     print(deps.stderr, msg('issue lookup returned incomplete data', parsedIssue.reason, 'repair the GitHub response and retry'));
     return EXIT_CODES.INCOMPLETE;
@@ -1641,6 +1694,32 @@ function cmdClose(args, flags, deps) {
     }
     print(deps.stdout, msg('issue is not open', `refusing to append closure evidence to state '${issue.state}'`, 'inspect the existing closure or reopen the issue intentionally before retrying'));
     return EXIT_CODES.INCOMPLETE;
+  }
+  if (flags['duplicate-of'] !== undefined && !flags['dry-run']) {
+    const duplicateNumber = Number(flags['duplicate-of']);
+    if (duplicateNumber === n) {
+      print(deps.stdout, msg(
+        'an issue cannot be closed as a duplicate of itself',
+        'the duplicate target must be a different issue in this repository',
+        'pass the existing issue that supersedes this one'
+      ));
+      return EXIT_CODES.INCOMPLETE;
+    }
+    const duplicateArgs = ['api', `repos/${repo}/issues/${duplicateNumber}`];
+    const duplicateResult = deps.gh(duplicateArgs);
+    if (!processSucceeded(duplicateResult)) {
+      reportGhFailure(deps, duplicateArgs, duplicateResult);
+      return EXIT_CODES.GH_FAILURE;
+    }
+    const parsedDuplicate = readIssueFor(repo, duplicateNumber, duplicateResult, `duplicate target #${duplicateNumber}`);
+    if (!parsedDuplicate.ok) {
+      print(deps.stdout, msg(
+        `duplicate target #${duplicateNumber} is not a valid issue in ${repo}`,
+        parsedDuplicate.reason,
+        'repair the target issue number and retry before any closure comment is written'
+      ));
+      return EXIT_CODES.INCOMPLETE;
+    }
   }
   const writeCommands = [];
 
@@ -2095,7 +2174,7 @@ function cmdReport(args, flags, deps) {
           const deferredArgs = ['api', `repos/${repo}/issues/${deferredNumber}`];
           const deferredResult = callGh(deferredArgs);
           if (processSucceeded(deferredResult)) {
-            const deferredParsed = readObject(deferredResult, `deferred Verify #${deferredNumber}`, isIssueDetail);
+            const deferredParsed = readIssueFor(repo, deferredNumber, deferredResult, `deferred Verify #${deferredNumber}`);
             if (deferredParsed.ok) {
               deferredValid = !isEmptyOrPlaceholder(sections['Success criteria'])
                 && isValidDeferredVerify(deferredParsed.value, issue.number, sections['Success criteria']);
@@ -2137,7 +2216,7 @@ function cmdReport(args, flags, deps) {
           truncated.add('evidence check');
           continue;
         }
-        const prParsed = readObject(prResult, `PR #${prNum}`, isPullRequest);
+        const prParsed = readPullRequestFor(repo, prNum, prResult, `PR #${prNum}`);
         if (!prParsed.ok) {
           truncated.add('evidence check');
           continue;
