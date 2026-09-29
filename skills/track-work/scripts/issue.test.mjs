@@ -163,7 +163,7 @@ function okPrJson(number, data) {
 }
 
 const noDuplicates = [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes('in:title')), okJson({ items: [] })];
-const zeroBacklog = [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), okJson([])];
+const zeroBacklog = [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), rawSearch([{ incomplete_results: false, total_count: 0, items: [] }])];
 const emptyComments = [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])];
 
 // --- fixtures ---
@@ -1691,14 +1691,18 @@ test('link --dry-run: prints the would-be command and never calls gh', async () 
 function reportDeps({ open = [], closed = [], settingsJson, legacyFile } = {}) {
   const { deps, repoDir, stdout, stderr } = makeDeps({ git: claimGitMock() });
   const issueDefaults = (item, isClosed = false) => ({
+    state: isClosed ? 'closed' : 'open',
     body: '',
     labels: [],
     created_at: '2026-09-01T00:00:00Z',
     updated_at: '2026-09-01T00:00:00Z',
+    html_url: `https://github.com/${REPO}/issues/${item.number}`,
+    url: `https://api.github.com/repos/${REPO}/issues/${item.number}`,
     ...(isClosed ? {
       state_reason: 'completed',
       closed_at: '2026-09-24T00:00:00Z',
       events_url: `https://api.github.com/repos/${REPO}/issues/${item.number}/timeline`,
+      timeline_url: `https://api.github.com/repos/${REPO}/issues/${item.number}/timeline`,
     } : {}),
     ...item,
   });
@@ -1710,8 +1714,8 @@ function reportDeps({ open = [], closed = [], settingsJson, legacyFile } = {}) {
   }
   if (legacyFile) fs.writeFileSync(join(repoDir, legacyFile), 'legacy\n');
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), okJson(open)],
-    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), okJson(closed)],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), rawSearch([{ incomplete_results: false, total_count: open.length, items: open }])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), rawSearch([{ incomplete_results: false, total_count: closed.length, items: closed }])],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     emptyComments,
   ]);
@@ -1841,6 +1845,34 @@ test('report: validates raw closed-issue identity and state fields', async (t) =
       assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
     });
   }
+});
+
+test('report: reads raw multi-page issue-search envelopes without fixture conversion', async () => {
+  const issue = (number) => ({
+    number,
+    title: `work ${number}`,
+    state: 'open',
+    body: '',
+    labels: [],
+    html_url: `https://github.com/${REPO}/issues/${number}`,
+    url: `https://api.github.com/repos/${REPO}/issues/${number}`,
+    created_at: '2026-09-01T00:00:00Z',
+    updated_at: '2026-09-24T00:00:00Z',
+  });
+  const { deps, stdout } = makeDeps({
+    git: claimGitMock(),
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('state%3Aopen'), rawSearch([
+        { incomplete_results: false, total_count: 2, items: [issue(1)] },
+        { incomplete_results: false, total_count: 2, items: [issue(2)] },
+      ])],
+      [(a) => isCmd(a, 'api') && a[1].includes('state%3Aclosed'), rawSearch([{ incomplete_results: false, total_count: 0, items: [] }])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+      emptyComments,
+    ]),
+  });
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(stdout.text(), /Backlog: 2 open/);
 });
 
 test('report: excludes issues whose title starts with an automation prefix', async () => {
