@@ -745,7 +745,7 @@ function hasEvidenceContext(line) {
 
 function hasPositiveSuccessResult(text) {
   const value = String(text);
-  if (/\b(?:no|not|never|without|fail(?:ure|ed|s)?|inconclusive|error|missing|did not|does not|cannot|can't|unable|unavailable|broken|zero)\b/i.test(value)) return false;
+  if (/\b(?:no|not|never|without|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|did not|does not|cannot|can't|unable|unavailable|broken|zero)\b/i.test(value)) return false;
   return /\b(?:pass(?:ed|es)?|success(?:ful(?:ly)?)?|succeed(?:ed|s)?|verified|observed|rendered|matched|confirmed|shows?|returns?)\b/i.test(value);
 }
 
@@ -987,7 +987,7 @@ function activeClaimStatus(comments) {
   const earliest = claims[0];
   const lastCommentAt = comments.reduce((max, c) => Math.max(max, new Date(c.created_at).getTime()), 0);
   const latest = claims[claims.length - 1];
-  return { identity: claimIdentityFromBody(latest.body), earliest: latest, lastCommentAt };
+  return { identity: claimIdentityFromBody(latest.body), earliest, latest, lastCommentAt };
 }
 
 // --- Command line reconstruction (for the `new` draft's "Re-run" line) ---
@@ -1194,7 +1194,7 @@ function cmdClaim(args, flags, deps) {
     return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
   }
   const winner = activeClaimStatus(confirmed.value);
-  const ownClaim = confirmed.value.some((comment) => comment.body.includes(`Claim token: ${claimToken}`));
+  const ownClaim = winner?.latest?.body.includes(`Claim token: ${claimToken}`) || false;
   if (!winner || winner.identity !== identity || !ownClaim) {
     print(deps.stderr, msg(`claim for #${n} lost the final ownership check`, 'another claim was recorded after the write', 'continue only after re-reading the issue and confirming ownership'));
     return EXIT_CODES.CLAIM_LOST;
@@ -1847,7 +1847,8 @@ function cmdReport(args, flags, deps) {
       }
     }
 
-    for (const c of verifiedComments) {
+    const prEvidenceComments = evidenceComments.filter((comment) => /(?:Log · verified|Success check:|^Done:)/im.test(comment.body));
+    for (const c of prEvidenceComments) {
       for (const ref of pullRequestReferences(c.body)) {
         if (ref.host !== 'github.com') {
           badEvidence.push({ issue: issue.number, pr: `${ref.host}/${ref.repo}#${ref.number}`, reason: 'references an unsupported PR host' });
