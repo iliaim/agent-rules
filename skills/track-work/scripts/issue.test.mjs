@@ -71,18 +71,28 @@ function makeDeps({ gh, git, now, repoDir } = {}) {
 function okJson(data) {
   const normalize = (value) => {
     if (Array.isArray(value)) return value.map(normalize);
+    let normalizedValue = value;
     if (value && typeof value === 'object'
       && Number.isInteger(value.number)
       && typeof value.title === 'string'
       && Array.isArray(value.labels)
       && !Object.prototype.hasOwnProperty.call(value, 'state')) {
-      return { state: value.closed_at ? 'closed' : 'open', ...value };
+      normalizedValue = { state: value.closed_at ? 'closed' : 'open', ...value };
     }
-    if (value && typeof value === 'object' && Array.isArray(value.items)
-      && !Object.prototype.hasOwnProperty.call(value, 'incomplete_results')) {
-      return { incomplete_results: false, ...value };
+    if (normalizedValue && typeof normalizedValue === 'object' && typeof normalizedValue.events_url === 'string'
+      && normalizedValue.events_url.endsWith('/timeline')
+      && !Object.prototype.hasOwnProperty.call(normalizedValue, 'timeline_url')) {
+      normalizedValue = {
+        ...normalizedValue,
+        events_url: normalizedValue.events_url.replace(/\/timeline$/, '/events'),
+        timeline_url: normalizedValue.events_url,
+      };
     }
-    return value;
+    if (normalizedValue && typeof normalizedValue === 'object' && Array.isArray(normalizedValue.items)
+      && !Object.prototype.hasOwnProperty.call(normalizedValue, 'incomplete_results')) {
+      return { incomplete_results: false, ...normalizedValue };
+    }
+    return normalizedValue;
   };
   const normalized = normalize(data);
   const slurped = Array.isArray(normalized) && !normalized.every(Array.isArray) ? [normalized] : normalized;
@@ -814,7 +824,7 @@ function closeDeps({ issueBody, comments, deferredIssue, issueState = 'open', is
   }));
   return makeDeps({
     gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: issueState, title: issueTitle, labels: issueLabels, body: issueBody, events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: issueState, title: issueTitle, labels: issueLabels, body: issueBody, events_url: `https://api.github.com/repos/${REPO}/issues/7/events`, timeline_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` })],
       [(a) => isCmd(a, 'api') && a[1].includes('/issues/7/timeline'), okJson(events || [])],
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99`, okJson(verify)],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson(comments)],

@@ -228,13 +228,14 @@ function isIssueListItem(item, { closed = false } = {}) {
     && item.labels.every(isLabel)
     && (!hasOwn(item, 'pull_request') || item.pull_request === null || isPullRequestMarker(item.pull_request))
     && (!hasOwn(item, 'events_url') || isHttpUrl(item.events_url))
+    && (!hasOwn(item, 'timeline_url') || isHttpUrl(item.timeline_url))
     && (!hasOwn(item, 'sub_issues_summary') || isSubIssuesSummary(item.sub_issues_summary))
     && isTimestamp(item.created_at)
     && isTimestamp(item.updated_at)
     && (!closed || (hasOwn(item, 'state_reason')
       && CLOSED_STATE_REASONS.has(item.state_reason)
       && isTimestamp(item.closed_at)
-      && (item.state_reason !== 'completed' || isHttpUrl(item.events_url))));
+      && (item.state_reason !== 'completed' || isHttpUrl(item.timeline_url))));
 }
 
 function isIssueDetail(item) {
@@ -245,7 +246,8 @@ function isIssueDetail(item) {
     && (item.body === null || typeof item.body === 'string')
     && Array.isArray(item.labels)
     && item.labels.every(isLabel)
-    && (!hasOwn(item, 'events_url') || isHttpUrl(item.events_url));
+    && (!hasOwn(item, 'events_url') || isHttpUrl(item.events_url))
+    && (!hasOwn(item, 'timeline_url') || isHttpUrl(item.timeline_url));
 }
 
 function isIssueComment(item) {
@@ -911,10 +913,10 @@ function verifyClosureEvidence(comments, issueNumber, repo, callGh) {
 }
 
 function latestReopenTime(issue, deps, request = deps.gh, repo = null) {
-  let timelineIsBound = isHttpUrl(issue.events_url);
+  let timelineIsBound = isHttpUrl(issue.timeline_url);
   if (timelineIsBound && repo) {
     try {
-      const timeline = new URL(issue.events_url);
+      const timeline = new URL(issue.timeline_url);
       timelineIsBound = timeline.protocol === 'https:'
         && timeline.hostname === 'api.github.com'
         && timeline.pathname.toLowerCase() === `/repos/${repo}/issues/${issue.number}/timeline`.toLowerCase();
@@ -926,7 +928,7 @@ function latestReopenTime(issue, deps, request = deps.gh, repo = null) {
     print(deps.stderr, msg('issue lookup omitted the timeline URL', 'reopen history cannot be checked safely', 'retry with a complete GitHub issue response'));
     return { ok: false };
   }
-  const args = ['api', issue.events_url, '--paginate', '--slurp'];
+  const args = ['api', issue.timeline_url, '--paginate', '--slurp'];
   const result = request(args);
   if (!processSucceeded(result)) {
     reportGhFailure(deps, args, result);
@@ -1617,7 +1619,7 @@ function cmdClose(args, flags, deps) {
   }
   const issue = { ...parsedIssue.value, number: n };
   const closureKey = deterministicClosureKey(repo, n, flags);
-  if (!isHttpUrl(issue.events_url)) {
+  if (!isHttpUrl(issue.timeline_url)) {
     print(deps.stderr, msg('issue lookup omitted the timeline URL', 'reopen history cannot be checked safely', 'retry with a complete GitHub issue response'));
     return EXIT_CODES.INCOMPLETE;
   }
