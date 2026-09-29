@@ -11,7 +11,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { run, EXIT_CODES } from './issue.mjs';
+import { run, runProcess, EXIT_CODES } from './issue.mjs';
 
 const REPO = 'acme/widgets';
 const MSG_SHAPE = /^issue\.mjs: .+\. .+\. Fix: .+\.$/m;
@@ -1361,6 +1361,130 @@ test('report: the API call cap stops further lookups and reports the truncation'
   assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.ok(deps.gh.calls.length <= 61, `expected calls capped near 60, got ${deps.gh.calls.length}`);
   assert.match(stdout.text(), /API call cap reached/);
+});
+
+test('report: flattens multi-page open, closed and comment responses', async () => {
+  const closedIssue = {
+    number: 91, title: 'closed work', labels: [{ name: 'type:change' }], state_reason: 'completed',
+    closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z',
+    body: '## Acceptance criteria\n- [ ] AC1: x\n',
+  };
+  const { deps, stdout } = makeDeps();
+  deps.gh = routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([[{ number: 1, title: 'a', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' }], [{ number: 2, title: 'b', labels: [], created_at: '2026-09-02T00:00:00Z', updated_at: '2026-09-21T00:00:00Z' }]])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([[closedIssue], []])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([[{ body: 'Log · verified: AC1 ✔ passed https://github.com/acme/widgets/pull/91', created_at: '2026-09-24T00:00:00Z' }], []])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/pulls/91'), okJson({ merged_at: '2026-09-24T00:00:00Z', title: 'Fix #91', body: '' })],
+  ]);
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(stdout.text(), /Backlog: 2 open/);
+  assert.match(stdout.text(), /Quietest open work: #1 a \(5d\); #2 b \(4d\)/);
+});
+
+test('report: rejects mixed page shapes instead of treating them as an empty backlog', async () => {
+  const { deps, stderr } = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([[], { number: 1 }])],
+  ]) });
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stderr.text(), /mixed or malformed page shape/);
+});
+
+test('report: malformed issue, comment, and PR JSON are incomplete', async (t) => {
+  await t.test('issue JSON', async () => {
+    const { deps, stderr } = makeDeps({ gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), { status: 0, stdout: '{', stderr: '' }]]) });
+    assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+    assert.match(stderr.text(), /malformed JSON/);
+  });
+  await t.test('comment JSON', async () => {
+    const closed = { number: 91, title: 'closed', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '## Acceptance criteria\n- [ ] AC1: x\n' };
+    const { deps } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closed])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), { status: 0, stdout: '{', stderr: '' }],
+    ]) });
+    assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  });
+  await t.test('PR JSON', async () => {
+    const closed = { number: 91, title: 'closed', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '## Acceptance criteria\n- [ ] AC1: x\n' };
+    const { deps, stdout } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closed])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ PR proof passed https://github.com/acme/widgets/pull/91', created_at: '2026-09-24T00:00:00Z' }])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/pulls/91'), { status: 0, stdout: '{', stderr: '' }],
+    ]) });
+    const code = await run(['report', '--repo', REPO], deps);
+    assert.equal(code, EXIT_CODES.INCOMPLETE);
+  });
+});
+
+test('new and setup reject malformed search and label envelopes', async (t) => {
+  await t.test('search envelope', async () => {
+    const { deps, repoDir, stderr } = makeDeps({ gh: routerGh([[(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues'), { status: 0, stdout: '[]', stderr: '' }]]) });
+    const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+    assert.equal(await run(['new', 'bug', 'broken', '--repo', REPO, '--body-file', bodyPath], deps), EXIT_CODES.INCOMPLETE);
+    assert.match(stderr.text(), /duplicate search returned incomplete data/);
+  });
+  await t.test('label envelope', async () => {
+    const { deps, stderr } = makeDeps({ gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('/labels'), okJson({ labels: [] })]]) });
+    assert.equal(await run(['setup', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+    assert.match(stderr.text(), /label list returned incomplete data/);
+  });
+});
+
+test('report: nonzero, signaled and spawn-error GitHub reads are incomplete', async () => {
+  for (const result of [
+    { status: 1, stdout: '', stderr: 'network failed' },
+    { status: null, signal: 'SIGPIPE', stdout: '', stderr: '' },
+    { status: null, error: { code: 'ENOBUFS' }, stdout: '', stderr: '' },
+  ]) {
+    const { deps } = makeDeps({ gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), result]]) });
+    assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  }
+});
+
+test('runProcess captures large stdout without pipe-buffer false failure', () => {
+  const result = runProcess(process.execPath, ['-e', "process.stdout.write('x'.repeat(2 * 1024 * 1024))"]);
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout.length, 2 * 1024 * 1024);
+  assert.equal(result.error, null);
+});
+
+test('report: failed PR lookup is incomplete, not clean evidence', async () => {
+  const closed = { number: 91, title: 'closed', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '## Acceptance criteria\n- [ ] AC1: x\n' };
+  const { deps } = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closed])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ PR proof passed https://github.com/acme/widgets/pull/91', created_at: '2026-09-24T00:00:00Z' }])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/pulls/91'), { status: 1, stdout: '', stderr: 'gone' }],
+  ]) });
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+});
+
+test('report: recent closures over the bounded review limit are incomplete', async () => {
+  const closed = Array.from({ length: 31 }, (_, index) => ({ number: index + 1, title: `closed ${index}`, labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '' }));
+  const { deps, stdout } = reportDeps({ closed });
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /incomplete or truncated/);
+});
+
+test('report: automation-prefixed closures are excluded consistently', async () => {
+  const closed = [
+    { number: 1, title: '[bot-alert] noise', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '## Acceptance criteria\n- [ ] AC1: x\n' },
+    { number: 2, title: 'real', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '' },
+  ];
+  const { deps, stdout } = reportDeps({ closed, settingsJson: { automationTitlePrefixes: ['[bot-alert]'] } });
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.OK);
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.closedWithMissingEvidence, []);
+});
+
+test('report --json: prints promised quietest ordering', async () => {
+  const { deps, stdout } = reportDeps({ open: [
+    { number: 1, title: 'older', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-10T00:00:00Z' },
+    { number: 2, title: 'newer', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' },
+  ] });
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.OK);
+  assert.deepEqual(JSON.parse(stdout.text()).quietestOpen.map((item) => item.number), [1, 2]);
 });
 
 // =============================================================================

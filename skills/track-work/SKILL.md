@@ -11,6 +11,12 @@ provenance, deployment records and runtime receipts remain authoritative for the
 the issue links to them. This keeps every issue short, current and checkable, so the next agent — or
 the owner, who may not be technical — can see what the work is, whether it is done, and the proof.
 
+`track-work` owns issue truth, claims, evidence comments and closure. A repository's delivery skill owns
+implementation, review, merge, deployment and production proof; it should point to the issue rather
+than copy the issue's acceptance criteria. Physical checkout/session cleanup is a separate repository
+authority. Follow the repository's delivery skill after claiming an issue, and return here for `log`,
+`Verify:` transfer, and evidence-backed `close`.
+
 Run everything through the helper, so templates, labels, links and warnings are applied for you:
 
 ```
@@ -251,8 +257,10 @@ the delivery process, not the issue.
 `report` (read-only) prints the backlog against its budget, what waits on the owner, P0s older than a
 day, claims gone quiet, the oldest and quietest issues, overdue `Verify:` checks, possible duplicates,
 parents whose children are all closed, closures lacking evidence, and leftover file-based trackers. It
-must report degraded or partial coverage as non-success rather than silently presenting an incomplete
-audit. Run it when you triage, and read its first line — `new` and `close` print it too. A parent whose
+reads paginated list endpoints with an explicit slurp/page-shape contract and must report malformed,
+partial, oversized, capped or failed nested coverage as exit 6/non-success rather than silently
+presenting an incomplete audit or an empty successful backlog. Run it when you triage, and read its
+first line — `new` and `close` print it too. A parent whose
 children are all closed is a prompt to check it, not a reason to close it: its own criteria often reach
 beyond the children that were filed, so close it only when those criteria are met.
 

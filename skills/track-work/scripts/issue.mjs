@@ -120,6 +120,57 @@ function parseJson(text, fallback) {
   }
 }
 
+function isRecord(value) {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function processSucceeded(result) {
+  return Boolean(result && result.status === 0 && !result.error && !result.signal);
+}
+
+function processFailureReason(result) {
+  if (!result) return 'no result';
+  if (result.error) return result.error.code || result.error.message || String(result.error);
+  if (result.signal) return `signal ${result.signal}`;
+  return `exit ${result.status}`;
+}
+
+function readJsonValue(result, label) {
+  if (!processSucceeded(result)) return { ok: false, reason: `${label}: ${processFailureReason(result)}` };
+  try {
+    return { ok: true, value: JSON.parse(result.stdout || '') };
+  } catch (error) {
+    return { ok: false, reason: `${label}: malformed JSON (${error.message})` };
+  }
+}
+
+function readPaginated(result, label, isItem = () => true) {
+  const parsed = readJsonValue(result, label);
+  if (!parsed.ok) return parsed;
+  if (!Array.isArray(parsed.value)) return { ok: false, reason: `${label}: expected an array of pages` };
+
+  // `gh api --paginate --slurp` returns an array of arrays. Accepting a plain array as one page
+  // keeps the injected test seam and older callers compatible, while mixed page/item shapes fail.
+  const pages = parsed.value.length === 0
+    ? []
+    : parsed.value.every(Array.isArray)
+      ? parsed.value.flat()
+      : parsed.value.every(isRecord)
+        ? parsed.value
+        : null;
+  if (pages === null) return { ok: false, reason: `${label}: mixed or malformed page shape` };
+  const invalid = pages.findIndex((item) => !isItem(item));
+  if (invalid !== -1) return { ok: false, reason: `${label}: malformed item at index ${invalid}` };
+  return { ok: true, value: pages };
+}
+
+function readObject(result, label, predicate = isRecord) {
+  const parsed = readJsonValue(result, label);
+  if (!parsed.ok) return parsed;
+  if (!predicate(parsed.value)) return { ok: false, reason: `${label}: malformed object envelope` };
+  return parsed;
+}
+
 function parseIssueNumber(raw) {
   if (raw === undefined || !/^\d+$/.test(raw)) return null;
   return parseInt(raw, 10);
@@ -175,7 +226,7 @@ function parseArgv(argv) {
 // --- gh command execution and failure reporting ---
 
 function reportGhFailure(deps, args, result) {
-  const stderrText = (result.stderr || '').trim();
+  const stderrText = (result?.stderr || '').trim();
   let hint = 'run `gh auth status` to confirm you are signed in, then retry';
   if (/label.*(not found|does not exist)|could not find label/i.test(stderrText)) {
     hint = 'run `issue.mjs setup` to create the missing labels';
@@ -191,11 +242,13 @@ function reportGhFailure(deps, args, result) {
   print(deps.stderr, msg('a GitHub command failed', 'the action could not be completed', hint));
   print(deps.stderr, `  Command: gh ${shJoin(args)}`);
   if (stderrText) print(deps.stderr, `  gh said: ${stderrText}`);
+  if (result?.error) print(deps.stderr, `  process error: ${result.error.code || result.error.message || result.error}`);
+  if (result?.signal) print(deps.stderr, `  process signal: ${result.signal}`);
 }
 
 function execGh(deps, args, opts) {
   const r = deps.gh(args, opts);
-  if (r.status !== 0) {
+  if (!processSucceeded(r)) {
     reportGhFailure(deps, args, r);
     return null;
   }
@@ -206,7 +259,7 @@ function resolveRepo(flags, deps) {
   if (flags.repo) return { ok: true, repo: flags.repo };
   const args = ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'];
   const r = deps.gh(args);
-  if (r.status !== 0) return { ok: false, args, result: r };
+  if (!processSucceeded(r)) return { ok: false, args, result: r };
   return { ok: true, repo: r.stdout.trim() };
 }
 
@@ -557,10 +610,11 @@ function backlogStatusLine(n, budget) {
 
 // Fetches the exact same open-issue count `report` computes. Returns null on a `gh` failure.
 function fetchOpenBacklogCount(deps, repo, settings) {
-  const args = ['api', `repos/${repo}/issues?state=open&per_page=100`, '--paginate'];
+  const args = ['api', `repos/${repo}/issues?state=open&per_page=100`, '--paginate', '--slurp'];
   const r = deps.gh(args);
-  if (r.status !== 0) return null;
-  return countedOpenIssues(parseJson(r.stdout, []), settings).length;
+  const parsed = readPaginated(r, 'open backlog', (item) => isRecord(item) && typeof item.number === 'number');
+  if (!parsed.ok) return null;
+  return countedOpenIssues(parsed.value, settings).length;
 }
 
 function printBacklogLine(deps, repo, settings) {
@@ -664,8 +718,13 @@ function cmdNew(args, flags, deps) {
   const dupArgs = ['api', '-X', 'GET', 'search/issues', '-f', `q=${duplicateQuery(repo, finalTitle)}`, '-f', 'per_page=5'];
   const dupRaw = deps.gh(dupArgs);
   let duplicates = [];
-  if (dupRaw.status === 0) {
-    const data = parseJson(dupRaw.stdout, { items: [] });
+  if (processSucceeded(dupRaw)) {
+    const parsed = readObject(dupRaw, 'duplicate search', (value) => isRecord(value) && Array.isArray(value.items));
+    if (!parsed.ok) {
+      print(deps.stderr, msg('duplicate search returned incomplete data', parsed.reason, 'repair the GitHub response and retry'));
+      return EXIT_CODES.INCOMPLETE;
+    }
+    const data = parsed.value;
     duplicates = (data.items || []).map((it) => ({ number: it.number, state: it.state, title: it.title }));
     if (duplicates.length) {
       print(deps.stdout, 'Possible duplicates found (not blocking):');
@@ -746,11 +805,15 @@ function cmdClaim(args, flags, deps) {
   const settings = loadRepoSettings(deps, findRepoRoot(deps));
   const identity = computeIdentity(flags, deps);
 
-  const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate'];
+  const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate', '--slurp'];
   const commentsResult = execGh(deps, commentsArgs);
   if (!commentsResult) return EXIT_CODES.GH_FAILURE;
-  const comments = parseJson(commentsResult.stdout, []);
-  const active = activeClaimStatus(comments);
+  const parsedComments = readPaginated(commentsResult, 'claim comments', (item) => isRecord(item) && typeof item.body === 'string');
+  if (!parsedComments.ok) {
+    print(deps.stderr, msg('claim comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const active = activeClaimStatus(parsedComments.value);
 
   let body = `Log · claimed: ${identity}`;
 
@@ -912,12 +975,17 @@ function cmdLog(args, flags, deps) {
 function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, hasSuccessSection, parentSuccessText, deps) {
   const issueArgs = ['api', `repos/${repo}/issues/${deferredNumber}`];
   const issueResult = deps.gh(issueArgs);
-  if (issueResult.status !== 0) {
+  if (!processSucceeded(issueResult)) {
     reportGhFailure(deps, issueArgs, issueResult);
     return { status: 'gh-failure' };
   }
 
-  const issue = parseJson(issueResult.stdout, null);
+  const parsedIssue = readObject(issueResult, 'deferred Verify issue', isRecord);
+  if (!parsedIssue.ok) {
+    print(deps.stderr, msg('deferred Verify lookup returned incomplete data', parsedIssue.reason, 'repair the GitHub response and retry'));
+    return { status: 'incomplete' };
+  }
+  const issue = parsedIssue.value;
   const problems = [];
   if (!issue || issue.state !== 'open') problems.push('the Verify issue is not open');
   if (!issue || !/^Verify:\s+/i.test(issue.title || '')) problems.push('the issue title does not start with "Verify:"');
@@ -1007,11 +1075,16 @@ function cmdClose(args, flags, deps) {
   if (flags.done !== undefined) {
     const issueArgs = ['api', `repos/${repo}/issues/${n}`];
     const issueResult = deps.gh(issueArgs);
-    if (issueResult.status !== 0) {
+    if (!processSucceeded(issueResult)) {
       reportGhFailure(deps, issueArgs, issueResult);
       return EXIT_CODES.GH_FAILURE;
     }
-    const issue = parseJson(issueResult.stdout, {});
+    const parsedIssue = readObject(issueResult, 'issue', isRecord);
+    if (!parsedIssue.ok) {
+      print(deps.stderr, msg('issue lookup returned incomplete data', parsedIssue.reason, 'repair the GitHub response and retry'));
+      return EXIT_CODES.INCOMPLETE;
+    }
+    const issue = parsedIssue.value;
     const sections = parseSections(issue.body || '');
     const isVerifyIssue = /^Verify:\s+/i.test(issue.title || '');
     const isDecisionIssue = /^(?:Decide|Investigate):\s+/i.test(issue.title || '');
@@ -1029,14 +1102,18 @@ function cmdClose(args, flags, deps) {
       return EXIT_CODES.INCOMPLETE;
     }
 
-    const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate'];
+    const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate', '--slurp'];
     const commentsResult = deps.gh(commentsArgs);
-    if (commentsResult.status !== 0) {
+    if (!processSucceeded(commentsResult)) {
       reportGhFailure(deps, commentsArgs, commentsResult);
       return EXIT_CODES.GH_FAILURE;
     }
-    const comments = parseJson(commentsResult.stdout, []);
-    const { verifiedACs, verifiedComments } = extractVerifiedEvidence(comments);
+    const parsedComments = readPaginated(commentsResult, 'close comments', (item) => isRecord(item) && typeof item.body === 'string');
+    if (!parsedComments.ok) {
+      print(deps.stderr, msg('close comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
+      return EXIT_CODES.INCOMPLETE;
+    }
+    const { verifiedACs, verifiedComments } = extractVerifiedEvidence(parsedComments.value);
 
     const missingACs = [...requiredACs].filter((ac) => !verifiedACs.has(ac));
     if (flags['deferred-to'] !== undefined) {
@@ -1192,13 +1269,25 @@ function cmdReport(args, flags, deps) {
     return deps.gh(cmdArgs);
   };
 
-  const openArgs = ['api', `repos/${repo}/issues?state=open&per_page=100`, '--paginate'];
+  const incomplete = (reason) => {
+    if (flags.json) print(deps.stdout, JSON.stringify({ incomplete: true, reason, truncatedSections: [reason] }, null, 2));
+    else print(deps.stderr, msg('report is incomplete', reason, 'repair the GitHub response and retry'));
+    return EXIT_CODES.INCOMPLETE;
+  };
+
+  const issueItem = (item) => isRecord(item) && typeof item.number === 'number' && typeof item.title === 'string';
+  const commentItem = (item) => isRecord(item) && typeof item.body === 'string';
+  const prItem = (item) => isRecord(item);
+
+  const openArgs = ['api', `repos/${repo}/issues?state=open&per_page=100`, '--paginate', '--slurp'];
   const openResult = callGh(openArgs);
-  if (openResult.status !== 0) {
+  if (!processSucceeded(openResult)) {
     reportGhFailure(deps, openArgs, openResult);
-    return EXIT_CODES.GH_FAILURE;
+    return incomplete(`open issue list failed: ${processFailureReason(openResult)}`);
   }
-  const openIssues = countedOpenIssues(parseJson(openResult.stdout, []), settings);
+  const openParsed = readPaginated(openResult, 'open issue list', issueItem);
+  if (!openParsed.ok) return incomplete(openParsed.reason);
+  const openIssues = countedOpenIssues(openParsed.value, settings);
 
   const now = deps.now();
   const nowMs = now.getTime();
@@ -1213,6 +1302,10 @@ function cmdReport(args, flags, deps) {
     .sort((a, b) => new Date(a.created_at) - new Date(b.created_at))
     .slice(0, 3)
     .map((it) => ({ number: it.number, title: it.title, ageDays: Math.floor((nowMs - new Date(it.created_at).getTime()) / DAY) }));
+  const quietest = [...openIssues]
+    .sort((a, b) => new Date(a.updated_at) - new Date(b.updated_at))
+    .slice(0, 3)
+    .map((it) => ({ number: it.number, title: it.title, quietDays: Math.floor((nowMs - new Date(it.updated_at).getTime()) / DAY) }));
   const stale = openIssues.filter((it) => nowMs - new Date(it.updated_at).getTime() > 30 * DAY);
   const untyped = openIssues.filter((it) => !(it.labels || []).some((l) => labelName(l).startsWith('type:')));
   const verifyOverdue = openIssues.filter((it) => (it.title || '').startsWith('Verify:') && isVerifyOverdue(it.body, today));
@@ -1220,18 +1313,25 @@ function cmdReport(args, flags, deps) {
   const doneParents = openIssues.filter((it) => it.sub_issues_summary && it.sub_issues_summary.total > 0 && it.sub_issues_summary.completed === it.sub_issues_summary.total);
 
   const sinceDate = new Date(nowMs - 7 * DAY).toISOString();
-  const closedArgs = ['api', `repos/${repo}/issues?state=closed&since=${sinceDate}&per_page=100`, '--paginate'];
+  const closedArgs = ['api', `repos/${repo}/issues?state=closed&since=${sinceDate}&per_page=100`, '--paginate', '--slurp'];
   const closedResult = callGh(closedArgs);
   let recentlyClosed = [];
-  if (closedResult.status === 0) {
-    recentlyClosed = parseJson(closedResult.stdout, [])
+  if (processSucceeded(closedResult)) {
+    const closedParsed = readPaginated(closedResult, 'recently closed issue list', issueItem);
+    if (!closedParsed.ok) {
+      truncated.add('closed-as-done review');
+    } else {
+      recentlyClosed = closedParsed.value
       .filter((it) => !it.pull_request)
+      .filter((it) => !isAutomationIssue(it, settings))
       .filter((it) => it.state_reason === 'completed')
       .filter((it) => (it.labels || []).some((l) => labelName(l).startsWith('type:')))
       // `since` filters on updated_at, not closed_at — a comment on an old closure would otherwise
       // slip into "this week's" review, so re-check the actual close time here.
-      .filter((it) => it.closed_at && it.closed_at >= sinceDate)
-      .slice(0, 30);
+      .filter((it) => it.closed_at && it.closed_at >= sinceDate);
+      if (recentlyClosed.length > 30) truncated.add('closed-as-done review');
+      recentlyClosed = recentlyClosed.slice(0, 30);
+    }
   } else {
     truncated.add('closed-as-done review');
   }
@@ -1245,13 +1345,18 @@ function cmdReport(args, flags, deps) {
       break;
     }
     const requiredACs = extractACNumbers(issue.body || '');
-    const commentsResult = callGh(['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate']);
-    if (commentsResult.status !== 0) {
+    const commentsArgs = ['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate', '--slurp'];
+    const commentsResult = callGh(commentsArgs);
+    if (!processSucceeded(commentsResult)) {
       truncated.add('closed-as-done review');
       continue;
     }
-    const comments = parseJson(commentsResult.stdout, []);
-    const { verifiedACs, verifiedComments } = extractVerifiedEvidence(comments);
+    const commentsParsed = readPaginated(commentsResult, `comments for #${issue.number}`, commentItem);
+    if (!commentsParsed.ok) {
+      truncated.add('closed-as-done review');
+      continue;
+    }
+    const { verifiedACs, verifiedComments } = extractVerifiedEvidence(commentsParsed.value);
     const missing = [...requiredACs].filter((ac) => !verifiedACs.has(ac));
     if (missing.length) acGaps.push({ number: issue.number, missing });
 
@@ -1267,8 +1372,16 @@ function cmdReport(args, flags, deps) {
         break;
       }
       const prResult = callGh(['api', `repos/${repo}/pulls/${prNum}`]);
-      if (prResult.status !== 0) continue;
-      const pr = parseJson(prResult.stdout, {});
+      if (!processSucceeded(prResult)) {
+        truncated.add('evidence check');
+        continue;
+      }
+      const prParsed = readObject(prResult, `PR #${prNum}`, prItem);
+      if (!prParsed.ok) {
+        truncated.add('evidence check');
+        continue;
+      }
+      const pr = prParsed.value;
       const mentionsIssue = new RegExp(`#${issue.number}\\b`).test(`${pr.title || ''} ${pr.body || ''}`);
       if (!pr.merged_at || !mentionsIssue) {
         badEvidence.push({ issue: issue.number, pr: prNum, reason: !pr.merged_at ? 'not merged' : `does not reference #${issue.number}` });
@@ -1282,13 +1395,18 @@ function cmdReport(args, flags, deps) {
       truncated.add('quiet-claims review');
       break;
     }
-    const commentsResult = callGh(['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate']);
-    if (commentsResult.status !== 0) {
+    const commentsArgs = ['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate', '--slurp'];
+    const commentsResult = callGh(commentsArgs);
+    if (!processSucceeded(commentsResult)) {
       truncated.add('quiet-claims review');
       continue;
     }
-    const comments = parseJson(commentsResult.stdout, []);
-    const active = activeClaimStatus(comments);
+    const commentsParsed = readPaginated(commentsResult, `comments for #${issue.number}`, commentItem);
+    if (!commentsParsed.ok) {
+      truncated.add('quiet-claims review');
+      continue;
+    }
+    const active = activeClaimStatus(commentsParsed.value);
     if (!active) continue;
     const ageDays = Math.floor((nowMs - active.lastCommentAt) / DAY);
     if (ageDays >= settings.staleClaimDays) quietClaims.push({ number: issue.number, ageDays });
@@ -1301,6 +1419,7 @@ function cmdReport(args, flags, deps) {
     waitingOnYou: waiting.map((i) => i.number),
     p0OpenOver24h: p0Old.map((i) => i.number),
     oldestOpen: oldest,
+    quietestOpen: quietest,
     noActivity30dCount: stale.length,
     untypedCount: untyped.length,
     verifyOverdue: verifyOverdue.map((i) => i.number),
@@ -1323,6 +1442,7 @@ function cmdReport(args, flags, deps) {
   print(deps.stdout, `Waiting on you (needs:owner): ${waiting.length}${list(data.waitingOnYou)}`);
   print(deps.stdout, `P0 open more than 24h: ${p0Old.length}${list(data.p0OpenOver24h)}`);
   print(deps.stdout, `Oldest open work: ${oldest.length ? oldest.map((o) => `#${o.number} ${o.title} (${o.ageDays}d)`).join('; ') : 'none'}`);
+  print(deps.stdout, `Quietest open work: ${quietest.length ? quietest.map((o) => `#${o.number} ${o.title} (${o.quietDays}d)`).join('; ') : 'none'}`);
   print(deps.stdout, `No activity for 30+ days: ${stale.length}`);
   print(deps.stdout, `Untyped (no type: label): ${untyped.length}`);
   print(deps.stdout, `Verify checks overdue: ${verifyOverdue.length}${list(data.verifyOverdue)}`);
@@ -1333,7 +1453,7 @@ function cmdReport(args, flags, deps) {
   print(deps.stdout, `Evidence that doesn't belong: ${badEvidence.length}${badEvidence.length ? ' — ' + badEvidence.map((b) => `#${b.issue}(PR #${b.pr}: ${b.reason})`).join(' ') : ''}`);
   print(deps.stdout, `Claimed but quiet ${settings.staleClaimDays}+ days: ${quietClaims.length}${quietClaims.length ? ' — ' + quietClaims.map((q) => `#${q.number}(${q.ageDays}d)`).join(' ') : ''}`);
   print(deps.stdout, `Legacy trackers present: ${legacyFound.length ? legacyFound.join(', ') + ' — migrate or retire' : 'none'}`);
-  if (truncated.size) print(deps.stdout, `Note: some sections were truncated (API call cap reached): ${[...truncated].join('; ')}`);
+  if (truncated.size) print(deps.stdout, `Note: some sections were incomplete or truncated${calls >= REPORT_API_CALL_CAP ? ' (API call cap reached)' : ''}: ${[...truncated].join('; ')}`);
 
   return truncated.size ? EXIT_CODES.INCOMPLETE : EXIT_CODES.OK;
 }
@@ -1343,13 +1463,18 @@ function cmdSetup(args, flags, deps) {
   if (!repo) return EXIT_CODES.GH_FAILURE;
   const repoRoot = findRepoRoot(deps);
 
-  const labelsArgs = ['api', `repos/${repo}/labels?per_page=100`, '--paginate'];
+  const labelsArgs = ['api', `repos/${repo}/labels?per_page=100`, '--paginate', '--slurp'];
   const existingResult = deps.gh(labelsArgs);
-  if (existingResult.status !== 0) {
+  if (!processSucceeded(existingResult)) {
     reportGhFailure(deps, labelsArgs, existingResult);
     return EXIT_CODES.GH_FAILURE;
   }
-  const existingNames = new Set(parseJson(existingResult.stdout, []).map((l) => l.name));
+  const labelsParsed = readPaginated(existingResult, 'label list', (item) => isRecord(item) && typeof item.name === 'string');
+  if (!labelsParsed.ok) {
+    print(deps.stderr, msg('label list returned incomplete data', labelsParsed.reason, 'repair the GitHub response and retry'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const existingNames = new Set(labelsParsed.value.map((l) => l.name));
   const missingLabels = LABELS.filter((l) => !existingNames.has(l.name));
   const labelCommands = missingLabels.map((l) => ['label', 'create', l.name, '--repo', repo, '--color', l.color, '--description', l.description]);
 
@@ -1454,9 +1579,29 @@ export async function run(argv, deps) {
 
 // --- CLI entry ---
 
-function runProcess(cmd, args, opts = {}) {
-  const r = spawnSync(cmd, args, { encoding: 'utf8', input: opts.input });
-  return { status: r.status === null ? 1 : r.status, stdout: r.stdout || '', stderr: r.stderr || '' };
+export function runProcess(cmd, args, opts = {}) {
+  const dir = nodeFs.mkdtempSync(join(os.tmpdir(), 'track-work-gh-'));
+  const stdoutPath = join(dir, 'stdout');
+  const stderrPath = join(dir, 'stderr');
+  const stdoutFd = nodeFs.openSync(stdoutPath, 'w');
+  const stderrFd = nodeFs.openSync(stderrPath, 'w');
+  let r;
+  try {
+    r = spawnSync(cmd, args, { input: opts.input, stdio: ['pipe', stdoutFd, stderrFd] });
+  } finally {
+    nodeFs.closeSync(stdoutFd);
+    nodeFs.closeSync(stderrFd);
+  }
+  const stdout = nodeFs.readFileSync(stdoutPath, 'utf8');
+  const stderr = nodeFs.readFileSync(stderrPath, 'utf8');
+  try { nodeFs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort cleanup */ }
+  return {
+    status: r.status,
+    signal: r.signal || null,
+    error: r.error || null,
+    stdout,
+    stderr,
+  };
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
