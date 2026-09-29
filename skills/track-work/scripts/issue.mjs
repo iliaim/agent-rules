@@ -1112,7 +1112,7 @@ function isCanonicalIssueCommentUrl(value, repo, issueNumber) {
     const url = new URL(value);
     return url.protocol === 'https:'
       && url.hostname.toLowerCase() === 'github.com'
-      && url.pathname.toLowerCase() === `/${repo}/issues/${issueNumber}`
+      && url.pathname.toLowerCase() === `/${repo}/issues/${issueNumber}`.toLowerCase()
       && /^#issuecomment-\d+$/.test(url.hash);
   } catch {
     return false;
@@ -1135,11 +1135,19 @@ function isValidDeferredVerify(issue, repo, parentNumber, successText) {
   return new RegExp(`(?:#${parentNumber}(?:\\D|$)|/issues/${parentNumber}(?:\\D|$))`).test(body);
 }
 
-function isValidDeferredClosureTarget(issue, repo, parentNumber) {
+function isValidDeferredClosureTarget(issue, repo, parentNumber, parentIssue) {
   if (!issue || !['open', 'closed'].includes(issue.state) || !/^Verify:\s+/i.test(issue.title || '')) return false;
   if (!deferredParentMatches(issue, repo, parentNumber)) return false;
   const sections = parseSections(issue.body || '');
   if (['What to confirm', 'Check when', 'How to check'].some((heading) => isEmptyOrPlaceholder(sections[heading]))) return false;
+  const whatToConfirm = sections['What to confirm'] || '';
+  const parentSections = parseSections(parentIssue?.body || '');
+  const parentSuccess = parentSections['Success criteria'];
+  if (!isEmptyOrPlaceholder(parentSuccess)) {
+    if (!hasConcreteDeferredTarget(whatToConfirm, parentNumber, parentSuccess)) return false;
+  } else if (!/\bAC\d+\b/i.test(whatToConfirm)) {
+    return false;
+  }
   const howToCheck = sections['How to check'] || '';
   if (!/\bpass(?:ed)?\b/i.test(howToCheck)
     || !/\bfail(?:ed)?\b/i.test(howToCheck)
@@ -1856,7 +1864,7 @@ function cmdClose(args, flags, deps) {
           return EXIT_CODES.GH_FAILURE;
         }
         const deferredParsed = readIssueFor(repo, Number(flags['deferred-to']), deferredResult, 'deferred Verify issue');
-        if (!deferredParsed.ok || !isValidDeferredClosureTarget(deferredParsed.value, repo, n)) {
+        if (!deferredParsed.ok || !isValidDeferredClosureTarget(deferredParsed.value, repo, n, issue)) {
           print(deps.stdout, msg(
             `deferred Verify #${flags['deferred-to']} is not a valid transfer target`,
             'an exact closure marker cannot substitute for a canonical, linked Verify issue',
