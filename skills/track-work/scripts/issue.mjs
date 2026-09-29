@@ -422,7 +422,7 @@ function positivelyReferencesIssue(title, body, issueNumber, repo) {
     const lineEnd = text.indexOf('\n', match.index);
     const afterOnLine = text.slice(match.index + match[0].length, lineEnd === -1 ? text.length : lineEnd);
     if (/\b(?:unrelated(?:\s+to)?|does\s+not|doesn't|do\s+not|did(?:n't| not)|won(?:'t| not)|would(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|not)\b/i.test(beforeOnLine)
-      || /\b(?:unrelated(?:\s+to)?|does\s+not|doesn't|do\s+not|did(?:n't| not)|won(?:'t| not)|would(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|not)\b/i.test(afterOnLine)) return false;
+      || /^\s*(?:(?:but|and)\s+)?(?:(?:is|was|does|do|did|will|would)\s+)?(?:not|isn't|wasn't|doesn't|don't|didn't|won't|wouldn't)\s+(?:address|resolve|fix|relate|close|deliver|implement|reference|apply|cover|touch)\b/i.test(afterOnLine)) return false;
   }
   return true;
 }
@@ -1622,22 +1622,20 @@ function cmdClose(args, flags, deps) {
     return EXIT_CODES.INCOMPLETE;
   }
   if (issue.state !== 'open') {
-    if (flags['duplicate-of'] !== undefined) {
-      const commentsArgs = ['api', 'repos/' + repo + '/issues/' + n + '/comments', '--paginate', '--slurp'];
-      const commentsResult = deps.gh(commentsArgs);
-      if (!processSucceeded(commentsResult)) {
-        reportGhFailure(deps, commentsArgs, commentsResult);
-        return EXIT_CODES.GH_FAILURE;
-      }
-      const parsedComments = readPaginated(commentsResult, 'duplicate closure comments', isIssueComment, { requireSlurp: true });
-      if (!parsedComments.ok) {
-        print(deps.stderr, msg('duplicate closure reconciliation returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
-        return EXIT_CODES.INCOMPLETE;
-      }
-      if (parsedComments.value.some((comment) => comment.body.includes('Closure key: ' + closureKey))) {
-        print(deps.stdout, 'Reconciled duplicate closure for #' + n + '.');
-        return mutationAuditResult(deps, repo, settings);
-      }
+    const commentsArgs = ['api', 'repos/' + repo + '/issues/' + n + '/comments', '--paginate', '--slurp'];
+    const commentsResult = deps.gh(commentsArgs);
+    if (!processSucceeded(commentsResult)) {
+      reportGhFailure(deps, commentsArgs, commentsResult);
+      return EXIT_CODES.GH_FAILURE;
+    }
+    const parsedComments = readPaginated(commentsResult, 'closure reconciliation comments', isIssueComment, { requireSlurp: true });
+    if (!parsedComments.ok) {
+      print(deps.stderr, msg('closure reconciliation returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
+      return EXIT_CODES.INCOMPLETE;
+    }
+    if (parsedComments.value.some((comment) => comment.body.includes('Closure key: ' + closureKey))) {
+      print(deps.stdout, 'Reconciled closure for #' + n + '.');
+      return mutationAuditResult(deps, repo, settings);
     }
     print(deps.stdout, msg('issue is not open', `refusing to append closure evidence to state '${issue.state}'`, 'inspect the existing closure or reopen the issue intentionally before retrying'));
     return EXIT_CODES.INCOMPLETE;

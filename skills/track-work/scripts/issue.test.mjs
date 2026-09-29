@@ -1962,6 +1962,46 @@ test('close: reports a dedicated reconcile result after a partial write', async 
   assert.match(stdout.text(), /partially applied; do not retry/);
 });
 
+test('close: reconciles done and not-planned closures after the final close applies ambiguously', async () => {
+  for (const mode of ['done', 'not-planned']) {
+    const comments = mode === 'done'
+      ? [
+        { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/1' },
+        { body: 'Log · verified: AC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/2' },
+      ]
+      : [];
+    let issueReads = 0;
+    let closeAttempts = 0;
+    const { deps } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === 'repos/' + REPO + '/issues/7', () => okJson({
+        state: issueReads++ === 0 ? 'open' : 'closed',
+        title: 'Bug: test issue',
+        labels: [{ name: 'type:bug' }],
+        body: CLOSE_BODY,
+        events_url: 'https://api.github.com/repos/' + REPO + '/issues/7/timeline',
+      })],
+      [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+      [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+        comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:01:00Z' });
+        return { status: 0, stdout: 'https://x/closure\n', stderr: '' };
+      }],
+      [(a) => isCmd(a, 'issue', 'close'), () => {
+        closeAttempts++;
+        return closeAttempts === 1
+          ? { status: 1, stdout: '', stderr: 'connection reset' }
+          : { status: 0, stdout: '', stderr: '' };
+      }],
+      zeroBacklog,
+    ]) });
+    const args = mode === 'done'
+      ? ['close', '7', '--done', 'shipped the fix', '--repo', REPO]
+      : ['close', '7', '--not-planned', '--why', 'superseded', '--repo', REPO];
+    assert.equal(await run(args, deps), EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+    assert.equal(await run(args, deps), EXIT_CODES.OK);
+  }
+});
+
 test('close: retry after a partial write does not duplicate the closure comment', async () => {
   const comments = [
     { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/1' },
