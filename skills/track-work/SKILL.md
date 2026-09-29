@@ -259,8 +259,9 @@ a status-zero API response alone is not proof.
   the next check; it must not be presented as verified.
 - A deferred success transfer is authoritative only when the current post-reopen `Done:` closure
   record is the newest structurally valid closure, carries a deterministic `Closure key:` for its
-  exact mode/result/target, exactly one durable `Evidence:` line, and the `Verification deferred to #N`
-  marker. The Verify issue must identify the parent by a canonical URL/object in this repository;
+  exact mode/result/target, exactly one durable `Evidence:` line (or exactly `Evidence: none recorded`
+  when the durable `Verification deferred to #N` transfer is present), and that transfer marker. The
+  Verify issue must identify the parent by a canonical URL/object in this repository;
   matching issue numbers alone are not sufficient. Direct success evidence uses the same rule, so an
   older pass, a forged key, duplicate or mixed-case markers, missing `closed_at`, or conditional wording
   cannot make a closed issue appear clean.

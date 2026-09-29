@@ -1005,7 +1005,7 @@ function pullRequestReferences(text) {
 
 function hasSuccessEvidence(comments, issueNumber = null, repo = null, validatePointer = () => ({ ok: true })) {
   const closure = [...comments]
-    .filter((comment) => /^Done:\s*/.test(comment.body || ''))
+    .filter((comment) => /^Done:\s*/i.test(comment.body || ''))
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
   if (!closure || issueNumber === null || !repo) return false;
   const parsed = parseDoneClosure(closure, issueNumber, repo);
