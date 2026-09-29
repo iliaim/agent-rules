@@ -144,13 +144,16 @@ function readJsonValue(result, label) {
   }
 }
 
-function readPaginated(result, label, isItem = () => true) {
+function readPaginated(result, label, isItem = () => true, { requireSlurp = false } = {}) {
   const parsed = readJsonValue(result, label);
   if (!parsed.ok) return parsed;
   if (!Array.isArray(parsed.value)) return { ok: false, reason: `${label}: expected an array of pages` };
 
-  // `gh api --paginate --slurp` returns an array of arrays. Accepting a plain array as one page
-  // keeps the injected test seam and older callers compatible, while mixed page/item shapes fail.
+  // `gh api --paginate --slurp` returns an array of arrays. The plain-array compatibility path is
+  // retained only for non-production injected callers; production readers request requireSlurp.
+  if (requireSlurp && parsed.value.some((item) => !Array.isArray(item))) {
+    return { ok: false, reason: `${label}: expected slurped pages` };
+  }
   const pages = parsed.value.length === 0
     ? []
     : parsed.value.every(Array.isArray)
@@ -179,26 +182,41 @@ function hasOwn(value, key) {
   return Object.prototype.hasOwnProperty.call(value, key);
 }
 
+function isNonNegativeInteger(value) {
+  return Number.isInteger(value) && value >= 0;
+}
+
+function isLabel(value) {
+  return typeof value === 'string' || (isRecord(value) && typeof value.name === 'string');
+}
+
+function isSubIssuesSummary(value) {
+  return value === null || (isRecord(value)
+    && isNonNegativeInteger(value.total)
+    && isNonNegativeInteger(value.completed)
+    && value.completed <= value.total);
+}
+
 function isIssueListItem(item, { closed = false } = {}) {
   return isRecord(item)
     && typeof item.number === 'number'
     && typeof item.title === 'string'
-    && typeof item.body === 'string'
+    && hasOwn(item, 'body')
+    && (item.body === null || typeof item.body === 'string')
     && Array.isArray(item.labels)
+    && item.labels.every(isLabel)
+    && (!hasOwn(item, 'sub_issues_summary') || isSubIssuesSummary(item.sub_issues_summary))
     && isTimestamp(item.created_at)
     && isTimestamp(item.updated_at)
-    && (!closed || (typeof item.state_reason === 'string' && isTimestamp(item.closed_at)));
-}
-
-function isBacklogItem(item) {
-  return isRecord(item) && typeof item.number === 'number' && typeof item.title === 'string';
+    && (!closed || (hasOwn(item, 'state_reason') && (item.state_reason === null || typeof item.state_reason === 'string') && isTimestamp(item.closed_at)));
 }
 
 function isIssueDetail(item) {
   return isRecord(item)
     && typeof item.state === 'string'
     && typeof item.title === 'string'
-    && typeof item.body === 'string'
+    && hasOwn(item, 'body')
+    && (item.body === null || typeof item.body === 'string')
     && Array.isArray(item.labels);
 }
 
@@ -208,14 +226,26 @@ function isIssueComment(item) {
 
 function isCloseComment(item) {
   return isIssueComment(item)
-    && (!item.body.startsWith('Log · verified') || typeof item.html_url === 'string');
+    && (!item.body.startsWith('Log · verified') || isHttpUrl(item.html_url));
 }
 
 function isPullRequest(item) {
   return isRecord(item)
     && typeof item.title === 'string'
-    && typeof item.body === 'string'
-    && hasOwn(item, 'merged_at');
+    && hasOwn(item, 'body')
+    && (item.body === null || typeof item.body === 'string')
+    && hasOwn(item, 'merged_at')
+    && (item.merged_at === null || isTimestamp(item.merged_at));
+}
+
+function isHttpUrl(value) {
+  if (typeof value !== 'string' || !value.trim()) return false;
+  try {
+    const url = new URL(value);
+    return url.protocol === 'http:' || url.protocol === 'https:';
+  } catch {
+    return false;
+  }
 }
 
 function isDuplicateSearch(item) {
@@ -666,7 +696,7 @@ function backlogStatusLine(n, budget) {
 function fetchOpenBacklogCount(deps, repo, settings) {
   const args = ['api', `repos/${repo}/issues?state=open&per_page=100`, '--paginate', '--slurp'];
   const r = deps.gh(args);
-  const parsed = readPaginated(r, 'open backlog', isBacklogItem);
+  const parsed = readPaginated(r, 'open backlog', isIssueListItem, { requireSlurp: true });
   if (!parsed.ok) return null;
   return countedOpenIssues(parsed.value, settings).length;
 }
@@ -862,7 +892,7 @@ function cmdClaim(args, flags, deps) {
   const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate', '--slurp'];
   const commentsResult = execGh(deps, commentsArgs);
   if (!commentsResult) return EXIT_CODES.GH_FAILURE;
-  const parsedComments = readPaginated(commentsResult, 'claim comments', isIssueComment);
+  const parsedComments = readPaginated(commentsResult, 'claim comments', isIssueComment, { requireSlurp: true });
   if (!parsedComments.ok) {
     print(deps.stderr, msg('claim comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
     return EXIT_CODES.INCOMPLETE;
@@ -1162,7 +1192,7 @@ function cmdClose(args, flags, deps) {
       reportGhFailure(deps, commentsArgs, commentsResult);
       return EXIT_CODES.GH_FAILURE;
     }
-  const parsedComments = readPaginated(commentsResult, 'close comments', isCloseComment);
+  const parsedComments = readPaginated(commentsResult, 'close comments', isCloseComment, { requireSlurp: true });
     if (!parsedComments.ok) {
       print(deps.stderr, msg('close comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
       return EXIT_CODES.INCOMPLETE;
@@ -1335,7 +1365,7 @@ function cmdReport(args, flags, deps) {
     reportGhFailure(deps, openArgs, openResult);
     return incomplete(`open issue list failed: ${processFailureReason(openResult)}`);
   }
-  const openParsed = readPaginated(openResult, 'open issue list', isIssueListItem);
+  const openParsed = readPaginated(openResult, 'open issue list', isIssueListItem, { requireSlurp: true });
   if (!openParsed.ok) return incomplete(openParsed.reason);
   const openIssues = countedOpenIssues(openParsed.value, settings);
 
@@ -1367,7 +1397,7 @@ function cmdReport(args, flags, deps) {
   const closedResult = callGh(closedArgs);
   let recentlyClosed = [];
   if (processSucceeded(closedResult)) {
-    const closedParsed = readPaginated(closedResult, 'recently closed issue list', (item) => isIssueListItem(item, { closed: true }));
+    const closedParsed = readPaginated(closedResult, 'recently closed issue list', (item) => isIssueListItem(item, { closed: true }), { requireSlurp: true });
     if (!closedParsed.ok) {
       truncated.add('closed-as-done review');
     } else {
@@ -1401,7 +1431,7 @@ function cmdReport(args, flags, deps) {
       truncated.add('closed-as-done review');
       continue;
     }
-    const commentsParsed = readPaginated(commentsResult, `comments for #${issue.number}`, isIssueComment);
+    const commentsParsed = readPaginated(commentsResult, `comments for #${issue.number}`, isIssueComment, { requireSlurp: true });
     if (!commentsParsed.ok) {
       truncated.add('closed-as-done review');
       continue;
@@ -1451,7 +1481,7 @@ function cmdReport(args, flags, deps) {
       truncated.add('quiet-claims review');
       continue;
     }
-    const commentsParsed = readPaginated(commentsResult, `comments for #${issue.number}`, isIssueComment);
+    const commentsParsed = readPaginated(commentsResult, `comments for #${issue.number}`, isIssueComment, { requireSlurp: true });
     if (!commentsParsed.ok) {
       truncated.add('quiet-claims review');
       continue;
@@ -1519,7 +1549,7 @@ function cmdSetup(args, flags, deps) {
     reportGhFailure(deps, labelsArgs, existingResult);
     return EXIT_CODES.GH_FAILURE;
   }
-  const labelsParsed = readPaginated(existingResult, 'label list', (item) => isRecord(item) && typeof item.name === 'string');
+  const labelsParsed = readPaginated(existingResult, 'label list', (item) => isRecord(item) && typeof item.name === 'string', { requireSlurp: true });
   if (!labelsParsed.ok) {
     print(deps.stderr, msg('label list returned incomplete data', labelsParsed.reason, 'repair the GitHub response and retry'));
     return EXIT_CODES.INCOMPLETE;

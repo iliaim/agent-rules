@@ -69,7 +69,8 @@ function makeDeps({ gh, git, now, repoDir } = {}) {
 }
 
 function okJson(data) {
-  return { status: 0, stdout: JSON.stringify(data), stderr: '' };
+  const slurped = Array.isArray(data) && !data.every(Array.isArray) ? [data] : data;
+  return { status: 0, stdout: JSON.stringify(slurped), stderr: '' };
 }
 
 const noDuplicates = [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes('in:title')), okJson({ items: [] })];
@@ -1406,7 +1407,7 @@ test('report: rejects mixed page shapes instead of treating them as an empty bac
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([[], { number: 1 }])],
   ]) });
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
-  assert.match(stderr.text(), /mixed or malformed page shape/);
+  assert.match(stderr.text(), /malformed|expected slurped pages/);
 });
 
 test('report: malformed issue, comment, and PR JSON are incomplete', async (t) => {
@@ -1482,6 +1483,43 @@ test('status-zero partial records fail closed at each evidence boundary', async 
       [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closed])],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ PR proof passed https://github.com/acme/widgets/pull/91', created_at: '2026-09-24T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/91#issuecomment-1' }])],
       [(a) => isCmd(a, 'api') && a[1].includes('/pulls/91'), okJson({ title: 'Fix #91', body: '' })],
+    ]) });
+    assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  });
+  await t.test('report accepts documented nullable GitHub fields', async () => {
+    const { deps } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([{ number: 1, title: 'empty body', body: null, labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' }])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([{ number: 2, title: 'legacy close', body: null, labels: [], state_reason: null, closed_at: '2026-09-24T00:00:00Z', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-24T00:00:00Z' }])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
+    ]) });
+    assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
+  });
+  await t.test('close rejects an empty verified evidence URL', async () => {
+    const { deps } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'Bug: test issue', labels: [], body: CLOSE_BODY })],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: '' }])],
+    ]) });
+    assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  });
+  await t.test('report rejects an invalid truthy merged_at', async () => {
+    const closed = { number: 91, title: 'closed', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '## Acceptance criteria\n- [ ] AC1: x\n' };
+    const { deps } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closed])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ PR proof passed https://github.com/acme/widgets/pull/91', created_at: '2026-09-24T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/91#issuecomment-1' }])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/pulls/91'), okJson({ merged_at: 'not-a-timestamp', title: 'Fix #91', body: null })],
+    ]) });
+    assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  });
+  await t.test('report rejects a partial sub-issues summary', async () => {
+    const { deps } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([{ number: 4, title: 'partial parent', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z', sub_issues_summary: { total: 2 } }])],
+    ]) });
+    assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  });
+  await t.test('report rejects malformed label entries', async () => {
+    const { deps } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([{ number: 5, title: 'partial labels', body: '', labels: [{ name: 42 }], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' }])],
     ]) });
     assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   });
