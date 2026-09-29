@@ -2153,7 +2153,7 @@ test('report: malformed issue, comment, and PR JSON are incomplete', async (t) =
 
 test('close --done --success: rejects a failed or inconclusive success observation', async () => {
   const { deps, stdout } = closeDeps({ issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n\n## Success criteria\nThe live page passes.\n', comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://x/1' }] });
-  for (const success of ['failed to load #99', 'no page loaded #99', 'failure observed #99', 'blocked by auth https://x/check', 'conditional pass https://x/check', 'passed conditionally https://x/check', 'passed with a caveat https://x/check', 'unverified production pass #99', 'unconfirmed production pass #99', 'unchecked production pass #99', 'pass is impossible #99', "didn't pass #99", "won't pass #99", "couldn't pass #99", "don't pass #99", "hasn't passed #99", "haven't passed #99", 'if the production page passes https://x/check', 'the production page should pass https://x/check', 'the production page will pass https://x/check', 'the production page could pass https://x/check', 'maybe the production page passes https://x/check']) {
+  for (const success of ['failed to load #99', 'no page loaded #99', 'failure observed #99', 'blocked by auth https://x/check', 'conditional pass https://x/check', 'passed conditionally https://x/check', 'passed with a caveat https://x/check', 'passed only when auth was bypassed https://x/check', 'passed as long as auth was bypassed https://x/check', 'pass dependent on auth bypass https://x/check', 'unverified production pass #99', 'unconfirmed production pass #99', 'unchecked production pass #99', 'pass is impossible #99', "didn't pass #99", "won't pass #99", "couldn't pass #99", "don't pass #99", "hasn't passed #99", "haven't passed #99", 'if the production page passes https://x/check', 'the production page should pass https://x/check', 'the production page will pass https://x/check', 'the production page could pass https://x/check', 'maybe the production page passes https://x/check']) {
     const code = await run(['close', '7', '--done', 'shipped the fix', '--success', success, '--repo', REPO], deps);
     assert.equal(code, EXIT_CODES.INCOMPLETE, success);
   }
@@ -2581,15 +2581,17 @@ test('report: a deferred Verify may close later when its terminal result passes'
     [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/7/timeline`, okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7/comments`, okJson([
       { body: 'Log · verified: AC1 ✔ scenario passed https://x/ac1', created_at: '2026-09-23T00:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` },
-      { body: 'Done: shipped\nEvidence: release merged\nClosure key: 0123456789abcdef\nVerification deferred to #99', created_at: '2026-09-23T12:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-2` },
+      { body: 'Done: shipped\nEvidence: release merged\nClosure key: caab6fd6285cbfba\nVerification deferred to #99', created_at: '2026-09-23T12:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-2` },
     ])],
-    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99`, okJson(verify)],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99`, () => okJson(verify)],
     [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/99/timeline`, okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99/comments`, okJson([
-      { body: 'Done: pass: production check passed https://example.com/proof\nEvidence: canonical live check\nClosure key: 1111111111111111', created_at: '2026-09-30T12:00:00Z', html_url: `https://github.com/${REPO}/issues/99#issuecomment-3` },
+      { body: 'Done: pass: production check passed https://example.com/proof\nEvidence: canonical live check\nClosure key: 50a16cbb6a4359cc', created_at: '2026-09-30T12:00:00Z', html_url: `https://github.com/${REPO}/issues/99#issuecomment-3` },
     ])],
   ]);
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
+  delete verify.closed_at;
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
 });
 
 test('report: a deferred Verify child must have a current-epoch pass result', async () => {

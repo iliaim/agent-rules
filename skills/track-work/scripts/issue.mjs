@@ -532,6 +532,22 @@ function closureCommentMatches(comment, flags, closureKey) {
       : !deferredLine);
 }
 
+function closureKeyMatchesDoneComment(comment, issueNumber, repo) {
+  const body = comment.body || '';
+  const doneLine = body.match(/^Done:\s*(.+)$/m);
+  if (!doneLine) return false;
+  const successLine = body.split(/\r?\n/).find((line) => line.startsWith('Success check: '));
+  const deferredLine = body.split(/\r?\n/).find((line) => line.startsWith('Verification deferred to #'));
+  const deferredMatch = deferredLine?.match(/^Verification deferred to #(\d+)$/);
+  if (deferredLine && !deferredMatch) return false;
+  const expected = deterministicClosureKey(repo, issueNumber, {
+    done: doneLine[1],
+    ...(successLine ? { success: successLine.slice('Success check: '.length) } : {}),
+    ...(deferredMatch ? { 'deferred-to': Number(deferredMatch[1]) } : {}),
+  });
+  return body.split(/\r?\n/).some((line) => line.trim() === `Closure key: ${expected}`);
+}
+
 function resolveRepo(flags, deps) {
   if (flags.repo) return { ok: true, repo: flags.repo };
   const args = ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'];
@@ -898,7 +914,8 @@ function hasPositiveEvidenceContext(line) {
 
 function hasUnsupportedResultModality(text) {
   return /\b(?:if|unless|should|shall|will|would|could|may|might|maybe|possibly|expect(?:ed)?|hopefully|later|eventually|conditional(?:ly)?|caveat(?:ed)?|assuming)\b/i.test(String(text))
-    || /\b(?:provided\s+that|subject\s+to|except\s+for|with\s+(?:a\s+)?caveat)\b/i.test(String(text));
+    || /\b(?:provided(?:\s+that)?|subject\s+to|except\s+for|with\s+(?:a\s+)?caveat|as\s+long\s+as|dependent\s+on|depending\s+on)\b/i.test(String(text))
+    || /\bonly\s+(?:if|when|after|once|with|under|unless)\b/i.test(String(text));
 }
 
 function hasPositiveSuccessResult(text) {
@@ -982,13 +999,15 @@ function hasSuccessEvidence(comments, issueNumber = null, repo = null, validateP
   }));
 }
 
-function deferredVerifyNumber(comments) {
+function deferredVerifyNumber(comments, issueNumber, repo) {
   const closures = comments
-    .filter((comment) => /^Done:\s/i.test(comment.body || '') && /Closure key:\s*[0-9a-f]{16}\b/i.test(comment.body || ''))
+    .filter((comment) => /^Done:\s/i.test(comment.body || ''))
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at));
   for (const comment of closures) {
+    if (!closureKeyMatchesDoneComment(comment, issueNumber, repo)) return null;
     const m = comment.body.match(/Verification deferred to #([0-9]+)/i);
     if (m) return Number(m[1]);
+    return null;
   }
   return null;
 }
@@ -996,9 +1015,12 @@ function deferredVerifyNumber(comments) {
 function verifyClosureEvidence(comments, issueNumber, repo, callGh, { requirePass = false, requireClosureMarker = false } = {}) {
   const closure = [...comments]
     .filter((comment) => /^Done:\s*/i.test(comment.body || ''))
-    .filter((comment) => !requireClosureMarker || (isHttpUrl(comment.html_url) && /(^|\n)Closure key:\s*[0-9a-f]{16}\s*(?:\n|$)/i.test(comment.body || '')))
     .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))[0];
   if (!closure) return { status: 'missing' };
+  if (!closureKeyMatchesDoneComment(closure, issueNumber, repo)) return { status: 'missing' };
+  if (requireClosureMarker && !(isHttpUrl(closure.html_url) && /(^|\n)Closure key:\s*[0-9a-f]{16}\s*(?:\n|$)/i.test(closure.body || ''))) {
+    return { status: 'missing' };
+  }
   const result = (closure.body || '').match(/^Done:\s*(pass|fail|inconclusive)\s*[:\-–—]\s*([^\n]+)(?:\n|$)/i);
   if (!result || !hasDurablePointer(result[2])) return { status: 'missing' };
   if (requirePass && result[1].toLowerCase() !== 'pass') return { status: 'missing' };
@@ -2242,7 +2264,7 @@ function cmdReport(args, flags, deps) {
       return result;
     };
     if (requiresSuccessCriteria && !hasSuccessEvidence(evidenceComments, issue.number, repo, validateSuccessPointer)) {
-      const deferredNumber = deferredVerifyNumber(evidenceComments);
+      const deferredNumber = deferredVerifyNumber(evidenceComments, issue.number, repo);
       let deferredValid = false;
       if (deferredNumber !== null) {
         if (calls >= REPORT_API_CALL_CAP) {
@@ -2276,14 +2298,19 @@ function cmdReport(args, flags, deps) {
                         deferredValid = false;
                       } else {
                         const childClosedAt = Date.parse(deferredParsed.value.closed_at || '');
-                        const childEvidenceComments = evidenceAfterEpoch(
-                          deferredCommentsParsed.value,
-                          childReopen.time,
-                          Number.isFinite(childClosedAt) ? childClosedAt : Infinity,
-                        );
-                        const terminal = verifyClosureEvidence(childEvidenceComments, deferredNumber, repo, callGh, { requirePass: true, requireClosureMarker: true });
-                        if (terminal.status === 'incomplete') truncated.add('closed-as-done review');
-                        deferredValid = terminal.status === 'ok';
+                        if (!Number.isFinite(childClosedAt)) {
+                          truncated.add('closed-as-done review');
+                          deferredValid = false;
+                        } else {
+                          const childEvidenceComments = evidenceAfterEpoch(
+                            deferredCommentsParsed.value,
+                            childReopen.time,
+                            childClosedAt,
+                          );
+                          const terminal = verifyClosureEvidence(childEvidenceComments, deferredNumber, repo, callGh, { requirePass: true, requireClosureMarker: true });
+                          if (terminal.status === 'incomplete') truncated.add('closed-as-done review');
+                          deferredValid = terminal.status === 'ok';
+                        }
                       }
                     }
                   }
