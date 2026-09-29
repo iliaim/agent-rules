@@ -1046,6 +1046,35 @@ test('close --done --success: appends a Success check line and never prints "see
   assert.doesNotMatch(postedBody, /see verified/);
 });
 
+test('close --done --success: rejects a self-referential issue pointer', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed the odds check passing in #7', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /Success check has no durable evidence pointer/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
+});
+
+test('close --done: rejects an unmerged PR cited by verified evidence before writing closure', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12`, created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const baseGh = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'api') && args[1] === `repos/${REPO}/pulls/12`) {
+      return okJson({ title: 'Fix #7', body: 'Issue #7', merged_at: null });
+    }
+    return baseGh(args, opts);
+  };
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /not valid closure evidence/);
+  assert.equal(baseGh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
+});
+
 test('close --done --success: refuses a free-text success assertion without a pointer', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
@@ -1517,7 +1546,26 @@ test('report: a Verify closure must point to an existing referenced issue', asyn
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/999`, { status: 0, stdout: '{}', stderr: '' }],
   ]);
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
-  assert.match(stdout.text(), /closed-as-done review/);
+  assert.match(stdout.text(), /Note: some sections were incomplete or truncated: closed-as-done review/);
+});
+
+test('report: a Verify closure cannot use the closed issue as its own evidence pointer', async () => {
+  const closedIssue = {
+    number: 45, title: 'Verify: production check', labels: [{ name: 'type:task' }], state_reason: 'completed',
+    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z',
+    events_url: `https://api.github.com/repos/${REPO}/issues/45/timeline`, body: '## What to confirm\nThe production check\n',
+  };
+  const { deps, stdout } = makeDeps();
+  deps.gh = routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/45/comments`, okJson([
+      { body: 'Done: pass: checked #45\nEvidence: none recorded', created_at: '2026-09-23T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/45#issuecomment-9' },
+    ])],
+  ]);
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /Closed as done .* 1 — #45/);
 });
 
 test('report: lists open issues whose active claim has been quiet for staleClaimDays+ days', async () => {

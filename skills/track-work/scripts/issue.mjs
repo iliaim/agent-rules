@@ -792,7 +792,7 @@ function hasDurablePointer(text) {
 }
 
 function hasExternalDurablePointer(text, issueNumber) {
-  return hasDurablePointer(text) && !new RegExp(`#${issueNumber}\b`).test(String(text));
+  return hasDurablePointer(text) && !new RegExp(`#${issueNumber}\\b`).test(String(text));
 }
 
 function pullRequestReferences(text) {
@@ -827,10 +827,9 @@ function verifyClosureEvidence(comments, issueNumber, repo, callGh) {
   if (!closure) return { status: 'missing' };
   const result = (closure.body || '').match(/^Done:\s*(pass|fail|inconclusive)\s*[:\-–—]\s*([^\n]+)(?:\n|$)/i);
   if (!result || !hasDurablePointer(result[2])) return { status: 'missing' };
-  const referencedIssues = [...result[2].matchAll(/#(\d+)\b/g)]
-    .map((match) => Number(match[1]))
-    .filter((number, index, values) => number !== issueNumber && values.indexOf(number) === index);
-  for (const number of referencedIssues) {
+  const referencedIssues = [...result[2].matchAll(/#(\d+)\b/g)].map((match) => Number(match[1]));
+  if (referencedIssues.includes(issueNumber)) return { status: 'missing' };
+  for (const number of [...new Set(referencedIssues)]) {
     const targetResult = callGh(['api', `repos/${repo}/issues/${number}`]);
     if (!processSucceeded(targetResult)) return { status: 'incomplete' };
     const target = readObject(targetResult, `Verify evidence issue #${number}`, isIssueDetail);
@@ -1010,7 +1009,18 @@ function claimIdentityFromBody(body) {
 // Returns null when the issue has no active (unreleased) claim, else
 // { identity, earliest (the claim comment), lastCommentAt (ms epoch) }.
 function activeClaimStatus(comments) {
-  const handoffs = comments.filter((c) => (c.body || '').startsWith('Log · handoff'));
+  const handoffs = comments
+    .filter((c) => (c.body || '').startsWith('Log · handoff'))
+    .map((comment, index) => ({ comment, index }))
+    .sort((a, b) => {
+      const timeDiff = new Date(a.comment.created_at) - new Date(b.comment.created_at);
+      if (timeDiff) return timeDiff;
+      if (Number.isInteger(a.comment.id) && Number.isInteger(b.comment.id) && a.comment.id !== b.comment.id) {
+        return a.comment.id - b.comment.id;
+      }
+      return a.index - b.index;
+    })
+    .map(({ comment }) => comment);
   const lastHandoffTime = handoffs.length ? new Date(handoffs[handoffs.length - 1].created_at).getTime() : -Infinity;
   const claims = comments
     .filter((c) => (c.body || '').startsWith('Log · claimed'))
@@ -1580,6 +1590,9 @@ function cmdClose(args, flags, deps) {
     if (!reopen.ok) return EXIT_CODES.INCOMPLETE;
     const evidenceComments = evidenceAfterEpoch(parsedComments.value, reopen.time);
     const { verifiedACs, verifiedComments } = extractVerifiedEvidence(evidenceComments);
+    for (const comment of verifiedComments) {
+      if (!validatePullRequestPointers(repo, n, comment.body, deps)) return EXIT_CODES.INCOMPLETE;
+    }
 
     const missingACs = [...requiredACs].filter((ac) => !verifiedACs.has(ac));
     if (flags['deferred-to'] !== undefined) {
