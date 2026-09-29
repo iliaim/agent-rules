@@ -171,6 +171,60 @@ function readObject(result, label, predicate = isRecord) {
   return parsed;
 }
 
+function isTimestamp(value) {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value));
+}
+
+function hasOwn(value, key) {
+  return Object.prototype.hasOwnProperty.call(value, key);
+}
+
+function isIssueListItem(item, { closed = false } = {}) {
+  return isRecord(item)
+    && typeof item.number === 'number'
+    && typeof item.title === 'string'
+    && typeof item.body === 'string'
+    && Array.isArray(item.labels)
+    && isTimestamp(item.created_at)
+    && isTimestamp(item.updated_at)
+    && (!closed || (typeof item.state_reason === 'string' && isTimestamp(item.closed_at)));
+}
+
+function isBacklogItem(item) {
+  return isRecord(item) && typeof item.number === 'number' && typeof item.title === 'string';
+}
+
+function isIssueDetail(item) {
+  return isRecord(item)
+    && typeof item.state === 'string'
+    && typeof item.title === 'string'
+    && typeof item.body === 'string'
+    && Array.isArray(item.labels);
+}
+
+function isIssueComment(item) {
+  return isRecord(item) && typeof item.body === 'string' && isTimestamp(item.created_at);
+}
+
+function isCloseComment(item) {
+  return isIssueComment(item)
+    && (!item.body.startsWith('Log · verified') || typeof item.html_url === 'string');
+}
+
+function isPullRequest(item) {
+  return isRecord(item)
+    && typeof item.title === 'string'
+    && typeof item.body === 'string'
+    && hasOwn(item, 'merged_at');
+}
+
+function isDuplicateSearch(item) {
+  return isRecord(item)
+    && typeof item.number === 'number'
+    && typeof item.title === 'string'
+    && typeof item.state === 'string';
+}
+
 function parseIssueNumber(raw) {
   if (raw === undefined || !/^\d+$/.test(raw)) return null;
   return parseInt(raw, 10);
@@ -612,7 +666,7 @@ function backlogStatusLine(n, budget) {
 function fetchOpenBacklogCount(deps, repo, settings) {
   const args = ['api', `repos/${repo}/issues?state=open&per_page=100`, '--paginate', '--slurp'];
   const r = deps.gh(args);
-  const parsed = readPaginated(r, 'open backlog', (item) => isRecord(item) && typeof item.number === 'number');
+  const parsed = readPaginated(r, 'open backlog', isBacklogItem);
   if (!parsed.ok) return null;
   return countedOpenIssues(parsed.value, settings).length;
 }
@@ -719,13 +773,13 @@ function cmdNew(args, flags, deps) {
   const dupRaw = deps.gh(dupArgs);
   let duplicates = [];
   if (processSucceeded(dupRaw)) {
-    const parsed = readObject(dupRaw, 'duplicate search', (value) => isRecord(value) && Array.isArray(value.items));
+    const parsed = readObject(dupRaw, 'duplicate search', (value) => isRecord(value) && Array.isArray(value.items) && value.items.every(isDuplicateSearch));
     if (!parsed.ok) {
-      print(deps.stderr, msg('duplicate search returned incomplete data', parsed.reason, 'repair the GitHub response and retry'));
-      return EXIT_CODES.INCOMPLETE;
+      print(deps.stderr, msg('duplicate search returned incomplete data', parsed.reason, 'continuing without duplicate candidates; retry the search before filing if this matters'));
+    } else {
+      const data = parsed.value;
+      duplicates = (data.items || []).map((it) => ({ number: it.number, state: it.state, title: it.title }));
     }
-    const data = parsed.value;
-    duplicates = (data.items || []).map((it) => ({ number: it.number, state: it.state, title: it.title }));
     if (duplicates.length) {
       print(deps.stdout, 'Possible duplicates found (not blocking):');
       for (const d of duplicates) print(deps.stdout, `  #${d.number} [${d.state}] ${d.title}`);
@@ -808,7 +862,7 @@ function cmdClaim(args, flags, deps) {
   const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate', '--slurp'];
   const commentsResult = execGh(deps, commentsArgs);
   if (!commentsResult) return EXIT_CODES.GH_FAILURE;
-  const parsedComments = readPaginated(commentsResult, 'claim comments', (item) => isRecord(item) && typeof item.body === 'string');
+  const parsedComments = readPaginated(commentsResult, 'claim comments', isIssueComment);
   if (!parsedComments.ok) {
     print(deps.stderr, msg('claim comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
     return EXIT_CODES.INCOMPLETE;
@@ -980,7 +1034,7 @@ function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, h
     return { status: 'gh-failure' };
   }
 
-  const parsedIssue = readObject(issueResult, 'deferred Verify issue', isRecord);
+  const parsedIssue = readObject(issueResult, 'deferred Verify issue', isIssueDetail);
   if (!parsedIssue.ok) {
     print(deps.stderr, msg('deferred Verify lookup returned incomplete data', parsedIssue.reason, 'repair the GitHub response and retry'));
     return { status: 'incomplete' };
@@ -1079,7 +1133,7 @@ function cmdClose(args, flags, deps) {
       reportGhFailure(deps, issueArgs, issueResult);
       return EXIT_CODES.GH_FAILURE;
     }
-    const parsedIssue = readObject(issueResult, 'issue', isRecord);
+    const parsedIssue = readObject(issueResult, 'issue', isIssueDetail);
     if (!parsedIssue.ok) {
       print(deps.stderr, msg('issue lookup returned incomplete data', parsedIssue.reason, 'repair the GitHub response and retry'));
       return EXIT_CODES.INCOMPLETE;
@@ -1108,7 +1162,7 @@ function cmdClose(args, flags, deps) {
       reportGhFailure(deps, commentsArgs, commentsResult);
       return EXIT_CODES.GH_FAILURE;
     }
-    const parsedComments = readPaginated(commentsResult, 'close comments', (item) => isRecord(item) && typeof item.body === 'string');
+  const parsedComments = readPaginated(commentsResult, 'close comments', isCloseComment);
     if (!parsedComments.ok) {
       print(deps.stderr, msg('close comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
       return EXIT_CODES.INCOMPLETE;
@@ -1275,17 +1329,13 @@ function cmdReport(args, flags, deps) {
     return EXIT_CODES.INCOMPLETE;
   };
 
-  const issueItem = (item) => isRecord(item) && typeof item.number === 'number' && typeof item.title === 'string';
-  const commentItem = (item) => isRecord(item) && typeof item.body === 'string';
-  const prItem = (item) => isRecord(item);
-
   const openArgs = ['api', `repos/${repo}/issues?state=open&per_page=100`, '--paginate', '--slurp'];
   const openResult = callGh(openArgs);
   if (!processSucceeded(openResult)) {
     reportGhFailure(deps, openArgs, openResult);
     return incomplete(`open issue list failed: ${processFailureReason(openResult)}`);
   }
-  const openParsed = readPaginated(openResult, 'open issue list', issueItem);
+  const openParsed = readPaginated(openResult, 'open issue list', isIssueListItem);
   if (!openParsed.ok) return incomplete(openParsed.reason);
   const openIssues = countedOpenIssues(openParsed.value, settings);
 
@@ -1317,7 +1367,7 @@ function cmdReport(args, flags, deps) {
   const closedResult = callGh(closedArgs);
   let recentlyClosed = [];
   if (processSucceeded(closedResult)) {
-    const closedParsed = readPaginated(closedResult, 'recently closed issue list', issueItem);
+    const closedParsed = readPaginated(closedResult, 'recently closed issue list', (item) => isIssueListItem(item, { closed: true }));
     if (!closedParsed.ok) {
       truncated.add('closed-as-done review');
     } else {
@@ -1351,7 +1401,7 @@ function cmdReport(args, flags, deps) {
       truncated.add('closed-as-done review');
       continue;
     }
-    const commentsParsed = readPaginated(commentsResult, `comments for #${issue.number}`, commentItem);
+    const commentsParsed = readPaginated(commentsResult, `comments for #${issue.number}`, isIssueComment);
     if (!commentsParsed.ok) {
       truncated.add('closed-as-done review');
       continue;
@@ -1376,7 +1426,7 @@ function cmdReport(args, flags, deps) {
         truncated.add('evidence check');
         continue;
       }
-      const prParsed = readObject(prResult, `PR #${prNum}`, prItem);
+      const prParsed = readObject(prResult, `PR #${prNum}`, isPullRequest);
       if (!prParsed.ok) {
         truncated.add('evidence check');
         continue;
@@ -1401,7 +1451,7 @@ function cmdReport(args, flags, deps) {
       truncated.add('quiet-claims review');
       continue;
     }
-    const commentsParsed = readPaginated(commentsResult, `comments for #${issue.number}`, commentItem);
+    const commentsParsed = readPaginated(commentsResult, `comments for #${issue.number}`, isIssueComment);
     if (!commentsParsed.ok) {
       truncated.add('quiet-claims review');
       continue;
