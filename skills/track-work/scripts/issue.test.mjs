@@ -547,6 +547,15 @@ test('claim: an active claim with the same identity is treated as ours and posts
   assert.equal(commentPosted, false, 'must not post a duplicate claim comment');
 });
 
+test('claim: a token-bearing claim still parses as the active identity', async () => {
+  const { deps, stdout } = claimDeps({
+    comments: [{ body: 'Log · claimed: feature-x · widgets\nClaim token: 11111111-1111-4111-8111-111111111111', created_at: '2026-09-25T11:59:00Z', html_url: 'https://x/1' }],
+  });
+  const code = await run(['claim', '5', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /already claimed by you — carrying on/);
+});
+
 test('claim: exits 4 when a fresh (not stale) claim by someone else is active, without telling the owner to arbitrate', async () => {
   const { deps, stderr } = claimDeps({
     comments: [{ body: 'Log · claimed: other-branch · other-repo', created_at: '2026-09-25T11:59:00Z', html_url: 'https://x/1' }],
@@ -573,7 +582,7 @@ test('claim: takes over a claim that has been quiet for staleClaimDays or more',
   const code = await run(['claim', '5', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.match(stdout.text(), /is quiet/);
-  assert.match(postedBody, /^Log · claimed: feature-x · widgets \(took over a claim quiet since \d{4}-\d{2}-\d{2}\)$/);
+  assert.match(postedBody, /^Log · claimed: feature-x · widgets \(took over a claim quiet since \d{4}-\d{2}-\d{2}\)\nClaim token: [0-9a-f-]{36}$/);
 });
 
 test('claim: a claim posted before the last handoff does not count against us', async () => {
@@ -598,7 +607,7 @@ test('claim: --as sets a custom identity instead of the git branch', async () =>
   };
   const code = await run(['claim', '5', '--as', 'agent-42', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
-  assert.equal(postedBody, 'Log · claimed: agent-42');
+  assert.match(postedBody, /^Log · claimed: agent-42\nClaim token: [0-9a-f-]{36}$/);
 });
 
 test('claim: falls back to "no branch · <cwd>" when not in a git repo', async () => {
@@ -611,7 +620,7 @@ test('claim: falls back to "no branch · <cwd>" when not in a git repo', async (
   };
   const code = await run(['claim', '5', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
-  assert.equal(postedBody, `Log · claimed: no branch · ${basename(repoDir)}`);
+  assert.match(postedBody, new RegExp(`^Log · claimed: no branch · ${basename(repoDir)}\\nClaim token: [0-9a-f-]{36}$`));
 });
 
 test('claim --dry-run: prints the would-be comment and never posts it', async () => {
@@ -994,9 +1003,9 @@ test('close --done --success: appends a Success check line and never prints "see
     if (isCmd(args, 'issue', 'comment')) postedBody = args[args.indexOf('--body') + 1];
     return baseGh(args, opts);
   };
-  const code = await run(['close', '7', '--done', 'shipped the fix', '--success', 'ran the odds check in prod https://x/prod-check', '--repo', REPO], deps);
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed the odds check passing in prod https://x/prod-check', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
-  assert.match(postedBody, /Success check: ran the odds check in prod https:\/\/x\/prod-check$/);
+  assert.match(postedBody, /Success check: observed the odds check passing in prod https:\/\/x\/prod-check$/);
   assert.doesNotMatch(postedBody, /see verified/);
 });
 
@@ -1205,7 +1214,11 @@ function reportDeps({ open = [], closed = [], settingsJson, legacyFile } = {}) {
     labels: [],
     created_at: '2026-09-01T00:00:00Z',
     updated_at: '2026-09-01T00:00:00Z',
-    ...(isClosed ? { state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z' } : {}),
+    ...(isClosed ? {
+      state_reason: 'completed',
+      closed_at: '2026-09-24T00:00:00Z',
+      events_url: `https://api.github.com/repos/${REPO}/issues/${item.number}/timeline`,
+    } : {}),
     ...item,
   });
   open = open.map((item) => issueDefaults(item));
@@ -1218,6 +1231,7 @@ function reportDeps({ open = [], closed = [], settingsJson, legacyFile } = {}) {
   deps.gh = routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson(open)],
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson(closed)],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     emptyComments,
   ]);
   return { deps, repoDir, stdout, stderr, calls: deps.gh.calls };
@@ -1350,12 +1364,13 @@ test('report: excludes a closed issue whose updated_at is recent but closed_at i
 test('report: a PR title containing #4242 does not satisfy an issue #42 reference (word boundary)', async () => {
   const closedIssue = {
     number: 42, title: 'work', labels: [{ name: 'type:bug' }], state_reason: 'completed',
-    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '## Acceptance criteria\n- [ ] AC1: x\n',
+    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/42/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n',
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
       { body: `Log · verified: AC1 ✔ PR proof passed https://github.com/${REPO}/pull/9`, created_at: '2026-09-24T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/42#issuecomment-9' },
     ])],
@@ -1371,12 +1386,13 @@ test('report: a PR title containing #4242 does not satisfy an issue #42 referenc
 test('report: checks every PR link cited in a verified comment, not just the first', async () => {
   const closedIssue = {
     number: 42, title: 'work', labels: [{ name: 'type:bug' }], state_reason: 'completed',
-    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '## Acceptance criteria\n- [ ] AC1: x\n- [ ] AC2: y\n',
+    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/42/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n- [ ] AC2: y\n',
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
       { body: `Log · verified: AC1 ✔ PR proof passed https://github.com/${REPO}/pull/5\nAC2 ✔ PR proof passed https://github.com/${REPO}/pull/6`, created_at: '2026-09-24T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/42#issuecomment-5' },
     ])],
@@ -1391,12 +1407,13 @@ test('report: checks every PR link cited in a verified comment, not just the fir
 test('report: matches a PR link case-insensitively', async () => {
   const closedIssue = {
     number: 42, title: 'work', labels: [{ name: 'type:bug' }], state_reason: 'completed',
-    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '## Acceptance criteria\n- [ ] AC1: x\n',
+    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/42/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n',
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
       { body: `Log · verified: AC1 ✔ PR proof passed https://GitHub.COM/${REPO}/PULL/7`, created_at: '2026-09-24T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/42#issuecomment-7' },
     ])],
@@ -1405,6 +1422,44 @@ test('report: matches a PR link case-insensitively', async () => {
   const code = await run(['report', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /PR #7: not merged/);
+});
+
+test('report: rejects a verified PR link that points at another repository', async () => {
+  const closedIssue = {
+    number: 42, title: 'work', labels: [{ name: 'type:bug' }], state_reason: 'completed',
+    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z',
+    events_url: `https://api.github.com/repos/${REPO}/issues/42/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n',
+  };
+  const { deps, stdout } = makeDeps();
+  deps.gh = routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
+      { body: 'Log · verified: AC1 ✔ PR proof passed https://github.com/other/widgets/pull/9', created_at: '2026-09-24T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/42#issuecomment-9' },
+    ])],
+  ]);
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /PR #other\/widgets#9: references a different repository/);
+});
+
+test('report: evidence posted after closure cannot satisfy the closed issue', async () => {
+  const closedIssue = {
+    number: 43, title: 'work', labels: [{ name: 'type:bug' }], state_reason: 'completed',
+    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z',
+    events_url: `https://api.github.com/repos/${REPO}/issues/43/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n',
+  };
+  const { deps, stdout } = makeDeps();
+  deps.gh = routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closedIssue])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/43/comments`, okJson([
+      { body: 'Log · verified: AC1 ✔ scenario passed https://x/proof', created_at: '2026-09-25T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/43#issuecomment-9' },
+    ])],
+  ]);
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
+  assert.deepEqual(JSON.parse(stdout.text()).closedWithMissingEvidence, [{ number: 43, missing: ['1'] }]);
 });
 
 test('report: lists open issues whose active claim has been quiet for staleClaimDays+ days', async () => {
@@ -1494,12 +1549,14 @@ test('report: flattens multi-page open, closed and comment responses', async () 
   const closedIssue = {
     number: 91, title: 'closed work', labels: [{ name: 'type:change' }], state_reason: 'completed',
     created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z',
+    events_url: `https://api.github.com/repos/${REPO}/issues/91/timeline`,
     body: '## Acceptance criteria\n- [ ] AC1: x\n',
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open') && a.includes('--paginate') && a.includes('--slurp'), okJson([[{ number: 1, title: 'a', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' }], [{ number: 2, title: 'b', body: '', labels: [], created_at: '2026-09-02T00:00:00Z', updated_at: '2026-09-21T00:00:00Z' }]])],
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([[closedIssue], []])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments') && a.includes('--paginate') && a.includes('--slurp'), okJson([[{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/pull/91', created_at: '2026-09-24T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/91#issuecomment-1' }], []])],
     [(a) => isCmd(a, 'api') && a[1].includes('/pulls/91'), okJson({ merged_at: '2026-09-24T00:00:00Z', title: 'Fix #91', body: '' })],
   ]);
@@ -1612,6 +1669,35 @@ test('close: retry after a partial write does not duplicate the closure comment'
   assert.equal(comments.filter((comment) => comment.body.startsWith('Done: shipped the fix\nEvidence:')).length, 1);
   assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment')).length, 1);
 });
+
+test('close --not-planned: retry after a partial write does not duplicate the reason comment', async () => {
+  const comments = [];
+  let closeAttempts = 0;
+  const { deps } = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({
+      state: 'open', title: 'Bug: test issue', labels: [{ name: 'type:bug' }], body: CLOSE_BODY,
+      events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline`,
+    })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+      comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:01:00Z', html_url: 'https://x/closure' });
+      return { status: 0, stdout: 'https://x/closure\n', stderr: '' };
+    }],
+    [(a) => isCmd(a, 'issue', 'close'), () => {
+      closeAttempts++;
+      return closeAttempts === 1
+        ? { status: 1, stdout: '', stderr: 'temporary failure' }
+        : { status: 0, stdout: '', stderr: '' };
+    }],
+    zeroBacklog,
+  ]) });
+
+  assert.equal(await run(['close', '7', '--not-planned', '--why', 'superseded', '--repo', REPO], deps), EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+  assert.equal(await run(['close', '7', '--not-planned', '--why', 'superseded', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.equal(comments.filter((comment) => comment.body === 'Closed as not planned: superseded').length, 1);
+  assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment')).length, 1);
+});
 });
 
 test('new warns on malformed advisory search and setup rejects malformed label envelopes', async (t) => {
@@ -1670,6 +1756,14 @@ test('status-zero partial records fail closed at each evidence boundary', async 
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
     ]) });
     assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
+  });
+  await t.test('report rejects a completed issue missing its timeline URL', async () => {
+    const closed = { number: 2, title: 'completed without timeline', body: null, labels: [], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-24T00:00:00Z' };
+    const { deps } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closed])],
+    ]) });
+    assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   });
   await t.test('close rejects an empty verified evidence URL', async () => {
     const { deps } = makeDeps({ gh: routerGh([
@@ -1756,10 +1850,11 @@ test('runProcess captures large stdout without pipe-buffer false failure', () =>
 });
 
 test('report: failed PR lookup is incomplete, not clean evidence', async () => {
-  const closed = { number: 91, title: 'closed', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '## Acceptance criteria\n- [ ] AC1: x\n' };
+  const closed = { number: 91, title: 'closed', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/91/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n' };
   const { deps } = makeDeps({ gh: routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closed])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ PR proof passed https://github.com/acme/widgets/pull/91', created_at: '2026-09-24T00:00:00Z' }])],
     [(a) => isCmd(a, 'api') && a[1].includes('/pulls/91'), { status: 1, stdout: '', stderr: 'gone' }],
   ]) });
@@ -1806,10 +1901,11 @@ test('report: a closed epic without success criteria is incomplete', async () =>
 });
 
 test('report: verified comments without durable comment URLs are incomplete', async () => {
-  const closed = { number: 91, title: 'closed', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '## Acceptance criteria\n- [ ] AC1: x\n' };
+  const closed = { number: 91, title: 'closed', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/91/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n' };
   const { deps } = makeDeps({ gh: routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=closed'), okJson([closed])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ scenario passed https://x/check', created_at: '2026-09-24T00:00:00Z' }])],
   ]) });
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
@@ -1848,6 +1944,17 @@ test('report: a JSON array at the settings root is incomplete', async () => {
   const { deps, stdout } = reportDeps({ settingsJson: [] });
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /settings root must be a JSON object/);
+});
+
+test('report: an explicit repository must match the current checkout', async () => {
+  const { deps, stdout } = makeDeps({
+    git: (args) => args[0] === 'config'
+      ? { status: 0, stdout: 'https://github.com/acme/widgets.git\n', stderr: '' }
+      : { status: 1, stdout: '', stderr: 'not a git repo' },
+    gh: routerGh([]),
+  });
+  assert.equal(await run(['report', '--repo', 'other/widgets'], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /explicit --repo does not match the current checkout/);
 });
 
 test('report: negative numeric settings fail closed', async () => {
