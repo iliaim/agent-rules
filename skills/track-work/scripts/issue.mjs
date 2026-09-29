@@ -366,19 +366,12 @@ function execGh(deps, args, opts) {
   return r;
 }
 
-function mutationMayHaveApplied(result) {
-  return result?.status === null || Boolean(result?.signal || result?.error);
-}
-
 function execMutation(deps, args) {
   const result = deps.gh(args);
   if (processSucceeded(result)) return { ok: true, result, code: EXIT_CODES.OK };
   reportGhFailure(deps, args, result);
-  if (mutationMayHaveApplied(result)) {
-    print(deps.stdout, 'The mutation outcome is ambiguous; do not retry until the issue is re-read and reconciled.');
-    return { ok: false, result, code: EXIT_CODES.MUTATION_RECONCILE_REQUIRED };
-  }
-  return { ok: false, result, code: EXIT_CODES.GH_FAILURE };
+  print(deps.stdout, 'The mutation outcome is ambiguous; do not retry until the issue is re-read and reconciled.');
+  return { ok: false, result, code: EXIT_CODES.MUTATION_RECONCILE_REQUIRED };
 }
 
 function resolveRepo(flags, deps) {
@@ -415,6 +408,10 @@ function loadRepoSettings(deps, repoRoot, diagnosticStream = deps.stdout) {
   if (!deps.fs.existsSync(settingsPath)) return { ...DEFAULT_SETTINGS, invalid: false };
   try {
     const parsed = JSON.parse(deps.fs.readFileSync(settingsPath, 'utf8'));
+    if (!isRecord(parsed)) {
+      print(diagnosticStream, msg('track-work settings are incomplete', 'the settings root must be a JSON object', 'replace the array or scalar with an object containing the supported settings'));
+      return { ...DEFAULT_SETTINGS, invalid: true };
+    }
     const hasPrefixes = hasOwn(parsed, 'automationTitlePrefixes');
     const automationTitlePrefixes = hasPrefixes && Array.isArray(parsed.automationTitlePrefixes)
       ? parsed.automationTitlePrefixes
@@ -705,7 +702,7 @@ function hasEvidenceContext(line) {
 
 function hasPositiveSuccessResult(text) {
   const value = String(text);
-  if (/\b(?:fail(?:ed|s)?|inconclusive|did not|does not|not successful|no pass)\b/i.test(value)) return false;
+  if (/\b(?:no|not|never|without|fail(?:ure|ed|s)?|inconclusive|error|missing|did not|does not|cannot|can't|unable|unavailable|broken|zero)\b/i.test(value)) return false;
   return /\b(?:pass(?:ed|es)?|success(?:ful(?:ly)?)?|succeed(?:ed|s)?|verified|observed|rendered|matched|confirmed|ran|checked|loaded|shows?|returns?)\b/i.test(value);
 }
 
@@ -1333,6 +1330,10 @@ function cmdClose(args, flags, deps) {
     return EXIT_CODES.INCOMPLETE;
   }
   const issue = parsedIssue.value;
+  if (!isHttpUrl(issue.events_url)) {
+    print(deps.stderr, msg('issue lookup omitted the timeline URL', 'reopen history cannot be checked safely', 'retry with a complete GitHub issue response'));
+    return EXIT_CODES.INCOMPLETE;
+  }
   if (issue.state !== 'open') {
     print(deps.stdout, msg('issue is not open', `refusing to append closure evidence to state '${issue.state}'`, 'inspect the existing closure or reopen the issue intentionally before retrying'));
     return EXIT_CODES.INCOMPLETE;
@@ -1468,10 +1469,9 @@ function cmdClose(args, flags, deps) {
     let closingBody = `Done: ${flags.done}\nEvidence: ${evidenceLine}`;
     if (flags.success) closingBody += `\nSuccess check: ${flags.success}`;
     if (flags['deferred-to'] !== undefined) closingBody += `\nVerification deferred to #${flags['deferred-to']}`;
-    writeCommands.push(
-      ['issue', 'comment', String(n), '--repo', repo, '--body', closingBody],
-      ['issue', 'close', String(n), '--repo', repo, '--reason', 'completed']
-    );
+    const existingClosure = evidenceComments.some((comment) => comment.body.startsWith(`Done: ${flags.done}\nEvidence:`));
+    if (!existingClosure) writeCommands.push(['issue', 'comment', String(n), '--repo', repo, '--body', closingBody]);
+    writeCommands.push(['issue', 'close', String(n), '--repo', repo, '--reason', 'completed']);
   } else if (flags['not-planned']) {
     writeCommands.push(
       ['issue', 'comment', String(n), '--repo', repo, '--body', `Closed as not planned: ${flags.why}`],
@@ -1536,8 +1536,8 @@ function cmdLink(args, flags, deps) {
     return EXIT_CODES.OK;
   }
 
-  const edited = execGh(deps, editArgs);
-  if (!edited) return EXIT_CODES.GH_FAILURE;
+  const edited = execMutation(deps, editArgs);
+  if (!edited.ok) return edited.code;
   print(deps.stdout, `Linked #${n}.`);
   return EXIT_CODES.OK;
 }
@@ -1838,8 +1838,8 @@ function cmdSetup(args, flags, deps) {
   }
 
   for (const cmdArgs of labelCommands) {
-    const r = execGh(deps, cmdArgs);
-    if (!r) return EXIT_CODES.GH_FAILURE;
+    const outcome = execMutation(deps, cmdArgs);
+    if (!outcome.ok) return outcome.code;
   }
   if (toCopy.length && deps.fs.mkdirSync) deps.fs.mkdirSync(templateDir, { recursive: true });
   for (const t of toCopy) deps.fs.writeFileSync(t.target, deps.fs.readFileSync(t.source, 'utf8'));

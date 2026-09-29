@@ -196,6 +196,10 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
   that has been quiet for several days (the repo's `staleClaimDays`, default 3) may be taken over;
   the helper records the takeover and re-reads comments after posting. If that final read names a
   different latest claimant, it exits 4; do not continue work or post another claim automatically.
+  GitHub comments do not provide compare-and-swap ownership, so this post-write read is a bounded
+  concurrency check rather than a lock: simultaneous hosts may both leave comments, but only the
+  latest observed claimant may continue. If confirmation is unavailable, ownership is unproven and
+  the helper exits 7; re-read before any retry or further work.
 - **Log milestones only** with `log N <event> "<text>"`:
   - `finding` — something that changes the understanding (and update the description to match);
   - `handoff` — you are stopping: where you stopped, what's next, any uncommitted changes;
