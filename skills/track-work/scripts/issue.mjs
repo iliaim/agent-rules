@@ -191,14 +191,17 @@ function issueSearchArgs(repo, state, since = null) {
 function readIssueSearch(result, label, { closed = false, repo } = {}) {
   const parsed = readJsonValue(result, label);
   if (!parsed.ok) return parsed;
-  if (!Array.isArray(parsed.value)) {
+  if (!Array.isArray(parsed.value) || parsed.value.length === 0) {
     return { ok: false, reason: `${label}: expected slurped search envelopes` };
   }
   const pages = parsed.value;
   if (pages.some((page) => !isRecord(page))) {
     return { ok: false, reason: `${label}: expected slurped search envelopes` };
   }
-  if (pages.some((page) => page.incomplete_results === true)) {
+  if (pages.some((page) => typeof page.incomplete_results !== 'boolean')) {
+    return { ok: false, reason: `${label}: malformed incomplete-results flag` };
+  }
+  if (pages.some((page) => page.incomplete_results)) {
     return { ok: false, reason: `${label}: GitHub search marked the result incomplete` };
   }
   if (pages.some((page) => !Array.isArray(page.items)

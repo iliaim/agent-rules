@@ -40,15 +40,17 @@ function isCmd(args, ...prefix) {
 function routerGh(routes) {
   const calls = [];
   const normalizeIssueSearchFixture = (args, result) => {
+    if (result?._rawFixture) return result;
     if (!isCmd(args, 'api') || !String(args[1] || '').includes('search/issues?q=')
       || !String(args[1] || '').includes('state%3A') || result?.status !== 0) return result;
     try {
       const parsed = JSON.parse(result.stdout || '');
       if (!Array.isArray(parsed) || !parsed.every(Array.isArray)) return result;
-      const totalCount = parsed.reduce((total, items) => total + items.length, 0);
+      const pages = parsed.length ? parsed : [[]];
+      const totalCount = pages.reduce((total, items) => total + items.length, 0);
       return {
         ...result,
-        stdout: JSON.stringify(parsed.map((items) => ({
+        stdout: JSON.stringify(pages.map((items) => ({
           incomplete_results: false,
           total_count: totalCount,
           items,
@@ -1756,6 +1758,29 @@ test('report: consumes GitHub issue-search envelopes instead of mixed issue/PR p
   const code = await run(['report', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.match(stdout.text(), /Backlog: 1 open/);
+  assert.match(deps.gh.calls[0][1], /repo%3Aacme%2Fwidgets%20is%3Aissue%20state%3Aopen/);
+});
+
+test('report: rejects an empty slurped issue-search response', async () => {
+  const { deps } = makeDeps({
+    git: claimGitMock(),
+    gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('search/issues?q='), { _rawFixture: true, status: 0, stdout: '[]', stderr: '' }]]),
+  });
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+});
+
+test('report: rejects inconsistent totals across issue-search pages', async () => {
+  const pages = [
+    { incomplete_results: false, total_count: 2, items: [] },
+    { incomplete_results: false, total_count: 3, items: [] },
+  ];
+  const { deps } = makeDeps({
+    git: claimGitMock(),
+    gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('search/issues?q='), {
+      status: 0, stdout: JSON.stringify(pages), stderr: '',
+    }]]),
+  });
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
 });
 
 test('report: excludes issues whose title starts with an automation prefix', async () => {
