@@ -1718,6 +1718,15 @@ function reportDeps({ open = [], closed = [], settingsJson, legacyFile } = {}) {
   return { deps, repoDir, stdout, stderr, calls: deps.gh.calls };
 }
 
+function rawSearch(pages) {
+  return {
+    _rawFixture: true,
+    status: 0,
+    stdout: JSON.stringify(pages),
+    stderr: '',
+  };
+}
+
 test('report: prints the backlog line against the configured budget', async () => {
   const { deps, stdout } = reportDeps({
     open: [{ number: 1, title: 'a', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' }],
@@ -1781,6 +1790,57 @@ test('report: rejects inconsistent totals across issue-search pages', async () =
     }]]),
   });
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+});
+
+test('report: validates raw issue-search completeness and truncation flags', async (t) => {
+  const cases = [
+    ['incomplete-results flag', { incomplete_results: true, total_count: 0, items: [] }],
+    ['non-boolean completeness flag', { incomplete_results: 'false', total_count: 0, items: [] }],
+    ['result count beyond the returned page', { incomplete_results: false, total_count: 1001, items: [] }],
+  ];
+  for (const [name, envelope] of cases) {
+    await t.test(name, async () => {
+      const { deps } = makeDeps({
+        git: claimGitMock(),
+        gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('search/issues?q='), rawSearch([envelope])]]),
+      });
+      assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+    });
+  }
+});
+
+test('report: validates raw closed-issue identity and state fields', async (t) => {
+  const closedIssue = {
+    number: 1,
+    title: 'closed work',
+    state: 'closed',
+    body: '',
+    labels: [],
+    html_url: `https://github.com/${REPO}/issues/1`,
+    url: `https://api.github.com/repos/${REPO}/issues/1`,
+    created_at: '2026-09-01T00:00:00Z',
+    updated_at: '2026-09-24T00:00:00Z',
+    state_reason: 'completed',
+    closed_at: '2026-09-24T00:00:00Z',
+    timeline_url: `https://api.github.com/repos/${REPO}/issues/1/timeline`,
+  };
+  const cases = [
+    ['canonical issue identity', { ...closedIssue, html_url: 'https://github.com/other/repo/issues/1' }],
+    ['closed state', { ...closedIssue, state: 'open' }],
+    ['closed state reason', { ...closedIssue, state_reason: undefined }],
+  ];
+  for (const [name, issue] of cases) {
+    await t.test(name, async () => {
+      const { deps } = makeDeps({
+        git: claimGitMock(),
+        gh: routerGh([
+          [(a) => isCmd(a, 'api') && a[1].includes('state%3Aopen'), rawSearch([{ incomplete_results: false, total_count: 0, items: [] }])],
+          [(a) => isCmd(a, 'api') && a[1].includes('state%3Aclosed'), rawSearch([{ incomplete_results: false, total_count: 1, items: [issue] }])],
+        ]),
+      });
+      assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+    });
+  }
 });
 
 test('report: excludes issues whose title starts with an automation prefix', async () => {
