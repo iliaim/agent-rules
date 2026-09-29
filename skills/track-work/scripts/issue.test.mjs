@@ -1175,6 +1175,18 @@ test('new and close report the same backlog count as report (excluding automatio
   assert.match(stdout.text(), /Backlog: 1 open/);
 });
 
+test('new and close fail incomplete when the post-mutation backlog recount is partial', async () => {
+  const { deps, stdout } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
+      [(a) => isCmd(a, 'api') && a[1].includes('/issues?state=open'), okJson([{ number: 1, title: 'partial', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' }])],
+    ]),
+  });
+  const code = await run(['close', '9', '--duplicate-of', '1', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /backlog line could not be computed/);
+});
+
 test('report: flags an open Verify: issue whose Check when date has passed', async () => {
   const { deps, stdout } = reportDeps({
     open: [{
@@ -1498,6 +1510,20 @@ test('status-zero partial records fail closed at each evidence boundary', async 
     const { deps } = makeDeps({ gh: routerGh([
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'Bug: test issue', labels: [], body: CLOSE_BODY })],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: '' }])],
+    ]) });
+    assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  });
+  await t.test('close rejects malformed issue-detail labels', async () => {
+    const { deps } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'Bug: malformed labels', labels: [{ name: 42 }], body: '' })],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
+    ]) });
+    assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  });
+  await t.test('close rejects an invalid evidence URL', async () => {
+    const { deps } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'Bug: invalid proof', labels: [{ name: 'type:bug' }], body: CLOSE_BODY })],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ scenario passed https://[', created_at: '2026-09-25T12:00:00Z', html_url: 'https://github.com/acme/widgets/issues/7#issuecomment-1' }])],
     ]) });
     assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   });

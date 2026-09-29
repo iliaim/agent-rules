@@ -217,7 +217,8 @@ function isIssueDetail(item) {
     && typeof item.title === 'string'
     && hasOwn(item, 'body')
     && (item.body === null || typeof item.body === 'string')
-    && Array.isArray(item.labels);
+    && Array.isArray(item.labels)
+    && item.labels.every(isLabel);
 }
 
 function isIssueComment(item) {
@@ -630,6 +631,10 @@ function hasEvidenceContext(line) {
   return words.length >= 2 && words.some((word) => EVIDENCE_SIGNAL_WORDS.has(word.toLowerCase()));
 }
 
+function hasDurableEvidenceUrl(line) {
+  return (line.match(/https?:\/\/\S+/gi) || []).some(isHttpUrl);
+}
+
 function extractVerifiedEvidence(comments) {
   const states = new Map();
   const ordered = comments.map((comment, index) => ({ comment, index })).sort((a, b) => {
@@ -651,7 +656,7 @@ function extractVerifiedEvidence(comments) {
       // gap without a URL invalidates an older pass.
       if (!m) continue;
       states.set(m[1], {
-        passed: Boolean(pass && /https?:\/\/\S+/.test(line) && hasEvidenceContext(line)),
+        passed: Boolean(pass && hasDurableEvidenceUrl(line) && hasEvidenceContext(line)),
         comment: c,
       });
     }
@@ -705,10 +710,11 @@ function printBacklogLine(deps, repo, settings) {
   const n = fetchOpenBacklogCount(deps, repo, settings);
   if (n === null) {
     print(deps.stdout, msg('the backlog line could not be computed', 'the open-issue count could not be fetched', 'run `issue.mjs report` to retry'));
-    return;
+    return false;
   }
   const { status } = backlogStatusLine(n, settings.openIssueBudget);
   print(deps.stdout, `Backlog: ${n} open · budget ${settings.openIssueBudget} (${status})`);
+  return true;
 }
 
 // --- Claim identity / staleness (shared by `claim` and `report`) ---
@@ -864,16 +870,14 @@ function cmdNew(args, flags, deps) {
   if (flags['dry-run']) {
     printDryRun(deps, [createArgs]);
     print(deps.stdout, `Body file kept: ${createBodyPath}`);
-    printBacklogLine(deps, repo, settings);
-    return EXIT_CODES.OK;
+    return printBacklogLine(deps, repo, settings) ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
   }
 
   const created = execGh(deps, createArgs);
   if (!created) return EXIT_CODES.GH_FAILURE;
   try { deps.fs.unlinkSync(createBodyPath); } catch { /* best effort cleanup */ }
   print(deps.stdout, created.stdout.trim());
-  printBacklogLine(deps, repo, settings);
-  return EXIT_CODES.OK;
+  return printBacklogLine(deps, repo, settings) ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
 }
 
 function cmdClaim(args, flags, deps) {
@@ -949,7 +953,7 @@ function lintLogText(event, text) {
     }
   } else if (event === 'verified') {
     for (const line of text.split('\n')) {
-      if (/AC\d+/.test(line) && !/https?:\/\/\S+/.test(line)) {
+      if (/AC\d+/.test(line) && !hasDurableEvidenceUrl(line)) {
         warnings.push(msg(`"${line.trim()}" names an AC but has no URL`,
           'verified evidence without a link cannot be checked later',
           'put the proof URL on the same line as the AC number'));
@@ -1279,8 +1283,7 @@ function cmdClose(args, flags, deps) {
 
   if (flags['dry-run']) {
     printDryRun(deps, writeCommands);
-    printBacklogLine(deps, repo, settings);
-    return EXIT_CODES.OK;
+    return printBacklogLine(deps, repo, settings) ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
   }
 
   for (const cmdArgs of writeCommands) {
@@ -1288,8 +1291,7 @@ function cmdClose(args, flags, deps) {
     if (!r) return EXIT_CODES.GH_FAILURE;
   }
   print(deps.stdout, `Closed #${n}.`);
-  printBacklogLine(deps, repo, settings);
-  return EXIT_CODES.OK;
+  return printBacklogLine(deps, repo, settings) ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
 }
 
 function cmdLink(args, flags, deps) {
