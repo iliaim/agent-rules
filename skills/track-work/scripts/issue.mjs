@@ -30,7 +30,16 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // --- Constants ---
 
-export const EXIT_CODES = { OK: 0, GH_FAILURE: 1, USAGE_ERROR: 2, DRAFT_WRITTEN: 3, CLAIM_LOST: 4, INTERNAL_ERROR: 5, INCOMPLETE: 6 };
+export const EXIT_CODES = {
+  OK: 0,
+  GH_FAILURE: 1,
+  USAGE_ERROR: 2,
+  DRAFT_WRITTEN: 3,
+  CLAIM_LOST: 4,
+  INTERNAL_ERROR: 5,
+  INCOMPLETE: 6,
+  MUTATION_AUDIT_INCOMPLETE: 7,
+};
 
 const LABELS = [
   { name: 'type:bug', color: 'd73a4a', description: 'Something is broken or wrong' },
@@ -199,12 +208,16 @@ function isSubIssuesSummary(value) {
 
 function isIssueListItem(item, { closed = false } = {}) {
   return isRecord(item)
-    && typeof item.number === 'number'
+    && Number.isInteger(item.number)
+    && item.number > 0
     && typeof item.title === 'string'
+    && hasOwn(item, 'state')
+    && item.state === (closed ? 'closed' : 'open')
     && hasOwn(item, 'body')
     && (item.body === null || typeof item.body === 'string')
     && Array.isArray(item.labels)
     && item.labels.every(isLabel)
+    && (!hasOwn(item, 'pull_request') || item.pull_request === null || isRecord(item.pull_request))
     && (!hasOwn(item, 'sub_issues_summary') || isSubIssuesSummary(item.sub_issues_summary))
     && isTimestamp(item.created_at)
     && isTimestamp(item.updated_at)
@@ -371,13 +384,26 @@ function findRepoRoot(deps) {
 
 function loadRepoSettings(deps, repoRoot) {
   const settingsPath = join(repoRoot, '.github', 'track-work.json');
-  if (!deps.fs.existsSync(settingsPath)) return { ...DEFAULT_SETTINGS };
+  if (!deps.fs.existsSync(settingsPath)) return { ...DEFAULT_SETTINGS, invalid: false };
   try {
     const parsed = JSON.parse(deps.fs.readFileSync(settingsPath, 'utf8'));
+    const automationTitlePrefixes = Array.isArray(parsed.automationTitlePrefixes)
+      ? parsed.automationTitlePrefixes
+      : DEFAULT_SETTINGS.automationTitlePrefixes;
+    const invalidPrefixes = automationTitlePrefixes.some((prefix) => typeof prefix !== 'string' || !prefix.length);
+    if (invalidPrefixes) {
+      print(deps.stdout, msg(
+        'track-work settings are incomplete',
+        'automationTitlePrefixes must contain non-empty strings; refusing a potentially false-clean backlog',
+        'remove empty entries or replace them with explicit title prefixes'
+      ));
+      return { ...DEFAULT_SETTINGS, invalid: true };
+    }
     return {
       openIssueBudget: typeof parsed.openIssueBudget === 'number' ? parsed.openIssueBudget : DEFAULT_SETTINGS.openIssueBudget,
-      automationTitlePrefixes: Array.isArray(parsed.automationTitlePrefixes) ? parsed.automationTitlePrefixes : DEFAULT_SETTINGS.automationTitlePrefixes,
+      automationTitlePrefixes,
       staleClaimDays: typeof parsed.staleClaimDays === 'number' ? parsed.staleClaimDays : DEFAULT_SETTINGS.staleClaimDays,
+      invalid: false,
     };
   } catch {
     print(deps.stdout, msg(
@@ -385,7 +411,7 @@ function loadRepoSettings(deps, repoRoot) {
       'repo settings could not be read, so defaults are used',
       'fix the JSON or remove the file'
     ));
-    return { ...DEFAULT_SETTINGS };
+    return { ...DEFAULT_SETTINGS, invalid: true };
   }
 }
 
@@ -608,12 +634,23 @@ function duplicateQuery(repo, title) {
 
 // --- Acceptance-criteria / evidence helpers (shared by `close` and `report`) ---
 
-function extractACNumbers(body) {
+function parseAcceptanceCriteria(body) {
   const set = new Set();
-  const re = /^- \[[ xX]\] AC(\d+):/gm;
-  let m;
-  while ((m = re.exec(body || ''))) set.add(m[1]);
-  return set;
+  const malformed = [];
+  const content = parseSections(body)['Acceptance criteria'];
+  if (content === undefined) return { numbers: set, malformed };
+  for (const rawLine of content.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const m = line.match(/^- \[[ xX]\] AC(\d+):\s*(.+)$/);
+    if (!m || !m[2].trim()) {
+      malformed.push(line);
+      continue;
+    }
+    if (set.has(m[1])) malformed.push(`duplicate AC${m[1]}`);
+    set.add(m[1]);
+  }
+  return { numbers: set, malformed };
 }
 
 function evidenceContextWords(line) {
@@ -637,6 +674,36 @@ function hasDurableEvidenceUrl(line) {
 
 function hasDurablePointer(text) {
   return /#\d+\b/.test(text) || hasDurableEvidenceUrl(text);
+}
+
+function hasSuccessEvidence(comments) {
+  return comments.some((comment) => comment.body.split('\n').some((line) => {
+    const m = line.match(/^Success check:\s*(.+)$/i);
+    return m && hasDurablePointer(m[1]) && hasEvidenceContext(m[1]);
+  }));
+}
+
+function deferredVerifyNumber(comments) {
+  for (const comment of comments) {
+    const m = comment.body.match(/Verification deferred to #([0-9]+)/i);
+    if (m) return Number(m[1]);
+  }
+  return null;
+}
+
+function isValidDeferredVerify(issue, parentNumber, successText) {
+  if (!issue || issue.state !== 'open' || !/^Verify:\s+/i.test(issue.title || '')) return false;
+  const body = issue.body || '';
+  const sections = parseSections(body);
+  for (const heading of ['What to confirm', 'Check when', 'How to check']) {
+    if (isEmptyOrPlaceholder(sections[heading])) return false;
+  }
+  if (!hasConcreteDeferredTarget(sections['What to confirm'], parentNumber, successText)) return false;
+  if (!/\bpass(?:ed)?\b/i.test(sections['How to check'])
+    || !/\bfail(?:ed)?\b/i.test(sections['How to check'])
+    || !/\binconclusive\b/i.test(sections['How to check'])) return false;
+  if (!hasConcreteCheckInstruction(sections['How to check'])) return false;
+  return new RegExp(`(?:#${parentNumber}(?:\\D|$)|/issues/${parentNumber}(?:\\D|$))`).test(body);
 }
 
 function extractVerifiedEvidence(comments) {
@@ -721,6 +788,12 @@ function printBacklogLine(deps, repo, settings) {
   return true;
 }
 
+function mutationAuditResult(deps, repo, settings) {
+  if (printBacklogLine(deps, repo, settings)) return EXIT_CODES.OK;
+  print(deps.stdout, 'Mutation succeeded, but the backlog audit is incomplete; do not retry the mutation. Re-run `issue.mjs report` to reconcile it.');
+  return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
+}
+
 // --- Claim identity / staleness (shared by `claim` and `report`) ---
 
 function computeIdentity(flags, deps) {
@@ -753,7 +826,8 @@ function activeClaimStatus(comments) {
   if (!claims.length) return null;
   const earliest = claims[0];
   const lastCommentAt = comments.reduce((max, c) => Math.max(max, new Date(c.created_at).getTime()), 0);
-  return { identity: claimIdentityFromBody(earliest.body), earliest, lastCommentAt };
+  const latest = claims[claims.length - 1];
+  return { identity: claimIdentityFromBody(latest.body), earliest: latest, lastCommentAt };
 }
 
 // --- Command line reconstruction (for the `new` draft's "Re-run" line) ---
@@ -801,6 +875,7 @@ function cmdNew(args, flags, deps) {
   if (!repo) return EXIT_CODES.GH_FAILURE;
   const repoRoot = findRepoRoot(deps);
   const settings = loadRepoSettings(deps, repoRoot);
+  if (settings.invalid) return EXIT_CODES.INCOMPLETE;
   const kindDef = KINDS[kind];
 
   let finalTitle = title.trim();
@@ -881,7 +956,7 @@ function cmdNew(args, flags, deps) {
   if (!created) return EXIT_CODES.GH_FAILURE;
   try { deps.fs.unlinkSync(createBodyPath); } catch { /* best effort cleanup */ }
   print(deps.stdout, created.stdout.trim());
-  return printBacklogLine(deps, repo, settings) ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
+  return mutationAuditResult(deps, repo, settings);
 }
 
 function cmdClaim(args, flags, deps) {
@@ -895,6 +970,7 @@ function cmdClaim(args, flags, deps) {
   const repo = repoOrFail(flags, deps);
   if (!repo) return EXIT_CODES.GH_FAILURE;
   const settings = loadRepoSettings(deps, findRepoRoot(deps));
+  if (settings.invalid) return EXIT_CODES.INCOMPLETE;
   const identity = computeIdentity(flags, deps);
 
   const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate', '--slurp'];
@@ -1162,6 +1238,7 @@ function cmdClose(args, flags, deps) {
   const repo = repoOrFail(flags, deps);
   if (!repo) return EXIT_CODES.GH_FAILURE;
   const settings = loadRepoSettings(deps, findRepoRoot(deps));
+  if (settings.invalid) return EXIT_CODES.INCOMPLETE;
   const writeCommands = [];
 
   if (flags.done !== undefined) {
@@ -1177,14 +1254,26 @@ function cmdClose(args, flags, deps) {
       return EXIT_CODES.INCOMPLETE;
     }
     const issue = parsedIssue.value;
+    if (issue.state !== 'open') {
+      print(deps.stdout, msg('issue is not open', `refusing to append closure evidence to state '${issue.state}'`, 'inspect the existing closure or reopen the issue intentionally before retrying'));
+      return EXIT_CODES.INCOMPLETE;
+    }
     const sections = parseSections(issue.body || '');
     const isVerifyIssue = /^Verify:\s+/i.test(issue.title || '');
     const isDecisionIssue = /^(?:Decide|Investigate):\s+/i.test(issue.title || '');
-    const requiredACs = extractACNumbers(issue.body || '');
+    const { numbers: requiredACs, malformed: malformedACs } = parseAcceptanceCriteria(issue.body || '');
     const expectsAcceptanceCriteria = !isVerifyIssue && !isDecisionIssue
       && (sections['Acceptance criteria'] !== undefined
         || ['type:bug', 'type:change', 'type:task'].some((label) => hasLabel(issue, label)));
 
+    if (malformedACs.length) {
+      print(deps.stdout, msg(
+        'the issue has malformed acceptance criteria',
+        'every acceptance criterion must be a non-empty numbered `- [ ] ACn:` checkbox with no duplicates',
+        'repair the Acceptance criteria section before closing, or close with --not-planned / --duplicate-of'
+      ));
+      return EXIT_CODES.INCOMPLETE;
+    }
     if (expectsAcceptanceCriteria && !requiredACs.size) {
       print(deps.stdout, msg(
         'the issue has no parseable acceptance criteria',
@@ -1242,6 +1331,12 @@ function cmdClose(args, flags, deps) {
         'include the check URL or linked issue in --success, or defer it to a Verify issue'));
       return EXIT_CODES.INCOMPLETE;
     }
+    if (flags.success && !hasEvidenceContext(flags.success)) {
+      print(deps.stdout, msg('Success check has no observation context',
+        'a pointer alone does not record what was checked or observed',
+        'describe the check and result, then include its URL or linked issue in --success'));
+      return EXIT_CODES.INCOMPLETE;
+    }
     const terminalResult = /^\s*(pass|fail|inconclusive)\s*[:\-–—]/i.test(flags.done);
     if (isVerifyIssue && !terminalResult) {
       print(deps.stdout, msg(
@@ -1295,7 +1390,7 @@ function cmdClose(args, flags, deps) {
     if (!r) return EXIT_CODES.GH_FAILURE;
   }
   print(deps.stdout, `Closed #${n}.`);
-  return printBacklogLine(deps, repo, settings) ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
+  return mutationAuditResult(deps, repo, settings);
 }
 
 function cmdLink(args, flags, deps) {
@@ -1364,6 +1459,7 @@ function cmdReport(args, flags, deps) {
     else print(deps.stderr, msg('report is incomplete', reason, 'repair the GitHub response and retry'));
     return EXIT_CODES.INCOMPLETE;
   };
+  if (settings.invalid) return incomplete('invalid track-work settings');
 
   const openArgs = ['api', `repos/${repo}/issues?state=open&per_page=100`, '--paginate', '--slurp'];
   const openResult = callGh(openArgs);
@@ -1430,14 +1526,16 @@ function cmdReport(args, flags, deps) {
       truncated.add('closed-as-done review');
       break;
     }
-    const requiredACs = extractACNumbers(issue.body || '');
+    const { numbers: requiredACs, malformed: malformedACs } = parseAcceptanceCriteria(issue.body || '');
     const sections = parseSections(issue.body || '');
     const isVerifyIssue = /^Verify:\s+/i.test(issue.title || '');
     const isDecisionIssue = /^(?:Decide|Investigate):\s+/i.test(issue.title || '');
     const expectsAcceptanceCriteria = !isVerifyIssue && !isDecisionIssue
       && (sections['Acceptance criteria'] !== undefined
         || ['type:bug', 'type:change', 'type:task'].some((label) => hasLabel(issue, label)));
-    const criteriaGap = expectsAcceptanceCriteria && !requiredACs.size ? ['acceptance criteria'] : [];
+    const criteriaGap = malformedACs.length
+      ? ['acceptance criteria format']
+      : (expectsAcceptanceCriteria && !requiredACs.size ? ['acceptance criteria'] : []);
     const commentsArgs = ['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate', '--slurp'];
     const commentsResult = callGh(commentsArgs);
     if (!processSucceeded(commentsResult)) {
@@ -1453,7 +1551,35 @@ function cmdReport(args, flags, deps) {
     const missing = criteriaGap.length
       ? criteriaGap
       : [...requiredACs].filter((ac) => !verifiedACs.has(ac));
-    if (missing.length) acGaps.push({ number: issue.number, missing });
+    const issueGap = missing.length ? { number: issue.number, missing: [...missing] } : null;
+    if (issueGap) acGaps.push(issueGap);
+
+    if (sections['Success criteria'] !== undefined && !hasSuccessEvidence(commentsParsed.value)) {
+      const deferredNumber = deferredVerifyNumber(commentsParsed.value);
+      let deferredValid = false;
+      if (deferredNumber !== null) {
+        if (calls >= REPORT_API_CALL_CAP) {
+          truncated.add('closed-as-done review');
+        } else {
+          const deferredArgs = ['api', `repos/${repo}/issues/${deferredNumber}`];
+          const deferredResult = callGh(deferredArgs);
+          if (processSucceeded(deferredResult)) {
+            const deferredParsed = readObject(deferredResult, `deferred Verify #${deferredNumber}`, isIssueDetail);
+            if (deferredParsed.ok) {
+              deferredValid = isValidDeferredVerify(deferredParsed.value, issue.number, sections['Success criteria']);
+            } else {
+              truncated.add('closed-as-done review');
+            }
+          } else {
+            truncated.add('closed-as-done review');
+          }
+        }
+      }
+      if (!deferredValid && !truncated.has('closed-as-done review')) {
+        if (issueGap) issueGap.missing.push('success criteria evidence');
+        else acGaps.push({ number: issue.number, missing: ['success criteria evidence'] });
+      }
+    }
 
     const prNumbers = [];
     const prRe = new RegExp(`github\\.com/${escapeRegex(repo)}/pull/(\\d+)`, 'gi');
@@ -1636,6 +1762,7 @@ function printHelp(deps) {
     '  4 claimed by someone else',
     '  5 internal error',
     '  6 incomplete proof or coverage',
+    '  7 mutation succeeded but the post-mutation backlog audit is incomplete — do not retry; reconcile with report',
   ];
   for (const l of lines) print(deps.stdout, l);
 }

@@ -264,6 +264,9 @@ first line — `new` and `close` print it too. A parent whose
 children are all closed is a prompt to check it, not a reason to close it: its own criteria often reach
 beyond the children that were filed, so close it only when those criteria are met.
 
+After a real `new` or `close` mutation, exit 7 means the mutation succeeded but its post-mutation
+backlog audit was incomplete; do not retry the mutation until `report` reconciles the state.
+
 `setup` (once per repo) creates the missing labels and copies the templates into
 `.github/ISSUE_TEMPLATE/`; it never renames, deletes or overwrites anything. The copied files are new
 and untracked, so run it on a branch and deliver them through the repo's normal PR process. From then
