@@ -1005,8 +1005,8 @@ function pullRequestReferences(text) {
 }
 
 function hasSuccessEvidence(comments, issueNumber = null, repo = null, validatePointer = () => ({ ok: true })) {
-  const closure = newestComment(comments, (comment) => /^Done:\s*/i.test(comment.body || ''));
-  if (!closure || issueNumber === null || !repo) return false;
+  const closure = latestClosureForFlags(comments, null);
+  if (!closure || !/^Done:\s*/i.test(closure.body || '') || issueNumber === null || !repo) return false;
   const parsed = parseDoneClosure(closure, issueNumber, repo);
   const line = parsed.success;
   return parsed.ok && line !== undefined && hasDurablePointer(line)
@@ -1016,14 +1016,14 @@ function hasSuccessEvidence(comments, issueNumber = null, repo = null, validateP
 }
 
 function deferredVerifyNumber(comments, issueNumber, repo) {
-  const closure = newestComment(comments, (comment) => /^Done:\s/i.test(comment.body || ''));
-  if (!closure) return null;
+  const closure = latestClosureForFlags(comments, null);
+  if (!closure || !/^Done:\s/i.test(closure.body || '')) return null;
   const parsed = parseDoneClosure(closure, issueNumber, repo);
   return parsed.ok ? parsed.deferredTo : null;
 }
 
 function verifyClosureEvidence(comments, issueNumber, repo, callGh, { requirePass = false, requireClosureMarker = false } = {}) {
-  const closure = newestComment(comments, (comment) => /^Done:\s*/i.test(comment.body || ''));
+  const closure = latestClosureForFlags(comments, null);
   if (!closure) return { status: 'missing' };
   const parsedClosure = parseDoneClosure(closure, issueNumber, repo);
   if (!parsedClosure.ok) return { status: 'missing' };
