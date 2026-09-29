@@ -1758,6 +1758,79 @@ test('report: prints the backlog line against the configured budget', async () =
   assert.match(stdout.text(), /Backlog: 1 open . budget 5 \(under by 4\)/);
 });
 
+test('report: --since narrows the closed-as-done search window', async () => {
+  const { deps, calls } = reportDeps({ closed: [] });
+  const code = await run(['report', '--repo', REPO, '--since', '2026-09-20'], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.ok(calls.some((args) => args.some((value) => String(value).includes('closed%3A%3E%3D2026-09-20'))));
+});
+
+test('report: exposes an actionable repair for a complete quiet-claim audit', async () => {
+  const issue = completeSearchIssue({
+    number: 8,
+    title: 'quiet work',
+    body: '',
+    labels: [],
+    created_at: '2026-09-01T00:00:00Z',
+    updated_at: '2026-09-01T00:00:00Z',
+  });
+  const { deps, stdout } = makeDeps();
+  deps.gh = routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen') && !a[1].includes('in%3Acomments'), validSearchEnvelope([issue])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('in%3Acomments'), validSearchEnvelope([issue])],
+    [(a) => isCmd(a, 'api') && a[1].includes('state%3Aclosed'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([
+      { body: 'Log · claimed: someone · repo', created_at: '2026-09-15T00:00:00Z' },
+    ])],
+  ]);
+  const code = await run(['report', '--repo', REPO, '--json'], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.claimedButQuiet, [{ number: 8, ageDays: 10 }]);
+  assert.equal(data.coverage.quietClaims.complete, true);
+  assert.deepEqual(data.repairableFindings, [{
+    kind: 'quiet-claim',
+    number: 8,
+    ageDays: 10,
+    repair: 'run "issue.mjs claim 8 --repo acme/widgets"; it will refuse a fresh claim and allow takeover only when the configured quiet threshold is met.',
+  }]);
+});
+
+test('report: closed-audit truncation reports coverage and withholds partial repairs', async () => {
+  const closed = Array.from({ length: 31 }, (_, index) => ({
+    number: index + 1,
+    title: `closed ${index}`,
+    labels: [{ name: 'type:change' }],
+    body: '## Acceptance criteria\n- [ ] AC1: x\n',
+  }));
+  const { deps, stdout } = reportDeps({ closed });
+  const code = await run(['report', '--repo', REPO, '--json'], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.coverage.closedAsDone, { eligible: 31, examined: 0, callsUsed: 1, complete: false });
+  assert.equal(data.repairableFindings.some((finding) => finding.kind === 'closed-as-done'), false);
+});
+
+test('report: closed repair hints emit one evidence command per missing AC', async () => {
+  const { deps, stdout } = reportDeps({
+    closed: [{
+      number: 9,
+      title: 'closed with two missing criteria',
+      labels: [{ name: 'type:change' }],
+      body: '## Acceptance criteria\n- [ ] AC1: first\n- [ ] AC2: second\n',
+    }],
+  });
+  const code = await run(['report', '--repo', REPO, '--json'], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.repairableFindings, [{
+    kind: 'closed-as-done',
+    number: 9,
+    missing: ['1', '2'],
+    repair: 'reopen #9; run "issue.mjs log 9 verified \'AC1 ✔ scenario/result/context <url>\' --repo acme/widgets"; run "issue.mjs log 9 verified \'AC2 ✔ scenario/result/context <url>\' --repo acme/widgets"; close it again with the completed evidence.',
+  }]);
+});
+
 test('report: consumes GitHub issue-search envelopes instead of mixed issue/PR pages', async () => {
   const issue = {
     number: 1,

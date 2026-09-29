@@ -285,8 +285,12 @@ parents whose children are all closed, closures lacking evidence, and leftover f
 reads paginated GitHub issue-search envelopes (`repo:… is:issue`) with an explicit slurp/page-shape
 contract, so open pull requests cannot poison the issue backlog; it must report malformed, partial,
 oversized, capped or failed nested coverage as exit 6/non-success rather than silently
-presenting an incomplete audit or an empty successful backlog. Run it when you triage, and read its
-first line — `new` and `close` print it too. A parent whose
+presenting an incomplete audit or an empty successful backlog. The quiet-claim audit narrows its
+comment reads through a complete `in:comments "Log · claimed:"` issue search; the closed-as-done
+window defaults to seven days and can be narrowed with `report --since YYYY-MM-DD`. The report prints
+coverage counts and advisory `Repair` routes only for sections that completed; truncated sections are
+not actionable evidence. Run it when you triage, and read its first line — `new` and `close` print it
+too. A parent whose
 children are all closed is a prompt to check it, not a reason to close it: its own criteria often reach
 beyond the children that were filed, so close it only when those criteria are met.
 
