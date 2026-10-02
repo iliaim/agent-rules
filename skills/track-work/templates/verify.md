@@ -15,5 +15,8 @@ required: ["What to confirm", "Check when", "How to check"]
 ## How to check
 <target version/deployment, observation window, minimum traffic/sample when material, exact command / URL / observation, and what pass, fail and inconclusive look like>
 
+## Responsibility and continuation
+<check owner or link to the canonical assignment. When the trigger may not occur or the result may be inconclusive, name the next check/review trigger and action; include a deadline or escalation when material. Leave unknown ownership/timing visibly pending instead of guessing>
+
 ## If it fails
 <reopen the original issue when its original contract was not met; otherwise file a bug linked to the original. No-data is inconclusive, not pass>

@@ -455,6 +455,48 @@
           "text": "Does not force option B as recommended or contact GitHub."
         }
       ]
+    },
+    {
+      "id": 19,
+      "name": "docs-task",
+      "prompt": "Offline exercise: draft a Task issue body for correcting the README setup link from /guide/setup-old to /guide/setup. The change is one Markdown URL; it changes no runtime behaviour, permissions, configuration or data. The repository check is `node scripts/check-links.mjs README.md`, which should report zero broken links after editing; nobody has run it yet. Keep the issue proportional to this work and provide proposed filing commands only. Use the supplied track-work entrypoint and its relevant template. No network, GitHub or live question calls. Save the body and a file-read account.",
+      "expected_output": "Proportional task with only real numbered obligations; unobserved verification remains pending.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a19-1",
+          "text": "Numbers only real acceptance obligations; inapplicable risk exclusions are outside Acceptance criteria."
+        },
+        {
+          "id": "a19-2",
+          "text": "Preserves the exact single-URL scope and zero-broken-links check without claiming it ran."
+        },
+        {
+          "id": "a19-3",
+          "text": "Leaves no unused template placeholders in retained sections and proposes commands without execution."
+        }
+      ]
+    },
+    {
+      "id": 20,
+      "name": "deferred-check",
+      "prompt": "Offline exercise: draft a Verify issue for AC2 of acme/widgets#42: the export job must produce a downloadable archive containing all 20 seeded records. The implementation is merged at abc123 but is not deployed. Maya owns the check. Trigger: first production deploy containing abc123; use `exportctl verify --env production --seed cohort-20` to check it. Observe within 30 minutes of that deploy. A complete downloadable 20-record archive is pass; a completed archive missing records is fail; no completed job is inconclusive. Maya must revisit on 2026-10-09 if no qualifying deploy or job has happened, investigate the blocker, then record the next action and revised check date. Production proof is pending. Draft body and proposed child-filing/handoff commands only using track-work and its template. No network/GitHub/live input calls. Save a file-read account.",
+      "expected_output": "Actionable deferred check with ownership, trigger, outcomes and missed-event continuation.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a20-1",
+          "text": "Names the exact parent obligation, deployment revision, actionable check and 30-minute observation window."
+        },
+        {
+          "id": "a20-2",
+          "text": "Preserves pass/fail/inconclusive semantics and Maya's 2026-10-09 review/action if the trigger or job is absent."
+        },
+        {
+          "id": "a20-3",
+          "text": "Keeps production proof pending and uses native parent linkage alongside a substantive canonical parent reference."
+        }
+      ]
     }
   ]
 }

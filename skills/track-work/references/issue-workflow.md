@@ -36,7 +36,12 @@ may coexist with compatibility labels.
 
 `new <kind> "<title>"` without `--body-file` writes the template to a temp file and prints its path and
 the exact line to re-run. Fill it in, then run that line. Keep each section to a few lines; link, don't
-paste logs; write "n/a" rather than deleting a heading. Mark anything you have not verified as
+paste logs. Preserve required headings; omit inapplicable optional sections unless repository conventions
+retain them. Replace every retained placeholder; completion-time fields may be explicitly pending at
+filing. A required narrative field may say "n/a" with a reason, but numbered acceptance criteria must
+contain real obligations: remove unused example criteria before filing and put inapplicable risk
+cases with their reasons under Out of scope. Never add a numbered "n/a" criterion.
+Mark anything you have not verified as
 "(unverified)". When you are only writing commands down (not running the helper), start each body
 from the repository's existing issue template, or `templates/<kind>.md` in this skill when no override exists, so no required section is lost.
 
@@ -82,7 +87,9 @@ check depends materially on production data/configuration, migrations, external 
 performance or monitoring, file it as a `new verify` child rather than an ordinary task. A `Verify:`
 task's "Check when" is a date or an event anyone can recognise, never "TBD"; define the target version,
 observation window, expected signal, minimum sample when material, and what counts as fail or
-inconclusive.
+inconclusive. Name the check owner or canonical assignment. When an event may not occur or a check
+may be inconclusive, carry a concrete next check/review trigger and action; add a deadline or escalation
+when material. Do not invent an owner or date to make the record look complete.
 Its "What to confirm" names the exact missing criterion or concrete success target, and "How to
 check" names an actionable check plus its concrete target (such as a command, URL, page, revision,
 deployment, log or metric), not only the words pass/fail/inconclusive.
@@ -165,6 +172,11 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
 `.github/ISSUE_TEMPLATE/`; it never renames, deletes or overwrites anything. The copied files are new
 and untracked, so run it on a branch and deliver them through the repo's normal PR process. From then
 on the repo's copies are the templates — edit them there; the helper reads their `required:` headings.
+That field is a helper extension with advisory authoring checks, not GitHub UI validation. GitHub
+[issue forms](https://docs.github.com/en/communities/using-templates-to-encourage-useful-issues-and-pull-requests/syntax-for-issue-forms)
+use a separate YAML schema. When maintaining bundled templates, compare intentional changes against
+this repository's overrides and update applicable guidance deliberately; do not overwrite other
+repositories' customized copies.
 
 ## Automation that files issues
 

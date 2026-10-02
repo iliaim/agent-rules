@@ -1,23 +1,23 @@
 ---
 name: Task
-about: One unit of work an agent can pick up cold — one PR or one piece of evidence
+about: One independently verifiable outcome an agent can pick up cold
 title: ""
 labels: ["type:task"]
 required: ["Objective", "Acceptance criteria", "Verification"]
 ---
 
 ## Objective
-<one outcome: one PR or one piece of evidence>
+<one independently verifiable outcome; delivery may take one or several PRs, or a piece of evidence>
 
 ## Context
-<links only: parent issue, files, decision records, runbooks, earlier PRs. If this can only start after another task, file it with --blocked-by rather than saying so here>
+<relevant requirements, files, decision records, runbooks and earlier PR links. Native --parent and --blocked-by hold hierarchy/dependencies; cite a parent here only as a substantive requirements source>
 
 ## Steps
 1. <optional when obvious; required when order matters>
 
 ## Acceptance criteria
-- [ ] AC1: Given <material precondition/input and scope>, when <actor/action>, then <one observable result> meets <threshold/pass rule>.
-- [ ] AC2: <applicable risk case or n/a with a reason>
+- [ ] AC1: <one atomic observable claim with material input/scope and a pass rule; use plain prose or Given/When/Then>.
+- [ ] AC2: <additional applicable risk criterion; remove this example if none applies and record excluded cases with a reason under Out of scope>
 
 ## Verification
 <exact command(s), URL or named manual check; report expected/observed result and revision/environment when material. Name it; "the relevant test" is not a check>
@@ -28,7 +28,7 @@ Open: <question or blocker and resolution trigger>
 Evidence limits: <what the current evidence cannot establish>
 
 ## Out of scope
-<what this task must not touch>
+<what this task must not touch; inapplicable risk cases and why>
 
 ## Stop and ask if
 <when to stop and file a Decide: task instead of guessing>

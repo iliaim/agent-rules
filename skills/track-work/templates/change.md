@@ -16,8 +16,8 @@ required: ["Objective", "Proposed change", "Success criteria", "Acceptance crite
 <target or explicit decision rule, evidence source, observation window and when it will be checked. A check that depends materially on production data/configuration, migrations, external services, traffic, performance or monitoring gets its own `new verify --parent <this issue>` child with a Check when, target version, pass/fail/inconclusive rule and failure route>
 
 ## Acceptance criteria
-- [ ] AC1: Given <material precondition/input and scope>, when <actor/action>, then <one observable result> meets <threshold/pass rule>.
-- [ ] AC2: <applicable negative, boundary, permission, state, retry, accessibility or recovery case — or n/a with a reason>
+- [ ] AC1: <one atomic observable claim with material input/scope and a pass rule; use plain prose or Given/When/Then>.
+- [ ] AC2: <additional applicable risk criterion; remove this example if none applies and record excluded cases with a reason under Out of scope>
 
 ## Risk and rollback
 <what could go wrong; rollback trigger and exact mechanism, including data/configuration implications and the forward-fix path. A PR revert is not universal>
@@ -29,6 +29,6 @@ Open: <question or blocker and resolution trigger>
 Evidence limits: <what the current evidence cannot establish>
 
 ## Out of scope
-<what this change must not touch>
+<what this change must not touch; inapplicable risk cases and why>
 
 Appetite (optional): <e.g. "one PR" — if it outgrows this, stop and re-shape>

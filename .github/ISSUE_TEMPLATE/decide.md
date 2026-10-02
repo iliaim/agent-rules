@@ -17,7 +17,10 @@ required: ["Background", "Decision", "Options"]
 
 ## Options
 - A — <complete outcome> · benefits · drawbacks · impact
-- B — <complete outcome> (recommended) · benefits · drawbacks · impact · why recommended
+- B — <complete outcome> · benefits · drawbacks · impact
+
+<Add the recommendation or deciding criterion according to ask-smart-questions; that skill owns
+the user-facing question and recommendation contract.>
 
 ## Conflicts and authority
 <conflicting requirements or sources, the authority/precedence used, and the requirement explicitly displaced — or "none">
