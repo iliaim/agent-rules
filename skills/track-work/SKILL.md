@@ -1,6 +1,6 @@
 ---
 name: track-work
-description: How to record, run and close work in GitHub Issues so any agent or person can pick it up cold — issue types, templates, acceptance criteria, links between issues, a short dated work log, checkable evidence, and closing. Use it whenever you are about to file, claim, update, hand off, verify or close an issue; when you notice a bug or follow-up worth tracking; when you split work into tasks; when you need an owner decision; when a PR should reference an issue; or when you triage or clean up a backlog — even if the user never says "issue".
+description: Track work in GitHub Issues and pull requests with clear scope, ownership, relationships and evidence-backed closure. Use when filing, claiming, updating, handing off, verifying or closing issues; preparing or updating PR descriptions and issue links; recording PR delivery against criteria; deciding whether bugs, follow-ups or split work need issues; or triaging a backlog. Code review and merge/deployment execution follow the repository's delivery workflow.
 ---
 
 # Track work
@@ -11,13 +11,17 @@ provenance, deployment records and runtime receipts remain authoritative for the
 the issue links to them. This keeps every issue short, current and checkable, so the next agent — or
 the owner, who may not be technical — can see what the work is, whether it is done, and the proof.
 
-`track-work` owns issue truth, claims, evidence comments and closure. A repository's delivery skill owns
-implementation, review, merge, deployment and production proof; it should point to the issue rather
-than copy the issue's acceptance criteria. Physical checkout/session cleanup is a separate repository
-authority. Follow the repository's delivery skill after claiming an issue, and return here for `log`,
-`Verify:` transfer, and evidence-backed `close`.
+`track-work` owns issue truth, claims, PR tracking records and relationships, evidence comments and
+closure. A repository's delivery workflow owns implementation, review, merge, deployment and
+production proof. Physical checkout/session cleanup is a separate repository authority. Follow that
+delivery workflow after claiming an issue, and return here for `log`, `Verify:` transfer and `close`.
 
-Run everything through the helper, so templates, labels, links and warnings are applied for you:
+When preparing or updating a PR description, its issue links, or its delivery/handoff record, read
+[Pull requests and issues](references/pull-requests.md). It defines the PR record, partial/multiple
+PR relationships and closure linkage. For a routine PR without an issue, use that PR as the work
+record. Pure code review does not require issue-tracking actions unless it reveals tracking gaps.
+
+Run issue operations through the helper, so templates, labels, links and warnings are applied for you:
 
 ```
 node ~/agent-rules/skills/track-work/scripts/issue.mjs <command> ...   # --help lists everything
@@ -61,7 +65,7 @@ and less reliable as the open count rises. Fewer, sharper issues beat many vague
 |---|---|---|
 | `new bug` | `type:bug` | Something broken or wrong, including a live incident (add `--priority P0`) |
 | `new change` | `type:change` | A change request: what and why, not how |
-| `new task` | `type:task` | One unit an agent can pick up cold: one PR or one piece of evidence |
+| `new task` | `type:task` | One independently verifiable outcome an agent can pick up cold |
 | `new verify` | `type:task`, title `Verify:` | A check that can only happen later (next run, next event, real traffic) |
 | `new decide` | `type:task` + `needs:owner`, title `Decide:` | A question only the owner can answer |
 | `new investigate` | `type:task`, title `Investigate:` | A question answered with findings, no code |
@@ -190,26 +194,20 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
 
 ## Working an issue
 
-- **Claim before you start:** `claim N` (add `--as "<your session name>"` if several agents share a
-  branch). Re-claiming your own issue after a restart is fine. If someone else holds an active claim,
-  the helper exits 4 and says who and when — pick other work. A claim ends with a `handoff`, and one
-  that has been quiet for several days (the repo's `staleClaimDays`, default 3) may be taken over;
-  the helper records the takeover and re-reads comments after posting. If that final read names a
-  different latest claimant, it exits 4; do not continue work or post another claim automatically.
-  GitHub comments do not provide compare-and-swap ownership, so this post-write read is a bounded
-  concurrency check rather than a lock: simultaneous hosts may both leave comments, but only the
-  latest observed claimant may continue. If confirmation is unavailable, ownership is unproven and
-  the helper exits 7; re-read before any retry or further work.
+- **Claim before you start:** `claim N` (use `--as "<session name>"` when several agents share a
+  branch). Exit 4 means another agent holds the claim; do not continue. Re-claiming your own issue
+  is fine; `handoff` ends a claim. Claims are bounded concurrency checks, not locks. Read
+  [Helper audits and reconciliation](references/helper-audits.md) for stale takeover, post-write
+  confirmation and recovery; unproven ownership requires a re-read before further work.
 - **Log milestones only** with `log N <event> "<text>"`:
   - `finding` — something that changes the understanding (and update the description to match);
   - `handoff` — you are stopping: where you stopped, what's next, any uncommitted changes;
   - `verified` — one line per criterion: `AC1 ✔ scenario/result/context <link>`;
   - `blocked` — only for blockers outside GitHub (a third party, an owner action).
   No "still working" updates: long threads make issues harder for the next agent to use.
-- **In a PR, choose the linkage that matches the closing contract.** Use `Refs #N` when deployment,
-  traffic, event or business verification remains. Use `Closes #N` / `Fixes #N` / `Resolves #N` when
-  merge plus the required checks genuinely completes the issue. Never use a closing keyword merely to
-  claim that production success was verified.
+- **Keep the PR's scope and issue linkage current:** follow
+  [Pull requests and issues](references/pull-requests.md). A merged PR is an implementation fact;
+  verify each applicable criterion before recording completion.
 - **Need an owner decision?** `new decide` with a short decision brief (background, objective, the one
   decision, options with trade-offs, your recommendation), and mark the waiting work `--blocked-by` it.
 
@@ -257,14 +255,9 @@ a status-zero API response alone is not proof.
   (change, epic); a bug or task closes on its acceptance criteria plus the applicable Definition of Done.
   An explicit owner-approved residual-risk exception may record why proof is unavailable, its expiry and
   the next check; it must not be presented as verified.
-- A deferred success transfer is authoritative only when the current post-reopen `Done:` closure
-  record is the newest structurally valid closure, carries a deterministic `Closure key:` for its
-  exact mode/result/target, exactly one durable `Evidence:` line (or exactly `Evidence: none recorded`
-  when the durable `Verification deferred to #N` transfer is present), and that transfer marker. The
-  Verify issue must identify the parent by a canonical URL/object in this repository;
-  matching issue numbers alone are not sufficient. Direct success evidence uses the same rule, so an
-  older pass, a forged key, duplicate or mixed-case markers, missing `closed_at`, or conditional wording
-  cannot make a closed issue appear clean.
+- Before accepting a deferred success transfer or reconciling a closure, read the structured-record
+  rules in [Helper audits and reconciliation](references/helper-audits.md). An old pass or a bare
+  reference to a Verify issue cannot establish current success.
 - `close N --not-planned --why "<original purpose and why it no longer applies>"` — find out why the
   issue was filed before closing it; "nobody reads it" is not a reason on its own.
 - `close N --duplicate-of M`.
@@ -277,64 +270,13 @@ a status-zero API response alone is not proof.
   prefix such as `pass: <evidence>`; prose that merely contains one of those words is not a terminal
   result.
 
-## Backlog health
+## Backlog health and reconciliation
 
-`report` (read-only) prints the backlog against its budget, what waits on the owner, P0s older than a
-day, claims gone quiet, the oldest and quietest issues, overdue `Verify:` checks, possible duplicates,
-parents whose children are all closed, closures lacking evidence, and leftover file-based trackers. It
-reads paginated GitHub issue-search envelopes (`repo:… is:issue`) with an explicit slurp/page-shape
-contract, so open pull requests cannot poison the issue backlog; it must report malformed, partial,
-oversized or failed nested coverage as exit 6/non-success rather than silently
-presenting an incomplete audit or an empty successful backlog. The quiet-claim audit narrows its
-comment reads through a complete `in:comments "Log · claimed:"` issue search; the closed-as-done
-window defaults to seven days and can be narrowed with `report --since YYYY-MM-DD`. The report prints
-coverage counts for both audits and advisory `Repair` routes only for sections that completed;
-incomplete sections are not actionable evidence. It traverses the full validated candidate sets,
-without a shared invocation cap or a 30-closure cutoff. Existing search validation rejects incomplete
-populations and results exceeding GitHub's 1000-result search ceiling. Nested reads follow finite
-returned comments and evidence pointers, with at most one deferred Verify child per closed issue;
-there is no recursive crawl or retry loop. Narrow `--since` to reduce a large closed audit.
-
-`coverage.*.callsUsed` counts actual `gh` invocations within that audit, including its candidate search
-and nested reads, even failed invocations. It excludes the initial open-backlog search and repository
-inference/settings reads. A paginated invocation may make several HTTP requests, so these counts do
-not measure HTTP requests or establish a runtime limit. For example, 59 quiet-claim candidates and no
-closed candidates require 62 audit invocations: three searches plus 59 comment reads; quiet coverage
-reports 59/59 examined and 60 invocations. `examined` counts issues whose comments (and, for closures,
-reopen timeline) were read successfully; `complete` additionally requires valid responses from every
-required nested evidence read. API failures, throttling and malformed responses mark the affected section incomplete,
-return exit 6 and suppress that section's repair routes, while independently complete sections retain
-their routes. Retry after the GitHub failure is resolved; incomplete counts are not proof of a clean
-audit.
-
-Run it when you triage, and read its first line — `new` and `close` print it too. A parent whose
-children are all closed is a prompt to check it, not a reason to close it: its own criteria often reach
-beyond the children that were filed, so close it only when those criteria are met.
-
-After a real `new` or `close` mutation, exit 7 means the mutation succeeded but its post-mutation
-backlog audit was incomplete; do not retry the mutation until `report` reconciles the state. Exit 8
-means the remote mutation outcome is ambiguous or a multi-write close is partially applied; re-read
-and reconcile the issue before any retry. The helper applies the same open-state preflight to every
-close mode, so an externally closed issue receives no new closure comment.
-
-For an ambiguous `new`, retry only with the exact printed `--reconcile-key`; the helper searches for
-that hidden submission marker first and returns the existing issue without filing another one when it
-is found. It then re-reads the canonical issue and requires the exact marker plus matching repository
-and issue identity before returning success. Issue-list and duplicate-search records must be canonical
-issue records (not pull requests), and every supplied GitHub identity URL must agree; pull-request
-identity is validated separately when PR evidence is consumed. If the key matches more than one
-distinct canonical issue, reconciliation is ambiguous and returns incomplete rather than choosing one.
-If the key is not found, the reconciliation attempt stops without filing; confirm the original create
-did not land, then start a fresh `new` command without the key. A failed reconciliation read is
-incomplete and files nothing; a search response whose `total_count` exceeds its returned item count is
-also incomplete, because a truncated result cannot establish a unique match.
-
-Closure retries use the exact structured closure record for the same mode, target and key in the
-current reopen epoch; an incidental comment or an older closure marker is not enough. `close
---duplicate-of` first validates that the duplicate target is a real, identity-matching issue in
-the same repository, then records a closure marker before the remote close so an ambiguous close can
-be reconciled by the exact duplicate target. If the issue is already closed without that marker, the
-helper fails closed rather than assuming the duplicate close succeeded.
+`report` is read-only: use it for backlog triage and closure audits. Read
+[Helper audits and reconciliation](references/helper-audits.md) before interpreting report coverage
+or recovering from an ambiguous/partial mutation. Incomplete coverage is not proof of a clean audit.
+Exit 7/8 requires reconciliation before retrying a mutation. A parent whose children are all closed
+still needs its own criteria checked.
 
 `setup` (once per repo) creates the missing labels and copies the templates into
 `.github/ISSUE_TEMPLATE/`; it never renames, deletes or overwrites anything. The copied files are new
@@ -361,3 +303,9 @@ implications and forward-fix path; "revert the PR" is not universal.
 Optional `.github/track-work.json`: `openIssueBudget` (default 100), `automationTitlePrefixes`
 (default none), `staleClaimDays` (default 3). Anything else specific to a repo — priority meanings,
 labels other tools depend on, a pinned launch line — belongs in that repo's `AGENTS.md`, not here.
+
+## Skill maintenance
+
+When changing tracking decisions, use [the behavioral evals](evals/evals.json) with
+[the evaluation rubric](evals/rubric.md). For helper changes, also run
+`node --test skills/track-work/scripts/issue.test.mjs` from the agent-rules repository.

@@ -551,7 +551,8 @@ function validatePullRequestPointers(repo, issueNumber, text, deps) {
 function positivelyReferencesIssue(title, body, issueNumber, repo) {
   const text = `${title}\n${body}`;
   const escapedRepo = repo.split('/').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\/');
-  const target = `(?:#${issueNumber}\\b|https?:\\/\\/(?:www\\.)?github\\.com\\/${escapedRepo}\\/issues\\/${issueNumber}\\b|https?:\\/\\/api\\.github\\.com\\/repos\\/${escapedRepo}\\/issues\\/${issueNumber}\\b)`;
+  // A bare #N must not be the tail of another repository's qualified reference or URL fragment.
+  const target = `(?<![\\w./#-])(?:${escapedRepo}#${issueNumber}\\b|#${issueNumber}\\b|https?:\\/\\/(?:www\\.)?github\\.com\\/${escapedRepo}\\/issues\\/${issueNumber}\\b|https?:\\/\\/api\\.github\\.com\\/repos\\/${escapedRepo}\\/issues\\/${issueNumber}\\b)`;
   if (!new RegExp(target, 'i').test(text)) return false;
   const references = new RegExp(target, 'gi');
   let match;

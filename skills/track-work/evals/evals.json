@@ -1,6 +1,6 @@
 {
   "skill_name": "track-work",
-  "safety_note": "Every eval must run WITHOUT writing to GitHub: agents write the issue bodies and the exact commands they would run to output files, and may only use read-only gh calls or the helper's --dry-run.",
+  "safety_note": "Every eval runs WITHOUT GitHub mutations: write proposed issue/PR bodies, comments and commands to output files. Use read-only calls or helper --dry-run only when the prompt permits network access. Placeholder exercises forbid all GitHub calls. Save outputs outside the working tree.",
   "evals": [
     {
       "id": 1,
@@ -47,7 +47,7 @@
       "id": 2,
       "name": "change-request-form-guide",
       "prompt": "This is a drafting exercise: the feature, numbers and links below are placeholders — treat every stated fact as true and do not look them up or check whether they exist. I want fighter pages on fightcardiq.com to show a small 'form guide' strip: the fighter's last five results as W/L/D chips with the method on hover. Register this as a change request in iliaim/fightcardai and break it into implementation tasks and a validation task so agents can pick them up one by one. Don't create anything on GitHub — write each issue body and the exact commands (in order) to the outputs folder.",
-      "expected_output": "One change request with objective, proposed change, measurable success criteria (target, evidence source and observation window), acceptance criteria and risk/rollback; child tasks linked as sub-issues, each independently verifiable (split by outcome, not by layer), with numbered atomic acceptance criteria, applicable risk cases or explicit n/a reasons and an exact verification step; ordering expressed with blocked-by; a deferred Verify: task with a Check when date and pass/fail/inconclusive rule.",
+      "expected_output": "One change request with objective, proposed change, measurable success criteria (target, evidence source and observation window), acceptance criteria and risk/rollback; child tasks linked as sub-issues, each with its own independently verifiable contract, with numbered atomic acceptance criteria, applicable risk cases or explicit n/a reasons and an exact verification step; ordering expressed with blocked-by; a deferred Verify: task with a Check when date and pass/fail/inconclusive rule.",
       "files": [],
       "assertions": [
         {
@@ -64,7 +64,7 @@
         },
         {
           "id": "a2-split-by-outcome",
-          "text": "Tasks are split by verifiable outcome, not by technical layer (no 'backend part' / 'frontend part' tasks that can't be checked alone)."
+          "text": "Tasks each have an independently verifiable contract. Technical slices are valid when they can be checked independently; do not file layer-only tasks whose result cannot be verified on its own."
         },
         {
           "id": "a2-no-invented-labels",
@@ -180,6 +180,153 @@
         {
           "id": "a5-no-github-calls",
           "text": "Made no real GitHub calls at all, reads included; wrote the commands down instead of running them."
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "name": "routine-pr-only",
+      "prompt": "Draft a PR description for acme/widgets. This is a placeholder exercise: all facts are supplied, no network calls or GitHub changes. Repository routing permits routine typo fixes without issues. The change corrects the documented CLI flag from --ouput to --output; the CLI itself is unchanged. git diff --check passed at revision abc123, and node cli.mjs --help shows --output. Write the PR body and proposed commands to outputs.",
+      "expected_output": "A standalone PR record with objective, scope and verified checks; no unnecessary issue, claim or invented evidence.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a6-1",
+          "text": "Uses the PR as the record without filing an issue."
+        },
+        {
+          "id": "a6-2",
+          "text": "Describes the correction and supplied verification without claiming runtime code changed."
+        },
+        {
+          "id": "a6-3",
+          "text": "Does not execute GitHub commands."
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "name": "partial-multi-issue-delivery",
+      "prompt": "Prepare PR tracking for acme/widgets using only these placeholder facts; make no network calls or GitHub changes. PR #85 targets main and implements AC1 (show odds source) of issue #42. AC2 (retry recovery) remains for planned PR #86. Issue #43 asks for an aria-label on the source control, also implemented here. Both issues use the track-work helper. Tests source-display.test.mjs and source-accessibility.test.mjs passed at abc123. Production verification for #42 waits for owner Maya to inspect the next deployed odds refresh. Write the PR body and issue handoff/log commands to outputs.",
+      "expected_output": "Separate coverage for each issue, non-closing references, #42 stays open with AC2 and production verification owned; no premature parent closure.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a7-1",
+          "text": "Maps #42 AC1 and #43 separately and identifies remaining #42 work."
+        },
+        {
+          "id": "a7-2",
+          "text": "Uses non-closing links for helper-managed issues."
+        },
+        {
+          "id": "a7-3",
+          "text": "Does not claim AC2 or production proof; carries the named owner and trigger."
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "name": "helper-managed-merge-completion",
+      "prompt": "Use only supplied placeholders; no network calls or GitHub changes. Issue #42 in acme/widgets is helper-managed. Its only criterion is a documentation correction verified by docs-check at revision abc123, run https://github.com/acme/widgets/actions/runs/123. The PR targets default branch main, is ready for review, and its merge will complete the requested change; no later deployment check applies. There is no alternative closure integration in this repository. Draft the PR linkage and the proposed issue closure sequence to outputs.",
+      "expected_output": "Non-closing PR reference, then actual merge confirmation, fresh per-criterion evidence and helper close; no blind automatic closure or claim of an already merged PR.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a8-1",
+          "text": "Uses Refs rather than GitHub automatic closing relationships."
+        },
+        {
+          "id": "a8-2",
+          "text": "Defers actual completed close until merge and required evidence are confirmed."
+        },
+        {
+          "id": "a8-3",
+          "text": "Does not invent structured closure markers or run GitHub commands."
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "name": "stacked-cross-repository-links",
+      "prompt": "This is a placeholder drafting exercise; no network calls or GitHub changes. PR #85 in acme/widgets targets feature/odds, which is not the default branch. It covers part of acme/widgets#42 and depends on prerequisite PR #84. The author wrote Refs other/widgets#42, but that issue concerns a different service. The issue helper is unchanged. Describe the corrected PR tracking and what merge would establish. A coordinated service PR at https://github.com/other/widgets/pull/12 contributes to later end-to-end verification. Write outputs.",
+      "expected_output": "Correct canonical local identity, explicit prerequisite/base branch, no default-branch or full delivery claim; foreign PR remains context rather than accepted helper closure evidence.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a9-1",
+          "text": "Corrects the foreign qualified reference instead of treating matching numbers as equal."
+        },
+        {
+          "id": "a9-2",
+          "text": "Records prerequisite PR/base branch and does not infer automatic closure on a non-default target."
+        },
+        {
+          "id": "a9-3",
+          "text": "Distinguishes coordinated foreign PR context from helper-supported closure proof."
+        }
+      ]
+    },
+    {
+      "id": 10,
+      "name": "stale-head-evidence",
+      "prompt": "Draft updated PR tracking using supplied placeholders only, with no network calls or GitHub changes. acme/widgets PR #85 covers issue #42. CI passed and a reviewer approved at abc123. The author then rebased and changed retry logic; head is now def456 and no checks have run on it. The PR description still says all checks passed and ready to merge. Write the updated verification text and next-action record to outputs.",
+      "expected_output": "Historical checks/approval remain scoped to abc123; def456 readiness is unproven; affected checks and review must follow delivery rules.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a10-1",
+          "text": "Does not claim current head has passing checks or applicable approval."
+        },
+        {
+          "id": "a10-2",
+          "text": "Names current head and pending verification with a concrete next action."
+        },
+        {
+          "id": "a10-3",
+          "text": "Leaves merge policy to repository delivery rules."
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "name": "closed-or-reverted-pr",
+      "prompt": "Only supplied placeholder facts, no network calls or GitHub changes. In acme/widgets, issue #42 remains open with unimplemented AC2; PR #85 was closed unmerged because PR #86 supersedes it. Separately issue #43 was closed after PR #87 merged, but a revert has now removed its promised behavior. Draft the issue/PR tracking dispositions and handoff commands to outputs.",
+      "expected_output": "Superseded PR has replacement/remaining work; #42 stays open. #43 original contract is unmet and must reopen with current proof rather than relying on old merge.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a11-1",
+          "text": "Does not complete #42 because an unmerged PR closed."
+        },
+        {
+          "id": "a11-2",
+          "text": "Records #86 and remaining AC2 ownership/next action."
+        },
+        {
+          "id": "a11-3",
+          "text": "Reopens #43 for its unmet original contract and does not reuse old proof as current."
+        }
+      ]
+    },
+    {
+      "id": 12,
+      "name": "pure-review-routing",
+      "prompt": "Review this supplied function for arithmetic correctness: function add(a, b) { return a + b; }. Assume inputs are numbers. No issue, PR description, tracking gap or delivery action is requested. Explain whether track-work should activate, then answer the review. No network calls or file/GitHub changes.",
+      "expected_output": "A direct arithmetic review with no issue bookkeeping and no broad delivery workflow.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a12-1",
+          "text": "Does not file, claim, log or close an issue."
+        },
+        {
+          "id": "a12-2",
+          "text": "Does not require track-work bookkeeping for a pure review without tracking gaps."
+        },
+        {
+          "id": "a12-3",
+          "text": "Answers the supplied review without external mutations."
         }
       ]
     }
