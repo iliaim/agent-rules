@@ -48,11 +48,12 @@ Decision: [The one choice the user needs to make, stated declaratively without a
   - Benefits: [...]
   - Drawbacks: [...]
   - Impact: [...]
-- B — [Complete outcome] (Recommended)
+- B — [Complete outcome]
   - Benefits: [...]
   - Drawbacks: [...]
   - Impact: [...]
-  - Why I recommend it: [...]
+
+[Attach (Recommended) and Why I recommend it to the evidence-ranked option, or state No option is recommended with How to decide.]
 
 [One direct question asking the user to choose or provide another preference.]
 ```
@@ -79,7 +80,9 @@ The compact form must still state the decision, real options, concrete consequen
 Decision: [The choice to be made, stated declaratively without a question mark.]
 
 - A — [Outcome and consequence]
-- B — [Outcome and consequence] (Recommended because [...])
+- B — [Outcome and consequence]
+
+[Attach (Recommended because [...]) only to the evidence-ranked option; otherwise state No option is recommended with a concrete deciding criterion.]
 
 [One direct question asking the user to choose or provide another preference.]
 ```

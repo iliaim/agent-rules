@@ -37,3 +37,11 @@ reference; information, confirmation and researched no-question cases should not
 Score the produced question/payload, not a paraphrase of the skill. The native-adaptation case writes
 a proposed payload only; never send an evaluation question to the real user. Keep outputs outside the
 repository and disclose batches that share agent context.
+
+For material form/routing changes, keep discriminating comparisons in separate fresh contexts and
+record revision/resource hashes, fixture, client/model when known, raw output, actual reads/actions
+and grades with artifact pointers. Use unavailable for unmeasured timing/tokens. Test installed
+activation separately from execution with a supplied path; the engineering rule intentionally loads
+this skill before agent-authored questions, including research that avoids an unnecessary question.
+A researched no-question result is therefore not by itself a negative activation case. Include
+cross-skill owner-decision work when changing the tracking/question boundary.

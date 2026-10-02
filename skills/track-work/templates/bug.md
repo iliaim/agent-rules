@@ -17,7 +17,7 @@ required: ["What is wrong", "Expected", "Impact", "Acceptance criteria", "Verifi
 
 ## Evidence
 Checked by me: <time (UTC), exact page/command, and what I saw — or "Not reproduced by me">
-<links to the page / log / run / screenshot; steps to reproduce if known>
+<material environment/version, inputs and ordered reproduction steps when known; observed frequency if intermittent; links to retained page/log/run/screenshot evidence. Mark unavailable details unverified; omit irrelevant fields>
 
 ## Epistemic status (only if applicable)
 Verified: <fact, source and observation time>
@@ -26,11 +26,11 @@ Open: <question or blocker and resolution trigger>
 Evidence limits: <what the current evidence cannot establish>
 
 ## Root cause
-<trigger · enabling condition · systemic gap — "unknown yet" is fine when filing>
+<supported cause and source; "unknown yet" is fine when filing. Expand trigger/enabling condition/systemic gap only when useful>
 
 ## Acceptance criteria
-- [ ] AC1: Given <material precondition/input and scope>, when <actor/action>, then <one observable result> meets <threshold/pass rule>.
-- [ ] AC2: <applicable negative, boundary, permission, state, retry, accessibility or recovery case — or n/a with a reason>
+- [ ] AC1: <one atomic observable claim with material input/scope and a pass rule; use plain prose or Given/When/Then>.
+- [ ] AC2: <additional applicable risk criterion; remove this example if none applies and record excluded cases with a reason under Out of scope>
 - [ ] AC3: A regression check reproduces the reported failure or precise contract violation on the pre-fix revision and passes on the fix (or: why this is infeasible and the alternative proof)
 
 ## Verification
@@ -44,4 +44,4 @@ Communication: <who was informed and when>
 Recovery proof: <deployment/runtime receipt and follow-up>
 
 ## Out of scope
-<what the fix must not touch>
+<what the fix must not touch; inapplicable risk cases and why>
