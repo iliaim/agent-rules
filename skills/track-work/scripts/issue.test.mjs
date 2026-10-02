@@ -3624,3 +3624,160 @@ for (const { name, argv } of usageCases) {
     assert.match(stderr.text(), MSG_SHAPE);
   });
 }
+
+// Issue18: exact canonical evidence text (5961242537); only repository identity is
+// adapted at replay time. The rejected full Verify draft was not found in the
+// available temp archives; its instruction/outcome witnesses below are synthetic.
+const ISSUE18_EVIDENCE = `Log · verified: AC1 ✔ Bounded presentation admission checked against delivered classifier and negative/mixed contract cases: NONE retains selected local/canonical proof without mandatory Preview/backend/Actions/screenshot/person wait; no-CI until billing plus explicit human reopening and exceptional full-oracle owner decision preserved. Actual main-policy R6 selected gate completed 43/43; delivered https://github.com/iliaim/fightcardai/pull/10990 .
+AC2 ✔ Runtime/mixed/trust-boundary and actual generated-producer-output admission checked; exact intake validation identity plus local POST behavior, real declared Keychain consumer/value-free capability implementation and autonomous safe provisioning/reuse/incident-repair mechanisms inspected. Actual standard db5 consumer run f736870b passed eight services; separate canonical proof6aeb4f binds21f8/afc3974c and18browserGET. Native earlier genuine rotation exec-49b6eeee/turn01a0f929 exit0 stored-and-roundtrip-verified and active token, while source-bound lifecycle tests cover native crash/lock/delayed-provider/secret containment. Successful historical boolean diagnostic a705f5 proves supported metadata/GET capability, not masked deployed config or hosted completion. No claim that bespoke earlier rotation executed later native command, no independent old-secret rejection probe, live POST, cookie export, universal historical non-disclosure or manufactured new incident. Actual failures retained and Preview-pin repair separately verified. Delivered https://github.com/iliaim/fightcardai/pull/10990 and https://github.com/iliaim/fightcardai/pull/11012 .
+AC3 ✔ Renderer/test/cache path alone and rebase wording no longer force high-blast-radius review; effectful binding/template/native-loader/mixed cases and actual semantic conflicts retain review. Immutable21f8 classifier plus actual selected43/23 gate logs checked; delivered https://github.com/iliaim/fightcardai/pull/10990 .
+AC4 ✔ Exact unchanged candidate/relevant-input handoff admission checked; changed candidate, policy or input refuses reused cold evidence. Cold-review-evidence negative/positive contract tests exercised in passed43-command gate; delivered https://github.com/iliaim/fightcardai/pull/10990 .
+AC5 ✔ Sole authorized owner/no coordinator ACK and bounded reversible PR-only/plan-free path checked, with material policy/tooling tracked; guidance contract tests passed and owners delivered canonical f1b7/5b0886 and21f8/afc3974c independently. Delivered https://github.com/iliaim/fightcardai/pull/10990 and https://github.com/iliaim/fightcardai/pull/11012 .
+AC6 ✔ Final-content cache identity tests checked stable unchanged bytes, generated-index/CSS invalidation and no HTML-only churn or literal token edits. Actual canonical public/assets verification passed1893 main-policy checks and retained current asset identity; private-data/cache boundaries retained. Delivered https://github.com/iliaim/fightcardai/pull/10990 .
+AC7 ✔ Exact validated contained candidate reuse checked without rebuild; source/environment/output/scope/expiry/failure/symlink mismatches refuse. Selected candidate-output receipt suite passed in normal gate; delivered https://github.com/iliaim/fightcardai/pull/10990 .
+AC8 ✔ Fresh read-only agreement audit checked owning ADRs/skills/AGENTS/runbook/executable/eval correspondence; ROOT matched current immutable four source fingerprints and current answer/grade hashes. All13 current declared cases pass with honest retained solver/separate grader histories; source reviews and normal43/23 gates plus exact FULL8/separate canonical25/18GET receipts verified. No concrete guidance contradiction found. PR11000 internal cleanup14checks passed; delivered https://github.com/iliaim/fightcardai/pull/10990 , https://github.com/iliaim/fightcardai/pull/11000 and https://github.com/iliaim/fightcardai/pull/11012 .`;
+const ISSUE18_PR_CLAUSE = 'This PR does not close the all-eight issue. Verify #99 retains the five future eligible UI delivery samples; the existing original-decision investigation remains separately owned in #7.';
+const ISSUE18_VERIFY = `## What to confirm
+AC1 and AC2 for #7. Close only after five samples have canonical live proof.
+
+## Check when
+After the fifth eligible delivery, or leave open with fewer samples.
+
+## How to check
+Open https://example.com/delivery and compare five timestamped samples. Pass requires five samples at or below 15 minutes; the check fails if a sample exceeds 15 minutes; missing timestamps or fewer samples is inconclusive.
+`;
+
+function issue18NoWrites(gh) {
+  assert.ok(gh.calls.every((args) => args[0] === 'api' && !args.includes('-X')),
+    'fixture replay must make only fake GitHub reads');
+}
+
+test('issue18 linkage: same-line relationship clauses retain explicit target exclusions', async (t) => {
+  for (const [body, accepted] of [
+    [`Refs #7. ${ISSUE18_PR_CLAUSE}`, true],
+    [`${ISSUE18_PR_CLAUSE} Refs #7`, true],
+    ['Does not address #8; Refs #7', true],
+    ['Refs #7; this PR does not address #7', false],
+    ['This PR does not address #7. Refs #7', false],
+    ['Refs #7 but does not address it', false],
+    ['Does not close #7', false],
+  ]) await t.test(body, async () => {
+    const { deps } = closeDeps({ issueBody: CLOSE_BODY, comments: [{
+      body: `Log · verified: AC1 ✔ scenario passed https://x/1
+AC2 ✔ regression passed https://github.com/${REPO}/pull/12`,
+    }] });
+    const gh = deps.gh;
+    deps.gh = (args, opts) => args[1] === `repos/${REPO}/pulls/12`
+      ? okPrJson(12, { title: 'Deliver the fix', body, merged_at: '2026-09-25T11:00:00Z' }) : gh(args, opts);
+    assert.equal(await run(['close', '7', '--done', 'shipped', '--dry-run', '--repo', REPO], deps), accepted ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE);
+    issue18NoWrites(gh);
+  });
+});
+
+test('issue18 evidence: observed negative-test results and scoped limits retain proof gaps', async (t) => {
+  const exactLines = ISSUE18_EVIDENCE.replace(/^Log · verified: /, '').split('\n');
+  const cases = [
+    // Exact AC7 recovery witness: issuecomment-5961328463.
+    ["AC7 ✔ Validated contained candidate reuse passed; source/environment/output/scope/expiry/failure-state/symlink mismatch refusals passed the selected receipt suite. https://github.com/iliaim/fightcardai/pull/10990".replace(/AC7 ✔/, 'AC1 ✔').replaceAll('iliaim/fightcardai', REPO), true],
+    // Exact AC7 recovery witness: issuecomment-5961333211.
+    ["AC7 ✔ Exact validated contained candidate reuse passed; invalid source/environment/output/scope/expiry/state/symlink refusal fixtures passed the selected receipt suite. https://github.com/iliaim/fightcardai/pull/10990".replace(/AC7 ✔/, 'AC1 ✔').replaceAll('iliaim/fightcardai', REPO), true],
+    ...exactLines.map((line) => [line.replace(/AC\d+ ✔/, 'AC1 ✔').replaceAll('iliaim/fightcardai', REPO), true]),
+    ['AC1 ✔ Missing-token refusal fixtures passed; evidence limits: no live POST claim. https://x/proof', true],
+    ...['failed', 'pending', 'blocked', 'inconclusive'].map((result) => [`AC1 ✔ Regression passed; Evidence limits: required acceptance proof ${result}. https://x/proof`, false]),
+    ["AC1 ✔ Regression passed; Evidence limits: required acceptance proof didn't pass. https://x/proof", false],
+    ['AC1 ✔ Regression passed; Evidence limits: required acceptance proof would pass. https://x/proof', false],
+    ['AC1 ✔ Regression passed; Evidence limits: regression failed. https://x/proof', false],
+    ['AC1 ✔ Regression passed; No claim that live regression passed without proof. https://x/proof', false],
+    ['AC1 ✔ Regression passed; required acceptance proof missing. https://x/proof', false],
+    ['AC1 ✔ Regression passed; evidence limits: required acceptance proof missing. https://x/proof', false],
+    ['AC1 ✔ Regression passed; No claim that required acceptance proof was observed. https://x/proof', false],
+    ['AC1 ✔ Missing-token refusal fixtures failed. https://x/proof', false],
+    ['AC1 ✔ Regression passed; live check blocked by auth. https://x/proof', false],
+    ['AC1 ✔ Regression passed only when auth was bypassed. https://x/proof', false],
+    ['AC1 ✔ Regression should pass. https://x/proof', false],
+    ['AC1 ✔ Regression unobserved. https://x/proof', false],
+    ['AC1 ✔ Regression not passed. https://x/proof', false],
+    ['AC1 ✔ Regression passed without required proof. https://x/proof', false],
+    ['AC1 ✔ Missing-token conditional refusal fixtures passed. https://x/proof', false],
+    ["AC1 ✔ Regression didn't pass. https://x/proof", false],
+    ['AC1 ✔ Regression not independently checked on the exact candidate and environment passed. https://x/proof', false],
+  ];
+  for (const [line, accepted] of cases) await t.test(line.slice(0, 110), async () => {
+    const { deps } = closeDeps({ issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n', comments: [{ body: `Log · verified: ${line}` }] });
+    const gh = deps.gh;
+    deps.gh = (args, opts) => /\/pulls\/\d+$/.test(args[1])
+      ? okPrJson(Number(args[1].split('/').at(-1)), { title: 'Fix #7', body: 'Refs #7', merged_at: '2026-09-25T11:00:00Z' }) : gh(args, opts);
+    assert.equal(await run(['close', '7', '--done', 'shipped', '--dry-run', '--repo', REPO], deps), accepted ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE);
+    issue18NoWrites(gh);
+  });
+});
+
+test('issue18 Verify: instruction modality and fails across close, reconciliation and report', async (t) => {
+  const cases = [
+    [ISSUE18_VERIFY.replace('AC1 and AC2 for #7.', 'The odds page loads correctly for #7.'), true, { success: true }],
+    [ISSUE18_VERIFY.replace('AC1 and AC2 for #7. Close only after five samples have canonical live proof.', 'Scope #7. Close only after odds page loads correctly only if cache is warm.'), false, { success: true }],
+    [ISSUE18_VERIFY.replace('AC1 and AC2 for #7. Close only after five samples have canonical live proof.', 'Scope #7. Close only after odds page loads correctly.'), false, { success: true }],
+    [ISSUE18_VERIFY, true],
+    [ISSUE18_VERIFY.replace(' Close only after five samples have canonical live proof.', ''), true],
+    [ISSUE18_VERIFY.replace('the check fails', 'the check fail'), true],
+    [ISSUE18_VERIFY.replace('AC1 and AC2 for #7.', 'Close only after AC1 and AC2 for #7 only if the page loads.'), false],
+    [ISSUE18_VERIFY.replace('AC1 and AC2 for #7.', '\nClose only after AC1 and AC2 for #7 only if the page loads.'), false],
+    [ISSUE18_VERIFY.replace('AC1 and AC2 for #7.', 'Scope #7.').replace('five samples have canonical live proof', 'AC1 and AC2 are observed'), false],
+    [ISSUE18_VERIFY.replace('AC1 and AC2', 'AC1 and AC99'), false],
+    [ISSUE18_VERIFY.replace('AC1 and AC2 for #7.', 'AC1 and AC2 for #7 only if the page loads.'), false],
+    [ISSUE18_VERIFY.replace('the check fails if a sample exceeds 15 minutes', 'a sample above 15 minutes needs investigation'), false],
+  ];
+  for (const [body, accepted, options = {}] of cases) for (const mode of ['close', 'reconcile', 'report']) await t.test(`${mode}: ${cases.findIndex((c) => c[0] === body)}`, async () => {
+    const done = 'shipped';
+    const parentBody = options.success ? `${CLOSE_BODY}\n## Success criteria\nThe odds page loads correctly.\n` : CLOSE_BODY;
+    const verified = options.success ? [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-23T10:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` }] : [];
+    const key = createHash('sha256').update(`${REPO}\0${7}\0done:${done}\0success:\0deferred:99`).digest('hex').slice(0, 16);
+    const closure = { body: `Done: ${done}
+Evidence: ${options.success ? 'observed proof https://x/proof' : 'none recorded'}
+Verification deferred to #99
+Closure key: ${key}`, created_at: '2026-09-25T11:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-9` };
+    const verify = { number: 99, state: 'open', title: 'Verify: latency samples', labels: [], body, parent: { number: 7, html_url: `https://github.com/${REPO}/issues/7` } };
+    if (mode === 'report') {
+      const { deps, stdout } = reportDeps({ closed: [{ number: 7, title: 'Delivered fix', labels: [{ name: 'type:bug' }], body: parentBody }] });
+      closure.created_at = '2026-09-23T11:00:00Z';
+      const baseGh = deps.gh;
+      const gh = routerGh([
+        [(a) => a[1] === `repos/${REPO}/issues/99`, okJson(verify)],
+        [(a) => a[1].endsWith('/comments'), okJson([...verified, closure])],
+        [() => true, (a, o) => baseGh(a, o)],
+      ]);
+      deps.gh = gh;
+      assert.equal(await run(['report', '--repo', REPO, '--json'], deps), accepted ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE, stdout.text());
+      issue18NoWrites(gh);
+    } else {
+      const { deps, stdout } = closeDeps({ issueBody: parentBody, deferredIssue: verify, issueState: mode === 'reconcile' ? 'closed' : 'open', comments: mode === 'reconcile' ? [...verified, closure] : verified });
+      assert.equal(await run(['close', '7', '--done', done, '--deferred-to', '99', '--dry-run', '--repo', REPO], deps), accepted ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE, stdout.text());
+      issue18NoWrites(deps.gh);
+    }
+  });
+});
+
+
+test('issue18 replay: canonical eight-result proof closes and reports through fake reads only', async () => {
+  // Simulated state transition; no live operation on already-closed FightCard10837.
+  const body = `## Acceptance criteria\n${Array.from({ length: 8 }, (_, i) => `- [ ] AC${i + 1}: observed criterion`).join('\n')}\n`;
+  const comments = [{ body: ISSUE18_EVIDENCE.replaceAll('iliaim/fightcardai', REPO), created_at: '2026-09-23T10:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` }];
+  const { deps } = closeDeps({ issueBody: body, comments });
+  const baseGh = deps.gh;
+  const prRoute = [(args) => /\/pulls\/\d+$/.test(args[1]), (args) => okPrJson(Number(args[1].split('/').at(-1)), {
+    title: 'Deliver scoped implementation', body: `Refs #7. ${ISSUE18_PR_CLAUSE}`, merged_at: '2026-09-23T09:00:00Z',
+  })];
+  const gh = routerGh([prRoute, [() => true, (a, o) => baseGh(a, o)]]);
+  deps.gh = gh;
+  assert.equal(await run(['close', '7', '--done', 'shipped', '--dry-run', '--repo', REPO], deps), EXIT_CODES.OK);
+  issue18NoWrites(gh);
+  const key = createHash('sha256').update(`${REPO}\0${7}\0done:shipped\0success:\0deferred:`).digest('hex').slice(0, 16);
+  comments.push({ body: `Done: shipped\nEvidence: retained observation https://example.com/proof\nClosure key: ${key}`, created_at: '2026-09-23T11:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-2` });
+  const report = reportDeps({ closed: [{ number: 7, title: 'Delivered implementation', labels: [{ name: 'type:bug' }], body }] });
+  const reportGh = report.deps.gh;
+  report.deps.gh = routerGh([prRoute, [(a) => a[1].endsWith('/comments'), okJson(comments)], [() => true, (a, o) => reportGh(a, o)]]);
+  assert.equal(await run(['report', '--repo', REPO, '--json'], report.deps), EXIT_CODES.OK, report.stdout.text());
+  assert.deepEqual(JSON.parse(report.stdout.text()).closedWithMissingEvidence, []);
+  assert.deepEqual(JSON.parse(report.stdout.text()).evidenceThatDoesNotBelong, []);
+  issue18NoWrites(report.deps.gh);
+});

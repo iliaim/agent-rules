@@ -558,7 +558,7 @@ function positivelyReferencesIssue(title, body, issueNumber, repo) {
   let match;
   while ((match = references.exec(text))) {
     const lineStart = text.lastIndexOf('\n', match.index - 1) + 1;
-    const beforeOnLine = text.slice(lineStart, match.index);
+    const beforeOnLine = text.slice(lineStart, match.index).split(/[.;]\s+/).at(-1);
     const lineEnd = text.indexOf('\n', match.index);
     const afterOnLine = text.slice(match.index + match[0].length, lineEnd === -1 ? text.length : lineEnd);
     if (/\b(?:unrelated(?:\s+to)?|does\s+not|doesn't|do\s+not|did(?:n't| not)|won(?:'t| not)|would(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|not)\b/i.test(beforeOnLine)
@@ -1013,9 +1013,41 @@ function hasEvidenceContext(line) {
 }
 
 function hasPositiveEvidenceContext(line) {
-  return hasEvidenceContext(line)
-    && !hasUnsupportedResultModality(line)
-    && !/\b(?:fail(?:ed|ure|ing|s)?|inconclusive|no|not|without|missing|error|broken|blocked)\b/i.test(String(line));
+  // Test subjects and separately stated scope limits are not failed observations.
+  // Keep proof gaps fatal even alongside a pass or inside an evidence-limit sentence.
+  const text = String(line).replace(/https?:\/\/\S+/gi, ' ');
+  if (/\b(?:required|acceptance)\b[^.;]*\b(?:missing|unobserved|unverified|no|not|without)\b|\b(?:no|not|without)\b[^.;]*\b(?:required|acceptance)\s+(?:proof|evidence)\b/i.test(text)) return false;
+  const incomplete = /\b(?:fail(?:ed|ure|ing|s)?|inconclusive|missing|error|broken|blocked|unobserved|unverified|unconfirmed|unchecked|pending|unknown)\b/i;
+  const negatedObservation = /\b(?:no|not|without)\s+(?:(?!(?:and|but|with)\b)[\w/-]+\s+)*(?:pass(?:ed|es)?|checked|observed|verified|confirmed|loaded|rendered|matched|proof|evidence|verification|success|data|samples|traffic|results?)\b/i;
+  const scoped = text
+    .split(/[.;]\s+/)
+    .filter((clause) => !(/^\s*(?:No claim\b|Evidence limits?:)/i.test(clause)
+      && !hasEvidenceContext(clause)
+      && !/\b(?:required|acceptance|AC\d+)\b/i.test(clause)
+      && !incomplete.test(clause) && !negatedObservation.test(clause)))
+    .join('; ');
+  if (hasUnsupportedResultModality(scoped)) return false;
+  const result = scoped
+    // A negative scenario before a passing test result describes the test's subject.
+    .replace(/\b(?:missing|blocked|broken|error|failure)[\w\s,/-]*?\b(?:tests?|fixtures?|cases|suite)\b\s+(?:passed|checked)\b/gi, 'refusal tests passed')
+    .replace(/\bfailure(?=[-/]state\b|\/symlink\b)/gi, 'scenario')
+    .replace(/\b(?:actual|historical|earlier)\s+failures\s+(?:retained|recorded)\b/gi, 'historical observations retained');
+  return hasEvidenceContext(result)
+    && !/\b(?:didn't|doesn't|don't|isn't|aren't|wasn't|weren't|couldn't|shouldn't|hasn't|haven't|cannot|can't|unable)\b/i.test(result)
+    && !incomplete.test(result)
+    // Negation must qualify the observation or its proof, rather than a behavior
+    // such as "without rebuild" or "no longer force review".
+    && !negatedObservation.test(result);
+}
+
+function deferredTargetText(text) {
+  const value = String(text || '');
+  return value.replace(/[.;\n]\s*Close only after\b[^.;\n]*/gi, (instruction) => {
+    const condition = instruction.replace(/^[.;\n]\s*Close only after\b/i, '');
+    // A separate instruction cannot supply AC coverage or a success target.
+    // Keep unknown ACs and additional target conditions visible to the validators.
+    return !/\bAC\d+\b/i.test(instruction) && !hasUnsupportedResultModality(condition) ? '.' : instruction;
+  });
 }
 
 function hasUnsupportedResultModality(text) {
@@ -1213,7 +1245,7 @@ function isValidDeferredVerify(issue, repo, parentNumber, successText, missingAC
   for (const heading of ['What to confirm', 'Check when', 'How to check']) {
     if (isEmptyOrPlaceholder(sections[heading])) return false;
   }
-  const whatToConfirm = sections['What to confirm'];
+  const whatToConfirm = deferredTargetText(sections['What to confirm']);
   const referencedACs = [...String(whatToConfirm || '').matchAll(/\bAC(\d+)\b/gi)].map((match) => match[1]);
   if (referencedACs.some((ac) => !missingACs.includes(ac))) return false;
   if (hasUnsupportedResultModality(whatToConfirm)) return false;
@@ -1223,7 +1255,7 @@ function isValidDeferredVerify(issue, repo, parentNumber, successText, missingAC
     return false;
   }
   if (!/\bpass(?:ed)?\b/i.test(sections['How to check'])
-    || !/\bfail(?:ed)?\b/i.test(sections['How to check'])
+    || !/\bfail(?:ed|s)?\b/i.test(sections['How to check'])
     || !/\binconclusive\b/i.test(sections['How to check'])) return false;
   if (!hasConcreteCheckInstruction(sections['How to check'])) return false;
   return new RegExp(`(?:#${parentNumber}(?:\\D|$)|/issues/${parentNumber}(?:\\D|$))`).test(body);
@@ -1234,7 +1266,7 @@ function isValidDeferredClosureTarget(issue, repo, parentNumber, parentIssue, mi
   if (!deferredParentMatches(issue, repo, parentNumber)) return false;
   const sections = parseSections(issue.body || '');
   if (['What to confirm', 'Check when', 'How to check'].some((heading) => isEmptyOrPlaceholder(sections[heading]))) return false;
-  const whatToConfirm = sections['What to confirm'] || '';
+  const whatToConfirm = deferredTargetText(sections['What to confirm']);
   const parentSections = parseSections(parentIssue?.body || '');
   const parentSuccess = parentSections['Success criteria'];
   const { numbers: parentACs } = parseAcceptanceCriteria(parentIssue?.body || '');
@@ -1247,7 +1279,7 @@ function isValidDeferredClosureTarget(issue, repo, parentNumber, parentIssue, mi
   } else return false;
   const howToCheck = sections['How to check'] || '';
   if (!/\bpass(?:ed)?\b/i.test(howToCheck)
-    || !/\bfail(?:ed)?\b/i.test(howToCheck)
+    || !/\bfail(?:ed|s)?\b/i.test(howToCheck)
     || !/\binconclusive\b/i.test(howToCheck)
     || !hasConcreteCheckInstruction(howToCheck)) return false;
   return new RegExp(`(?:#${parentNumber}(?:\\D|$)|/issues/${parentNumber}(?:\\D|$))`).test(issue.body || '');
@@ -1839,7 +1871,7 @@ function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, h
   for (const heading of ['What to confirm', 'Check when', 'How to check']) {
     if (isEmptyOrPlaceholder(sections[heading])) problems.push(`'${heading}' is missing or still a placeholder`);
   }
-  const whatToConfirm = sections['What to confirm'] || '';
+  const whatToConfirm = deferredTargetText(sections['What to confirm']);
   const referencedACs = [...whatToConfirm.matchAll(/\bAC(\d+)\b/gi)].map((match) => match[1]);
   if (referencedACs.some((ac) => !requiredACs.includes(ac)) || hasUnsupportedResultModality(whatToConfirm)) {
     problems.push("'What to confirm' names an unknown or conditional acceptance target");
@@ -1848,13 +1880,13 @@ function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, h
     problems.push(`'What to confirm' does not identify every missing criterion (expected ${missingACs.map((ac) => `AC${ac}`).join(', ')})`);
   }
   if (!missingACs.length && hasSuccessSection) {
-    const whatToConfirm = sections['What to confirm'] || '';
+    const whatToConfirm = deferredTargetText(sections['What to confirm']);
     if (!hasConcreteDeferredTarget(whatToConfirm, parentNumber, parentSuccessText)) {
       problems.push("'What to confirm' does not identify the concrete deferred success target");
     }
   }
   if (!/\bpass(?:ed)?\b/i.test(sections['How to check'] || '')
-    || !/\bfail(?:ed)?\b/i.test(sections['How to check'] || '')
+    || !/\bfail(?:ed|s)?\b/i.test(sections['How to check'] || '')
     || !/\binconclusive\b/i.test(sections['How to check'] || '')) {
     problems.push("'How to check' must define pass, fail and inconclusive outcomes");
   }
