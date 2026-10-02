@@ -122,7 +122,7 @@ function shJoin(args) {
 }
 
 function printDryRun(deps, commandArrays) {
-  print(deps.stdout, 'issue.mjs: --dry-run, nothing was written. These commands would run:');
+  print(deps.stdout, 'issue.mjs: --dry-run, no GitHub writes. These commands would run:');
   for (const args of commandArrays) print(deps.stdout, `  gh ${shJoin(args)}`);
 }
 
@@ -1539,7 +1539,7 @@ function cmdNew(args, flags, deps) {
     print(deps.stdout, msg('draft written, nothing filed yet', 'fill in the template before it becomes a real issue',
       `re-run with --body-file ${draftPath}`));
     print(deps.stdout, `Draft: ${draftPath}`);
-    const reRunArgs = [deps.scriptPath(), 'new', kind, finalTitle, ...reconstructFlags(flags, new Set(['body-file', 'dry-run'])), '--body-file', draftPath];
+    const reRunArgs = [deps.scriptPath(), 'new', kind, finalTitle, ...reconstructFlags(flags, new Set(['body-file'])), '--body-file', draftPath];
     print(deps.stdout, `Re-run: node ${shJoin(reRunArgs)}`);
     return EXIT_CODES.DRAFT_WRITTEN;
   }

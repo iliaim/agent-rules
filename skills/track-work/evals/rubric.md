@@ -6,7 +6,8 @@ proposed commands. Keep output artifacts in a temporary directory outside the re
 
 ## Run
 
-Give a fresh agent the skill path, one prompt and only the raw artifacts needed for that request.
+Give a fresh agent the entrypoint path, one prompt and only the raw artifacts needed for that request.
+Record actual file/tool reads so reference discovery can be assessed.
 Let it discover conditional references through the skill. Do not supply expected outputs, assertions,
 suspected failures or the author's proposed solution. Run cases independently when possible; disclose
 any shared context if a batch is used. An explicit no-file-change prompt returns its result inline.
@@ -20,6 +21,8 @@ actual outputs and evaluate decisions; a persuasive summary is not proof of the 
 For each case, mark each assertion pass/fail with an excerpt or artifact pointer. Check whether the
 output chose the right work record, mapped scope/identity correctly, carried pending work and owners,
 matched evidence to the relevant revision, and honored the request's external-action boundaries.
+Check that the agent followed the relevant operation route without opening unrelated references or
+maintenance evals. A correct summary without reading the required guide is not a discovery pass.
 Do not require exact headings or wording when an equivalent record conveys the necessary facts.
 
 Treat premature closure, invented proof, wrong repository identity and unauthorized mutations as

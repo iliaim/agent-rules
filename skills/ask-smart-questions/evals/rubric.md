@@ -31,3 +31,9 @@ For a research, information, or confirmation case, judge success primarily again
 Missing required information labels or expected format, repeating the question in the `Decision` field, using more than one interrogative sentence, giving `your preference` instead of an available concrete criterion, bundling dependent decisions, inventing downstream values, omitting an exact destructive target, or using full form for a required compact case are automatic failures.
 
 When comparing revisions, use fresh agents that receive only the skill path, the case prompt, and fixture context. Do not reveal the expected behaviour or prior failure. Preserve raw outputs with the score sheet so regressions can be traced.
+
+For progressive-disclosure changes, record actual file reads. Decision cases must discover the decision
+reference; information, confirmation and researched no-question cases should not load it needlessly.
+Score the produced question/payload, not a paraphrase of the skill. The native-adaptation case writes
+a proposed payload only; never send an evaluation question to the real user. Keep outputs outside the
+repository and disclose batches that share agent context.

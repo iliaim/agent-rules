@@ -1,311 +1,81 @@
 ---
 name: track-work
-description: Track work in GitHub Issues and pull requests with clear scope, ownership, relationships and evidence-backed closure. Use when filing, claiming, updating, handing off, verifying or closing issues; preparing or updating PR descriptions and issue links; recording PR delivery against criteria; deciding whether bugs, follow-ups or split work need issues; or triaging a backlog. Code review and merge/deployment execution follow the repository's delivery workflow.
+description: Track GitHub work in issues and pull requests, map scope and relationships, and close with evidence. Use for issue creation, ownership, updates, handoffs, verification and closure; PR descriptions and issue links; or backlog triage. Repository delivery workflows own code review, merge and deployment.
 ---
 
 # Track work
 
-GitHub Issues are the work record: they hold the objective, ownership, acceptance criteria, links and
-dated history. They are not the canonical home for every fact. Product data, ADRs, runbooks, source
-provenance, deployment records and runtime receipts remain authoritative for their own fact classes;
-the issue links to them. This keeps every issue short, current and checkable, so the next agent — or
-the owner, who may not be technical — can see what the work is, whether it is done, and the proof.
+Keep one current work record that another person or agent can pick up cold. Issues hold requirements,
+ownership and unresolved work; PRs hold implementation and review records. Link authoritative ADRs,
+runbooks, deployment records and runtime receipts rather than duplicating their facts.
 
-`track-work` owns issue truth, claims, PR tracking records and relationships, evidence comments and
-closure. A repository's delivery workflow owns implementation, review, merge, deployment and
-production proof. Physical checkout/session cleanup is a separate repository authority. Follow that
-delivery workflow after claiming an issue, and return here for `log`, `Verify:` transfer and `close`.
+This skill owns tracking records, relationships, claims and evidence-backed closure. Repository
+workflows own implementation, review, merge, deployment and checkout cleanup. Tracking instructions
+never grant permission to publish, message reviewers, merge or deploy.
 
-When preparing or updating a PR description, its issue links, or its delivery/handoff record, read
-[Pull requests and issues](references/pull-requests.md). It defines the PR record, partial/multiple
-PR relationships and closure linkage. For a routine PR without an issue, use that PR as the work
-record. Pure code review does not require issue-tracking actions unless it reveals tracking gaps.
+## Choose the record
 
-Run issue operations through the helper, so templates, labels, links and warnings are applied for you:
+Follow the repository's `AGENTS.md` and any canonical issue-routing/delivery workflow first. A generic
+routine-work shortcut cannot override stricter repository routing.
 
-```
-node ~/agent-rules/skills/track-work/scripts/issue.mjs <command> ...   # --help lists everything
-```
+Before filing an issue:
 
-A repo's own `AGENTS.md` may give a different launch line (for example a pinned Node); follow it.
-It may also narrow this generic issue-free guidance. When a repository names a delivery skill as its
-canonical issue-routing authority, follow that predicate before treating work as routine; a generic
-domain shortcut never overrides the repository's stricter rule. In FightCard, read
-`.agents/skills/deliver-change/SKILL.md` and use its canonical issue-free predicate.
+1. Fold the work into the current task or an existing issue when it shares that outcome.
+2. For routine, pre-approved work that goes straight to a PR, use the PR as the complete work record.
+3. Otherwise file an issue with a distinct owner and closing condition; read the duplicate search.
 
-- `--dry-run` on any command prints the exact GitHub commands it would run and writes nothing. Use it
-  whenever you have been told not to change GitHub, or want to check a command first. It still
-  *reads* GitHub (duplicate search, the issue and its comments); if you were told not to contact
-  GitHub at all, write the commands down instead of running them. List them in filing order and
-  stand in for numbers that don't exist yet with a placeholder (`--parent <CHANGE#>`) — never drop a
-  link for want of a number.
-- `--repo owner/name` when you are not inside the repo's checkout.
-- The helper never prompts and never blocks on style: it prints gaps with an exact fix and carries on.
-  Exit codes: 0 done · 1 GitHub failed (message says why and what to do) · 2 bad arguments ·
-  3 draft written, fill it in and re-run the printed line · 4 claimed by someone else ·
-  5 internal error · 6 incomplete proof or coverage (nothing was closed) · 7 mutation audit
-  incomplete, do not retry · 8 mutation outcome ambiguous or partially applied, reconcile before
-  retrying.
+Pure code review does not need issue bookkeeping unless it reveals a tracking gap.
 
-## First: does this need an issue at all?
+## Load the applicable guide
 
-File an issue only when the work has **a distinct owner and a closing condition**. Before filing:
+Read the relevant guide before its operation. Combined tasks may need more than one; do not load all
+references, templates, scripts or evals for every invocation.
 
-1. Can it fold into the work already in hand, or into an existing open issue? Then do that.
-2. Is it routine, pre-approved work that goes straight to a PR (a repo's standard skills, content
-   updates, dependency bumps with green checks, typo fixes)? Then the PR is the record — no issue.
-3. Otherwise file one. `new` searches for duplicates for you; read what it prints.
+| Current task | Read |
+|---|---|
+| File/edit requirements, split/link work, claim/log an issue, configure setup or filing automation | [Issue workflow](references/issue-workflow.md) |
+| Prepare/update PR descriptions, map PR scope to issues, record PR disposition or handoff | [Pull requests and issues](references/pull-requests.md) |
+| Log verified proof, transfer a delayed check, or close an issue | [Evidence and closure](references/evidence-and-closure.md) |
+| Audit backlog/closures, take over a stale claim, confirm ownership, or reconcile exit 7/8 | [Helper audits and reconciliation](references/helper-audits.md) |
+| Change the skill or its tracking decisions | [Behavioral cases](evals/evals.json) and [evaluation rubric](evals/rubric.md) |
 
-A growing backlog hides the work that matters, and every automation that looks up issues gets slower
-and less reliable as the open count rises. Fewer, sharper issues beat many vague ones.
+## Use the helper within scope
 
-## Types and names
-
-| Command | Label(s) | Use it for |
-|---|---|---|
-| `new bug` | `type:bug` | Something broken or wrong, including a live incident (add `--priority P0`) |
-| `new change` | `type:change` | A change request: what and why, not how |
-| `new task` | `type:task` | One independently verifiable outcome an agent can pick up cold |
-| `new verify` | `type:task`, title `Verify:` | A check that can only happen later (next run, next event, real traffic) |
-| `new decide` | `type:task` + `needs:owner`, title `Decide:` | A question only the owner can answer |
-| `new investigate` | `type:task`, title `Investigate:` | A question answered with findings, no code |
-| `new epic` | `type:epic` | A multi-issue initiative with a measurable outcome |
-
-Priority: `--priority P0` = act now (users affected right now, wrong published data, exposed secret);
-`--priority P1` = soon (the repo's `AGENTS.md` may define it, e.g. "before the next event"). No priority
-label means normal. There is no "someday": close it as not planned instead, with the original purpose
-and why it no longer applies.
-
-Where GitHub native issue types and issue fields are available, prefer them for type, owner, status,
-priority, target date and iteration. Labels are for compatibility, cross-cutting facets and automation
-markers, not a substitute for every structured field. A repository may keep a smaller label vocabulary
-when its tooling depends on it.
-
-Titles state the outcome in plain words. Bugs say what is wrong and where; everything else starts with
-a verb. No invented IDs, codes or bracket prefixes (`BUG-001`, `[PI-07]`, `[Change Request]`) and no
-labels beyond the ones above — the issue number is the only ID. Native issue types and structured fields
-may coexist with compatibility labels.
-
-## Writing the issue
-
-`new <kind> "<title>"` without `--body-file` writes the template to a temp file and prints its path and
-the exact line to re-run. Fill it in, then run that line. Keep each section to a few lines; link, don't
-paste logs; write "n/a" rather than deleting a heading. Mark anything you have not verified as
-"(unverified)". When you are only writing commands down (not running the helper), start each body
-from `templates/<kind>.md` beside the script, so no required section is lost.
-
-**For a bug, look for yourself before filing — even when the report seems clear.** Find the exact page,
-command or record the reporter means (match their literal wording, not the closest-looking page), check
-it, and write down what you saw and when (`checked 14:05 UTC: page shows …`). A report you have not
-reproduced is still worth filing, but open the Evidence section with "Not reproduced by me" so the next
-agent does not start from a symptom that may no longer exist. Reading the code is not a substitute:
-it tells you what *could* happen, not what users are seeing.
-
-Priority follows the best evidence you have:
-- you checked and it is broken for users → `--priority P0`;
-- you checked and it works → no P0; say what you saw, and when it will be re-checked (the next job
-  run, the next deploy) or who to tell if it comes back;
-- you cannot check (no access to that system) and the report says users are affected now → trust it:
-  `--priority P0`, with "Not reproduced by me: no access" in Evidence.
-
-**Acceptance criteria** are numbered, atomic pass/fail claims. Each criterion states the material
-precondition or input, actor or scope, trigger, observable result, and threshold or other pass/fail
-oracle. Use prose or Given/When/Then, whichever is clearer; Given/When/Then is notation, not a
-quality gate. Replace vague terms such as "works", "correct", "fast", "current", "all" and
-"acceptable" with an observable result or named reference. A cold checker must know what to set up,
-what to do, what counts as pass, and where to observe it without asking the author.
-
-Before filing or closing, consider only the risk dimensions that apply: nominal path, invalid or empty
-input, boundaries, permissions, state transitions, retries, concurrency, migration/compatibility,
-rollback or failure recovery, accessibility, localization, performance and observability. Record
-important exclusions as `n/a` with a brief reason. Do not require exhaustive matrices for low-risk work.
-Deferred cases must be explicit criteria or linked child issues; a parent cannot close while required
-risk cases are unowned or unverified.
-
-A bug normally keeps one criterion for catching its return — a regression test or check that reproduces
-the reported failure or precise contract violation before the fix and passes after — or says why that
-proof is not feasible and names the strongest alternative. Record the pre-fix revision/run when both
-halves are required. Do not claim before/after proof when the test, fixture, environment or failure
-signature changed.
-
-**Success criteria** (change, epic) are the outcome the work exists for, often only visible later.
-State the target or explicit decision rule, observation window, evidence source, and when it will be
-checked. Time-sensitive claims need an `as of` timestamp, version, event or validity window. When the
-check depends materially on production data/configuration, migrations, external services, traffic,
-performance or monitoring, file it as a `new verify` child rather than an ordinary task. A `Verify:`
-task's "Check when" is a date or an event anyone can recognise, never "TBD"; define the target version,
-observation window, expected signal, minimum sample when material, and what counts as fail or
-inconclusive.
-Its "What to confirm" names the exact missing criterion or concrete success target, and "How to
-check" names an actionable check plus its concrete target (such as a command, URL, page, revision,
-deployment, log or metric), not only the words pass/fail/inconclusive.
-
-For material uncertainty, add a compact epistemic-status block (only non-empty lines):
+Resolve `scripts/issue.mjs` relative to the directory containing this loaded `SKILL.md`. Follow a
+repository-supplied launch line when present; otherwise:
 
 ```text
-Verified: <fact, source and observation time>
-Assumed: <assumption, owner and consequence if false>
-Decided: <chosen interpretation, decider/date/link>
-Open: <question or blocker and resolution trigger>
-Evidence limits: <what the current evidence cannot establish>
+node <track-work-directory>/scripts/issue.mjs <command> ...
 ```
 
-An open item that can change an AC's pass/fail result must be resolved, explicitly deferred, or routed
-to `Decide:` / `Investigate:` / `Verify:`. Do not silently convert an assumption into a fact. For
-derived claims, name the input population, denominator, exclusions, transformation/formula and `as of`
-time when they affect the result. When requirements conflict, record both sources, the authority or
-precedence used, the decision and the requirement explicitly displaced.
+`--help` is local and lists supported commands. The helper handles issue operations; PRs use `gh pr`
+or repository delivery tooling. Do not infer extra commands or flags from prose.
 
-**Splitting:** split by independently verifiable outcome. Outcome-oriented slices are the default,
-but technical, security, migration, infrastructure and observability work is valid when its own
-contract and proof are clear. Do not force every task to be user-visible or every outcome into one PR.
-For a new page feature, the first task is usually the thinnest version that shows on the page for one
-real case end to end; later tasks add applicable cases such as fewer than five results, no results or
-keyboard access. Self-check before filing: if a task hides several outcomes, split it or state the
-explicit scope and exclusions.
+Run live issue operations from the target checkout so its settings/templates apply. `--repo owner/name`
+can name a target outside a checkout, using built-in settings; it cannot redirect an unrelated GitHub
+checkout. Explicitly validate the target before changing remote state.
 
-**Links:** `--parent N` makes a sub-issue; `--blocked-by N,M` records a real dependency; `link N
---parent M --blocked-by K` adds either to an issue that already exists. Don't list children or "Part
-of #N" in the body or a comment — the sub-issue panel and the blocked badge are the record. Likewise,
-whenever one task can only start after another ("depends on", "after", "follows", "builds on"),
-record it with `--blocked-by` instead of in the text. Loose relations get
-one `Related: #N` line.
+`--dry-run` suppresses GitHub mutations but still reads GitHub and may write local draft/temporary
+files. Keep that flag on every preparation-only continuation. If network contact is prohibited,
+copy the appropriate template locally and write proposed commands instead of running `new` or a dry
+run. Preserve parents/dependencies with placeholders for issue numbers not yet allocated.
 
-## One home per fact class
+The helper's style warnings are advisory; they do not establish the record is complete. Its proof
+and identity checks fail closed. Treat these signals as stopping/reconciliation conditions:
 
-- **The issue description is the current work truth.** Edit it when understanding changes (root cause found,
-  criterion refined) so a cold reader gets the current state from one short text. Re-read it right
-  before you edit (`gh issue view N`), then `gh issue edit N --body-file <file>` — two writers editing
-  from stale copies overwrite each other. GitHub keeps every earlier version.
-- **Comments are the log**, dated by GitHub, never edited afterwards.
-- **Status must not be inferred from unrelated signals.** Do not maintain a free-text `Status:` line;
-  use GitHub's native/project status field when available, with separate owner, dependency, priority
-  and verification signals. Distinguish at least implementation, deployed, verifying, complete and
-  failed when the workflow needs those states.
-- **No duplicate report files.** Plans, findings and summaries belong in the issue unless the result is
-  reusable operational knowledge, an ADR, a runbook, or a versioned research artifact; then create the
-  canonical document and link it from the issue.
-- **No requirement lives only in a comment.** A new ask goes into the acceptance criteria (and gets a
-  `log finding` line) or into a new linked issue.
-- Decisions that shape the system go in the repo's decision records (ADRs); the issue links to them.
+- Exit 3: fill the draft and rerun the printed command within the same authorization scope.
+- Exit 4: someone else holds the claim; do not implement or automatically reclaim it.
+- Exit 6: proof/coverage is incomplete; do not claim completion or a clean audit.
+- Exit 7/8: ownership/mutation audit is unproven, or a mutation may have applied; read the recovery
+  guide and reconcile before repeating a mutation or continuing unproven ownership.
 
-Why: file-based trackers and parallel status fields drift apart — IDs collide, copies fork per branch,
-"done" lists go stale. One home per fact is what prevents it.
+## Preserve the completion contract
 
-## Working an issue
+A merge alone does not establish production or business success. Required proof must be observed
+at the relevant revision/environment and current reopen epoch. Leave missing proof open, or explicitly
+transfer the exact remaining verification through a valid `Verify:` child; a transfer is not a pass.
+Read the evidence guide for the helper's exact closure path and limits. Read the PR guide when choosing
+reference/automatic-closing relationships; helper-managed auto-closure can bypass its required record.
 
-- **Claim before you start:** `claim N` (use `--as "<session name>"` when several agents share a
-  branch). Exit 4 means another agent holds the claim; do not continue. Re-claiming your own issue
-  is fine; `handoff` ends a claim. Claims are bounded concurrency checks, not locks. Read
-  [Helper audits and reconciliation](references/helper-audits.md) for stale takeover, post-write
-  confirmation and recovery; unproven ownership requires a re-read before further work.
-- **Log milestones only** with `log N <event> "<text>"`:
-  - `finding` — something that changes the understanding (and update the description to match);
-  - `handoff` — you are stopping: where you stopped, what's next, any uncommitted changes;
-  - `verified` — one line per criterion: `AC1 ✔ scenario/result/context <link>`;
-  - `blocked` — only for blockers outside GitHub (a third party, an owner action).
-  No "still working" updates: long threads make issues harder for the next agent to use.
-- **Keep the PR's scope and issue linkage current:** follow
-  [Pull requests and issues](references/pull-requests.md). A merged PR is an implementation fact;
-  verify each applicable criterion before recording completion.
-- **Need an owner decision?** `new decide` with a short decision brief (background, objective, the one
-  decision, options with trade-offs, your recommendation), and mark the waiting work `--blocked-by` it.
-
-## Proving it's done
-
-Evidence is a **durable pointer plus an observation**, not a URL alone. It may be a merged PR, check
-run, deployment status, live page, named manual check, review record or other retained artifact. State
-the scenario, expected and observed result, relevant revision/deployment/environment, and timestamp
-when material. For external or time-sensitive facts, identify the authority and `as of` time. A primary
-source may establish the fact while a test/deployment artifact establishes that the change used it.
-"I checked it", a bare URL, pasted output and summaries are not sufficient evidence. Run the check now
-rather than recalling an earlier run. A reopened issue starts a new evidence epoch: the helper ignores
-verification comments recorded before the latest reopen event and refuses to close until the current
-epoch has fresh proof.
-
-The evidence must prove what the criterion claims. A passing run proves "passes after" but not "fails
-before"; when part of a criterion cannot be proved, say so on its line (`AC2 partly: passing run <link>,
-no failing run found`) instead of ticking it — then either find the missing proof or record the gap.
-A missing "fails before" can usually still be produced after merge: run the new test against the
-commit just before the fix and link that run.
-
-Post it with `log N verified "AC1 ✔ scenario/result/context <link>"`, one line per atomic criterion.
-For a passing line, include at least two descriptive words for the observed scenario, result or
-context, including an observation or result signal such as `checked`, `passed`, `failed`, `observed`,
-or `rendered`; `AC1 ✔ <link>` is not evidence. It
-goes in a comment, not the description: comments are added atomically, while two writers editing a
-description overwrite each other. Ticking the checkbox in the description is fine as a convenience,
-but the verified comment is what counts. For medium/high-risk work, the verifier must be distinct from
-the implementer or the check must be independently controlled; low-risk work may be self-verified.
-
-The `report` command checks that each PR cited as evidence is merged and references the issue. It
-cannot prove *who* verified — every agent posts as the same user — so independent review comes from
-the delivery process, not the issue. Before accepting an issue or PR as evidence, the helper also
-requires the returned GitHub object to carry the requested canonical number and repository identity;
-a status-zero API response alone is not proof.
-
-## Closing
-
-- `close N --done "<one line>" [--success "<how the success criteria were checked + proof pointer>"]` — posts
-  `Done / Evidence / Success check` and closes only when every applicable AC has verified evidence and
-  every success criterion has a positive observed result or is explicitly transferred to a valid open
-  `Verify:` task. Failed, blocked and inconclusive observations are not success proof. A deferred
-  Verify task may later close; its own terminal result must still be checked. Missing
-  proof is a closure error, not a style warning. `--success` is for issues with success criteria
-  (change, epic); a bug or task closes on its acceptance criteria plus the applicable Definition of Done.
-  An explicit owner-approved residual-risk exception may record why proof is unavailable, its expiry and
-  the next check; it must not be presented as verified.
-- Before accepting a deferred success transfer or reconciling a closure, read the structured-record
-  rules in [Helper audits and reconciliation](references/helper-audits.md). An old pass or a bare
-  reference to a Verify issue cannot establish current success.
-- `close N --not-planned --why "<original purpose and why it no longer applies>"` — find out why the
-  issue was filed before closing it; "nobody reads it" is not a reason on its own.
-- `close N --duplicate-of M`.
-- `Investigate:` closes on findings, a recommendation and follow-ups. `Decide:` closes once the answer is
-  recorded (`Answer: <link>` in the description; decision record first if it shapes the system). An epic
-  closes when its success criteria are met or explicitly dropped.
-- If a `Verify:` check later fails, reopen the original issue when its original contract was not met;
-  file a new bug linked to it only for a distinct subsequent regression. A verification result must be
-  `pass`, `fail` or `inconclusive`; no-data is not a pass. Close a `Verify:` issue with an explicit
-  prefix such as `pass: <evidence>`; prose that merely contains one of those words is not a terminal
-  result.
-
-## Backlog health and reconciliation
-
-`report` is read-only: use it for backlog triage and closure audits. Read
-[Helper audits and reconciliation](references/helper-audits.md) before interpreting report coverage
-or recovering from an ambiguous/partial mutation. Incomplete coverage is not proof of a clean audit.
-Exit 7/8 requires reconciliation before retrying a mutation. A parent whose children are all closed
-still needs its own criteria checked.
-
-`setup` (once per repo) creates the missing labels and copies the templates into
-`.github/ISSUE_TEMPLATE/`; it never renames, deletes or overwrites anything. The copied files are new
-and untracked, so run it on a branch and deliver them through the repo's normal PR process. From then
-on the repo's copies are the templates — edit them there; the helper reads their `required:` headings.
-
-## Automation that files issues
-
-Any script or workflow that files issues must find and update its own open issue by a stable key
-(prefer an event fingerprint or marker, not only a mutable title) instead of filing a new one each run,
-and close or reopen it on state transitions. Updates must be retry-safe: treat an already-applied
-mutation as success, check postconditions, and expose partial failure. Otherwise it floods the tracker
-with identical, never-closed issues. Keep its title prefix stable and list it in the repo's
-`.github/track-work.json` (`automationTitlePrefixes`) so the backlog count and report leave those
-issues to their owner.
-
-For a live incident or P0 automation failure, the issue is an index and follow-up record, not the
-runtime authority. Include impact, incident owner, mitigation, communications, linked deployment or
-runtime receipt, recovery evidence and follow-ups. Rollback must name the trigger, mechanism, data
-implications and forward-fix path; "revert the PR" is not universal.
-
-## Repo settings
-
-Optional `.github/track-work.json`: `openIssueBudget` (default 100), `automationTitlePrefixes`
-(default none), `staleClaimDays` (default 3). Anything else specific to a repo — priority meanings,
-labels other tools depend on, a pinned launch line — belongs in that repo's `AGENTS.md`, not here.
-
-## Skill maintenance
-
-When changing tracking decisions, use [the behavioral evals](evals/evals.json) with
-[the evaluation rubric](evals/rubric.md). For helper changes, also run
-`node --test skills/track-work/scripts/issue.test.mjs` from the agent-rules repository.
+When maintaining helper behavior, run `node --test skills/track-work/scripts/issue.test.mjs` from the
+agent-rules repository. Normal work does not need to load maintenance evals or implementation source.

@@ -238,6 +238,23 @@ test('new: the Re-run line echoes the script path, kind, title and original flag
   assert.match(line, /^Re-run: node \/repo\/scripts\/issue\.mjs new bug 'Odds broken' --priority P1 --parent 10 --repo acme\/widgets --body-file \S+$/);
 });
 
+test('new --dry-run: following the printed draft rerun preserves no GitHub mutations', async () => {
+  const { deps, stdout } = makeDeps({ gh: routerGh([noDuplicates, zeroBacklog]) });
+  const code = await run(['new', 'bug', 'Odds-broken', '--repo', REPO, '--dry-run'], deps);
+  assert.equal(code, EXIT_CODES.DRAFT_WRITTEN);
+  const line = stdout.text().split('\n').find((value) => value.startsWith('Re-run: node '));
+  assert.ok(line, 'expected the draft continuation');
+  // This fixture uses simple tokens, without shell quoting, so its printed command can be replayed.
+  const [, ...rerunArgs] = line.slice('Re-run: node '.length).split(' ');
+  const bodyPath = rerunArgs[rerunArgs.indexOf('--body-file') + 1];
+  fs.writeFileSync(bodyPath, GOOD_BUG_BODY);
+  assert.equal(await run(rerunArgs, deps), EXIT_CODES.OK);
+  assert.ok(rerunArgs.includes('--dry-run'), 'preparation scope must survive the continuation');
+  assert.ok(deps.gh.calls.every((args) => isCmd(args, 'api')
+    && (!args.includes('-X') || args[args.indexOf('-X') + 1] === 'GET')),
+    'both phases may read GitHub but must not mutate it');
+});
+
 test('new: lint warns when Acceptance criteria is empty/placeholder', async () => {
   const { deps, repoDir, stdout } = makeDeps({
     gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]),
@@ -1546,7 +1563,7 @@ for (const [name, argv] of [
     };
     const code = await run([...argv, '--repo', REPO, '--dry-run'], deps);
     assert.equal(code, EXIT_CODES.OK);
-    assert.match(stdout.text(), /--dry-run, nothing was written/);
+    assert.match(stdout.text(), /--dry-run, no GitHub writes/);
     assert.deepEqual(writes, []);
   });
 }
