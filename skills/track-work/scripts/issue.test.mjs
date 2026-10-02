@@ -1347,6 +1347,48 @@ test('close --done: rejects an unmerged PR cited by verified evidence before wri
   assert.equal(baseGh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
 });
 
+test('close --done: PR references resolve to the exact issue repository and number', async (t) => {
+  const cases = [
+    ['Refs #7', true],
+    ['Refs:#7', true],
+    [`Refs ${REPO}#7`, true],
+    [`Refs:${REPO}#7`, true],
+    ['Refs ACME/WIDGETS#7', true],
+    [`Refs https://github.com/${REPO}/issues/7`, true],
+    [`Issue:https://github.com/${REPO}/issues/7`, true],
+    [`Refs https://api.github.com/repos/${REPO}/issues/7`, true],
+    ['Refs other/widgets#7', false],
+    ['Refs acme/other#7', false],
+    ['Refs prefixacme/widgets#7', false],
+    ['Refs other/widgets#7 and #77', false],
+    ['Refs #77', false],
+    ['Refs https://github.com/other/widgets/issues/1#7', false],
+    [`Does not address ${REPO}#7`, false],
+    ['Refs other/widgets#7; also covers #7', true],
+  ];
+  for (const [body, accepted] of cases) await t.test(body, async () => {
+    const { deps, stdout } = closeDeps({
+      issueBody: CLOSE_BODY,
+      comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12` }],
+    });
+    const baseGh = deps.gh;
+    deps.gh = (args, opts) => {
+      if (isCmd(args, 'api') && args[1] === `repos/${REPO}/pulls/12`) {
+        return okPrJson(12, { title: 'Deliver the fix', body, merged_at: '2026-09-25T11:00:00Z' });
+      }
+      return baseGh(args, opts);
+    };
+    const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
+    assert.equal(code, accepted ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE);
+    const writes = baseGh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close'));
+    if (accepted) assert.equal(writes.length, 2);
+    else {
+      assert.equal(writes.length, 0);
+      assert.match(stdout.text(), /not valid closure evidence/);
+    }
+  });
+});
+
 test('close --done --success: refuses a free-text success assertion without a pointer', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
@@ -2160,6 +2202,25 @@ test('report: a PR title containing #4242 does not satisfy an issue #42 referenc
   const text = stdout.text();
   assert.match(text, /Evidence that doesn't belong: 1/);
   assert.match(text, /PR #9: does not reference #42/);
+});
+
+test('report: a foreign qualified issue reference is not evidence for a local issue', async () => {
+  const closedIssue = {
+    number: 42, title: 'work', labels: [{ name: 'type:bug' }], state_reason: 'completed',
+    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/42/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n',
+  };
+  const { deps, stdout } = makeDeps();
+  deps.gh = routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue(closedIssue, true)])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([
+      { body: `Log · verified: AC1 ✔ PR proof passed https://github.com/${REPO}/pull/9`, created_at: '2026-09-23T00:00:00Z', html_url: `https://github.com/${REPO}/issues/42#issuecomment-9` },
+    ])],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/9`, okPrJson(9, { merged_at: '2026-09-23T00:00:00Z', title: 'Deliver the fix', body: 'Refs other/widgets#42' })],
+  ]);
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /PR #9: does not reference #42/);
 });
 
 test('report: a merged PR that negates an issue reference does not prove delivery', async () => {
