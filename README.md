@@ -35,3 +35,6 @@ Rules:
 - Edit files here. The symlinks point here; never keep a second copy elsewhere. One rule lives in exactly one file.
 - Project-specific rules belong in each project's own `AGENTS.md`, not here.
 - Never commit secrets, tokens or personal data.
+
+For discovery, authority or cross-skill changes, use the small offline [smoke suite](evals/README.md).
+Check its packet preparer with `node --test scripts/prepare-evals.test.mjs`; helper tests remain separate.

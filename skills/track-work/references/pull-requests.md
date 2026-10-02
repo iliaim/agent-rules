@@ -5,6 +5,9 @@ off delivery. Use repository templates and delivery tools. The issue helper has 
 use `gh pr` or the repository's existing tooling within the user's authorized scope. Reading this
 reference does not authorize publishing, requesting reviews, merging or deploying.
 
+Proposed commands must use base/head values established for the target repository. Keep unknown
+values as placeholders or use the tool's documented default.
+
 ## Choose the work record
 
 An issue holds the current objective, acceptance criteria, ownership and unresolved work. Its PRs
