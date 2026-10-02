@@ -89,7 +89,6 @@ const VALUE_FLAGS = new Set([
   '--since',
 ]);
 const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned']);
-const REPORT_API_CALL_CAP = 60;
 const DAY = 86400000;
 
 const SKILL_TEMPLATES_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'templates');
@@ -1076,7 +1075,6 @@ function validateIssuePointers(repo, issueNumber, text, deps, request = deps.gh)
   for (const number of numbers) {
     const args = ['api', `repos/${repo}/issues/${number}`];
     const result = request(args);
-    if (result?.cap) return { ok: false, reason: 'cap' };
     if (!processSucceeded(result)) return { ok: false, reason: 'unavailable' };
     const parsed = readIssueFor(repo, number, result, `evidence issue #${number}`);
     if (!parsed.ok) return { ok: false, reason: 'invalid' };
@@ -2312,8 +2310,9 @@ function cmdReport(args, flags, deps) {
 
   let calls = 0;
   const truncated = new Set();
+  // Count actual gh invocations, not HTTP requests: --paginate may fetch several pages.
+  // Audit the complete validated candidate sets instead of sharing an arbitrary call budget.
   const callGh = (cmdArgs) => {
-    if (calls >= REPORT_API_CALL_CAP) return { status: 1, stdout: '', stderr: 'report API call cap reached', cap: true };
     calls++;
     return deps.gh(cmdArgs);
   };
@@ -2379,12 +2378,6 @@ function cmdReport(args, flags, deps) {
       // slip into "this week's" review, so re-check the actual close time here.
       .filter((it) => it.closed_at && it.closed_at >= sinceDate);
       recentlyClosedEligible = recentlyClosed.length;
-      if (recentlyClosedEligible > 30) {
-        // Do not spend the shared safety budget on a knowingly partial sample. The caller can
-        // rerun with --since and receive a complete, bounded audit for a smaller date slice.
-        truncated.add('closed-as-done review');
-        recentlyClosed = [];
-      }
     }
   } else {
     truncated.add('closed-as-done review');
@@ -2394,10 +2387,6 @@ function cmdReport(args, flags, deps) {
   const badEvidence = [];
 
   for (const issue of recentlyClosed) {
-    if (calls >= REPORT_API_CALL_CAP) {
-      truncated.add('closed-as-done review');
-      break;
-    }
     const { numbers: requiredACs, malformed: malformedACs } = parseAcceptanceCriteria(issue.body || '');
     const sections = parseSections(issue.body || '');
     const isVerifyIssue = /^Verify:\s+/i.test(issue.title || '');
@@ -2413,7 +2402,7 @@ function cmdReport(args, flags, deps) {
       const answerPointer = answer && hasExternalDurablePointer(answer, issue.number, repo)
         ? validateIssuePointers(repo, issue.number, answer, { gh: callGh }, callGh)
         : { ok: false, reason: 'missing' };
-      if (answerPointer.reason === 'cap') truncated.add('closed-as-done review');
+      if (['unavailable', 'invalid'].includes(answerPointer.reason)) truncated.add('closed-as-done review');
       contractGaps = answerPointer.ok ? [] : ['decision answer'];
     } else if (/^Investigate:\s+/i.test(issue.title || '')) {
       contractGaps = ['Findings', 'Recommendation', 'Follow-ups'].filter((heading) => isEmptyOrPlaceholder(sections[heading]));
@@ -2434,10 +2423,6 @@ function cmdReport(args, flags, deps) {
       truncated.add('closed-as-done review');
       continue;
     }
-    if (calls >= REPORT_API_CALL_CAP) {
-      truncated.add('closed-as-done review');
-      break;
-    }
     const reopen = latestReopenTime(issue, deps, callGh, repo);
     if (!reopen.ok) {
       truncated.add('closed-as-done review');
@@ -2446,16 +2431,8 @@ function cmdReport(args, flags, deps) {
     const evidenceComments = evidenceAfterEpoch(commentsParsed.value, reopen.time, Date.parse(issue.closed_at));
     const { verifiedACs, verifiedComments } = extractVerifiedEvidence(evidenceComments);
     if (isVerifyIssue) {
-      let verifyEvidenceTruncated = false;
-      const verifyCallGh = (args) => {
-        if (calls >= REPORT_API_CALL_CAP) {
-          verifyEvidenceTruncated = true;
-          return { status: 1, stdout: '', stderr: 'report API call cap reached' };
-        }
-        return callGh(args);
-      };
-      const verifyEvidence = verifyClosureEvidence(evidenceComments, issue.number, repo, verifyCallGh);
-      if (verifyEvidenceTruncated || verifyEvidence.status === 'incomplete') {
+      const verifyEvidence = verifyClosureEvidence(evidenceComments, issue.number, repo, callGh);
+      if (verifyEvidence.status === 'incomplete') {
         truncated.add('closed-as-done review');
       } else if (verifyEvidence.status === 'missing') {
         acGaps.push({ number: issue.number, missing: ['Verify closure evidence'] });
@@ -2469,7 +2446,7 @@ function cmdReport(args, flags, deps) {
 
     const validateSuccessPointer = (text) => {
       const result = validateIssuePointers(repo, issue.number, text, deps, callGh);
-      if (result.reason === 'cap') truncated.add('closed-as-done review');
+      if (['unavailable', 'invalid'].includes(result.reason)) truncated.add('closed-as-done review');
       return result;
     };
     const directSuccess = requiresSuccessCriteria && hasSuccessEvidence(evidenceComments, issue.number, repo, validateSuccessPointer);
@@ -2477,60 +2454,52 @@ function cmdReport(args, flags, deps) {
     if ((requiresSuccessCriteria && !directSuccess) || missing.length) {
       let deferredValid = false;
       if (deferredNumber !== null) {
-        if (calls >= REPORT_API_CALL_CAP) {
-          truncated.add('closed-as-done review');
-        } else {
-          const deferredArgs = ['api', `repos/${repo}/issues/${deferredNumber}`];
-          const deferredResult = callGh(deferredArgs);
-          if (processSucceeded(deferredResult)) {
-            const deferredParsed = readIssueFor(repo, deferredNumber, deferredResult, `deferred Verify #${deferredNumber}`);
-            if (deferredParsed.ok) {
-              deferredValid = isValidDeferredVerify(deferredParsed.value, repo, issue.number, sections['Success criteria'] || '', missing);
-              if (deferredValid && deferredParsed.value.state === 'closed') {
-                if (calls >= REPORT_API_CALL_CAP) {
+        const deferredArgs = ['api', `repos/${repo}/issues/${deferredNumber}`];
+        const deferredResult = callGh(deferredArgs);
+        if (processSucceeded(deferredResult)) {
+          const deferredParsed = readIssueFor(repo, deferredNumber, deferredResult, `deferred Verify #${deferredNumber}`);
+          if (deferredParsed.ok) {
+            deferredValid = isValidDeferredVerify(deferredParsed.value, repo, issue.number, sections['Success criteria'] || '', missing);
+            if (deferredValid && deferredParsed.value.state === 'closed') {
+              const deferredCommentsArgs = ['api', `repos/${repo}/issues/${deferredNumber}/comments`, '--paginate', '--slurp'];
+              const deferredCommentsResult = callGh(deferredCommentsArgs);
+              if (!processSucceeded(deferredCommentsResult)) {
+                truncated.add('closed-as-done review');
+                deferredValid = false;
+              } else {
+                const deferredCommentsParsed = readPaginated(deferredCommentsResult, `comments for deferred Verify #${deferredNumber}`, isIssueComment, { requireSlurp: true });
+                if (!deferredCommentsParsed.ok) {
                   truncated.add('closed-as-done review');
+                  deferredValid = false;
                 } else {
-                  const deferredCommentsArgs = ['api', `repos/${repo}/issues/${deferredNumber}/comments`, '--paginate', '--slurp'];
-                  const deferredCommentsResult = callGh(deferredCommentsArgs);
-                  if (!processSucceeded(deferredCommentsResult)) {
+                  const childReopen = latestReopenTime(deferredParsed.value, deps, callGh, repo);
+                  if (!childReopen.ok) {
                     truncated.add('closed-as-done review');
                     deferredValid = false;
                   } else {
-                    const deferredCommentsParsed = readPaginated(deferredCommentsResult, `comments for deferred Verify #${deferredNumber}`, isIssueComment, { requireSlurp: true });
-                    if (!deferredCommentsParsed.ok) {
+                    const childClosedAt = Date.parse(deferredParsed.value.closed_at || '');
+                    if (!Number.isFinite(childClosedAt)) {
                       truncated.add('closed-as-done review');
                       deferredValid = false;
                     } else {
-                      const childReopen = latestReopenTime(deferredParsed.value, deps, callGh, repo);
-                      if (!childReopen.ok) {
-                        truncated.add('closed-as-done review');
-                        deferredValid = false;
-                      } else {
-                        const childClosedAt = Date.parse(deferredParsed.value.closed_at || '');
-                        if (!Number.isFinite(childClosedAt)) {
-                          truncated.add('closed-as-done review');
-                          deferredValid = false;
-                        } else {
-                          const childEvidenceComments = evidenceAfterEpoch(
-                            deferredCommentsParsed.value,
-                            childReopen.time,
-                            childClosedAt,
-                          );
-                          const terminal = verifyClosureEvidence(childEvidenceComments, deferredNumber, repo, callGh, { requirePass: true, requireClosureMarker: true });
-                          if (terminal.status === 'incomplete') truncated.add('closed-as-done review');
-                          deferredValid = terminal.status === 'ok';
-                        }
-                      }
+                      const childEvidenceComments = evidenceAfterEpoch(
+                        deferredCommentsParsed.value,
+                        childReopen.time,
+                        childClosedAt,
+                      );
+                      const terminal = verifyClosureEvidence(childEvidenceComments, deferredNumber, repo, callGh, { requirePass: true, requireClosureMarker: true });
+                      if (terminal.status === 'incomplete') truncated.add('closed-as-done review');
+                      deferredValid = terminal.status === 'ok';
                     }
                   }
                 }
               }
-            } else {
-              truncated.add('closed-as-done review');
             }
           } else {
             truncated.add('closed-as-done review');
           }
+        } else {
+          truncated.add('closed-as-done review');
         }
       }
       deferredTransferValid = deferredValid;
@@ -2557,18 +2526,16 @@ function cmdReport(args, flags, deps) {
           continue;
         }
         const prNum = ref.number;
-        if (calls >= REPORT_API_CALL_CAP) {
-          truncated.add('evidence check');
-          break;
-        }
         const prResult = callGh(['api', `repos/${repo}/pulls/${prNum}`]);
         if (!processSucceeded(prResult)) {
           truncated.add('evidence check');
+          truncated.add('closed-as-done review');
           continue;
         }
         const prParsed = readPullRequestFor(repo, prNum, prResult, `PR #${prNum}`);
         if (!prParsed.ok) {
           truncated.add('evidence check');
+          truncated.add('closed-as-done review');
           continue;
         }
         const pr = prParsed.value;
@@ -2598,10 +2565,6 @@ function cmdReport(args, flags, deps) {
     }
   }
   for (const issue of quietCandidates) {
-    if (calls >= REPORT_API_CALL_CAP) {
-      truncated.add('quiet-claims review');
-      break;
-    }
     const commentsArgs = ['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate', '--slurp'];
     const commentsResult = callGh(commentsArgs);
     if (!processSucceeded(commentsResult)) {
@@ -2698,14 +2661,14 @@ function cmdReport(args, flags, deps) {
     + (doneParents.length ? "\n  (check each parent's own criteria before closing — closed children don't mean it is done)" : ''));
   const closedWindowLabel = flags.since === undefined ? 'last 7d' : `since ${sinceDate.slice(0, 10)}`;
   print(deps.stdout, `Closed as done (${closedWindowLabel}) with missing or incomplete acceptance evidence: ${acGaps.length}${list(acGaps.map((g) => g.number))}`);
-  print(deps.stdout, `Closed-as-done review coverage: ${coverage.closedAsDone.examined}/${coverage.closedAsDone.eligible} examined (${coverage.closedAsDone.callsUsed} API calls${coverage.closedAsDone.complete ? ', complete' : ', incomplete'})`);
+  print(deps.stdout, `Closed-as-done review coverage: ${coverage.closedAsDone.examined}/${coverage.closedAsDone.eligible} examined (${coverage.closedAsDone.callsUsed} gh invocations${coverage.closedAsDone.complete ? ', complete' : ', incomplete'})`);
   print(deps.stdout, `Evidence that doesn't belong: ${badEvidence.length}${badEvidence.length ? ' — ' + badEvidence.map((b) => `#${b.issue}(PR #${b.pr}: ${b.reason})`).join(' ') : ''}`);
   print(deps.stdout, `Claimed but quiet ${settings.staleClaimDays}+ days: ${quietClaims.length}${quietClaims.length ? ' — ' + quietClaims.map((q) => `#${q.number}(${q.ageDays}d)`).join(' ') : ''}`);
-  print(deps.stdout, `Quiet-claims review coverage: ${coverage.quietClaims.examined}/${coverage.quietClaims.eligible} examined (${coverage.quietClaims.callsUsed} API calls${coverage.quietClaims.complete ? ', complete' : ', incomplete'})`);
+  print(deps.stdout, `Quiet-claims review coverage: ${coverage.quietClaims.examined}/${coverage.quietClaims.eligible} examined (${coverage.quietClaims.callsUsed} gh invocations${coverage.quietClaims.complete ? ', complete' : ', incomplete'})`);
   for (const finding of repairableFindings) print(deps.stdout, `Repair #${finding.number}: ${finding.repair}`);
   print(deps.stdout, `Legacy trackers present: ${legacyFound.length ? legacyFound.join(', ') + ' — migrate or retire' : 'none'}`);
   if (truncated.size) {
-    print(deps.stdout, `Note: some sections were incomplete or truncated${calls >= REPORT_API_CALL_CAP ? ' (API call cap reached)' : ''}: ${[...truncated].join('; ')}`);
+    print(deps.stdout, `Note: some sections were incomplete or truncated: ${[...truncated].join('; ')}`);
     if (truncated.has('closed-as-done review')) {
       print(deps.stdout, 'Next: rerun with a narrower --since date until the closed-as-done coverage is complete.');
     }
