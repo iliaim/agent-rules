@@ -1,6 +1,6 @@
 ---
 name: ask-smart-questions
-description: Ensure every necessary user-facing question is researched first and rendered as a decision-ready plain-English choice with sufficient context, the objective, complete alternatives, concrete trade-offs and impact, and one consistent inline recommendation. Use whenever a task is ambiguous, user input is needed, multiple approaches remain viable, confirmation is required, or the agent is about to ask any question.
+description: Research whether to ask, then frame one necessary user-owned decision, unavailable fact or required confirmation with clear context. Use before any agent-authored user-facing question; safely decide discoverable or delegated choices without asking.
 ---
 
 # Ask Smart Questions
@@ -29,11 +29,18 @@ One grammatical question can still hide a bundle. Ask for one atomic decision or
 
 ## Classify the question
 
-Use the matching form:
+Classify first and load only the matching guidance. Information and confirmation forms are short
+and remain below; a researched choice that can be safely decided needs no form reference.
 
-- **Decision:** The user must choose among viable outcomes. Use the full decision brief by default.
+- **Decision:** The user must choose among viable outcomes. Read [Decision briefs](references/decisions.md)
+  before composing it: full/compact selection, recommendations and native rendering live there.
 - **Information:** The user must provide a fact that cannot be discovered. Explain the background, objective, exact information needed, and expected format. Do not invent alternatives, trade-offs, or a recommendation.
-- **Confirmation:** The user must authorize a consequential action. Name the exact action, target, consequence, and recovery or irreversibility. Never recommend a destructive action merely because it was requested.
+- **Confirmation:** Authorization for a consequential action is still needed after checking existing
+  user instructions and permissions. Name the exact action, target, consequence, and recovery or irreversibility. Never recommend a destructive action merely because it was requested.
+
+A native input tool may map required labels to its fields when the full content contract remains
+visible; otherwise use plain chat. Follow the current tool schema and preserve a custom-answer route.
+Do not make an information request into artificial choices.
 
 Product-generated permission dialogs whose wording the agent cannot control are outside this contract. Any explanatory text the agent authors before them remains inside it.
 
@@ -52,103 +59,6 @@ Information needed: [The one exact fact and its expected format.]
 ```
 
 Treat all four parts as required even when each is only one short sentence. If several independent facts are missing, request only the one that determines or blocks the others.
-
-## Model a decision once
-
-Before rendering a decision question, form one internal decision model:
-
-```text
-background: why this decision exists and why it matters
-objective: what a successful choice must achieve
-decision: the single choice the user must make
-options: two to four complete, selectable outcomes
-recommended_option: one option identifier, or none
-recommendation_reason: evidence-based reason, or the deciding criterion when none is preferred
-```
-
-Build options as complete outcomes, not overlapping fragments. When choices are cumulative, name each complete package: for example, "guidance only" versus "guidance and evaluations," not "guidance" versus "evaluations as well."
-
-Keep every option scoped to the current decision. Do not turn downstream decisions into bundled packages or invent their values. An impact may explain what the current choice will determine next, but it must not silently choose that later format, policy, duration, or implementation.
-
-Include two to four real options. Include defer, do nothing, or a custom alternative only when it is genuinely viable. Never invent an option to reach a preferred count or force a false binary.
-
-For every option, state in concrete plain English:
-
-- **Benefits:** what the user gains.
-- **Drawbacks:** what it costs or gives up.
-- **Impact:** what changes now or later, including meaningful risk, effort, time, compatibility, or reversibility.
-
-Choose one recommended option only when stated priorities, verified constraints, established policy, or strong repository evidence supports it. When viable options trade different values and no evidence ranks those values, recommend none; a generic "safer default" or personal intuition is not sufficient evidence. Explain what criterion should decide the choice. Never manufacture certainty.
-
-User ownership of the final choice does not justify withholding useful advice. When one option delivers the decision's stated benefit at modest cost while alternatives either omit that benefit or add a verified serious drawback, the evidence ranks it: recommend that option inline and still leave the final choice to the user. Withhold a recommendation only when a missing user priority genuinely controls the ranking.
-
-## Render the full decision brief
-
-Use this form most of the time:
-
-```text
-Background: [What was found, what led here, and why it matters.]
-
-Objective: [What this decision must achieve.]
-
-Decision: [The one choice the user needs to make, stated declaratively without a question mark.]
-
-- A — [Complete outcome]
-  - Benefits: [...]
-  - Drawbacks: [...]
-  - Impact: [...]
-- B — [Complete outcome] (Recommended)
-  - Benefits: [...]
-  - Drawbacks: [...]
-  - Impact: [...]
-  - Why I recommend it: [...]
-
-[One direct question asking the user to choose or provide another preference.]
-```
-
-In plain chat, treat the labelled `Background`, `Objective`, and `Decision` fields, the complete options, and the final direct question as required—not as optional styling. State `Decision` as a declarative phrase; reserve the only interrogative sentence and question mark for the closing line. A native tool may map the same content into its own fields instead of reproducing the labels verbatim.
-
-Put the recommendation and its reason inside the recommended option. State `Why I recommend it` explicitly rather than leaving the reason implicit in the benefits. Do not add a second recommendation section.
-
-If no option is preferred, state `No option is recommended` explicitly, then add a short `How to decide` sentence naming the concrete dimension that separates the options. `Choose based on your preference` is not a useful criterion when a more specific trade-off such as density versus readability is known.
-
-## Use the compact form narrowly
-
-Use a compact question only when all three conditions hold:
-
-1. The immediately preceding exchange already contains every fact needed to decide.
-2. The choice is low-impact.
-3. The choice is easy to reverse.
-
-The choice must also still belong to the user—for example, because they explicitly asked to choose a personal preference. If the user delegated a cheap reversible choice to the agent, decide and report instead of asking.
-
-The compact form must still state the decision, real options, concrete consequence, and inline recommendation when one exists:
-
-```text
-Decision: [The choice to be made, stated declaratively without a question mark.]
-
-- A — [Outcome and consequence]
-- B — [Outcome and consequence] (Recommended because [...])
-
-[One direct question asking the user to choose or provide another preference.]
-```
-
-When no option is supported over another, replace the marker with `No option is recommended; choose based on [...]` before the final question.
-
-If any compact-form condition is doubtful, use the full brief.
-
-## Adapt to the available interface
-
-Use the native structured question tool when it can represent the decision without hiding important context. Honour its current schema and choice limits.
-
-- Put background and objective in the surrounding message when the tool has no suitable fields.
-- Derive option labels, ordering, descriptions, recommendation markers, and rationale from the same decision model.
-- If the tool requires the recommended choice first or a `Recommended` suffix, render the canonical recommended option that way.
-- Use option descriptions for benefits, drawbacks, impact, and the reason for recommending that option.
-- Preserve a free-form route such as the tool's `Other` response when available.
-- Use plain chat when the native tool cannot faithfully express the real options or the user must supply open-ended information.
-
-Repeating the same recommendation across interface fields is acceptable when the tool requires it. Independently choosing or wording a second recommendation is not.
 
 ## Confirm consequential actions precisely
 
@@ -190,7 +100,9 @@ Do not send the question until every applicable check passes:
 
 ## Disclose decisions made without asking
 
-When making a meaningful judgment instead of asking, report it in one short line: `Picked X because Y; it is easy to reverse if you prefer Z.` Do not phrase the disclosure as a question.
+When making a meaningful judgment instead of asking, report the chosen outcome and its evidence in
+one short line. State actual reversibility when material; do not promise easy reversal without proof.
+Do not phrase the disclosure as a question.
 
 ## Invocation reliability
 

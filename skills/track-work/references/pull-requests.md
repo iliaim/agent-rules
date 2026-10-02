@@ -11,7 +11,7 @@ An issue holds the current objective, acceptance criteria, ownership and unresol
 hold implementation scope, review discussion, check results and merge history. Deployment and runtime
 records hold production facts. Link these records instead of copying the entire specification.
 
-Apply the entrypoint's issue-routing rule, including any stricter repository predicate. Routine
+Apply the [entrypoint's issue-routing rule](../SKILL.md#choose-the-record), including any stricter repository predicate. Routine
 issue-free work uses the PR as its complete work record: explain the objective, scope, verification
 and any remaining work. Do not invent an issue solely to satisfy a PR template. If investigation
 reveals independently owned follow-up work, route it through the issue rules.
@@ -100,7 +100,7 @@ to the delivery workflow and carry unresolved review feedback forward. Do not pr
 or green run as proof of the new code.
 
 At merge, log the delivered slice and its durable proof against the applicable issue criteria. Keep
-implementation, deployment and observation results distinct. Use the entrypoint's `Verify:` transfer
+implementation, deployment and observation results distinct. Read [evidence and closure](evidence-and-closure.md) for `Verify:` transfer
 and closure rules when later proof remains; a named owner and recognizable check trigger must carry
 that work. No traffic/no data remains inconclusive when observation is required.
 
@@ -124,4 +124,4 @@ PR evidence currently supports only `github.com` PRs in the issue's own reposito
 cross-repository/Enterprise work with canonical links in context or finding/handoff records, but do
 not put unsupported PR URLs into verified/closure evidence and expect helper acceptance. Obtain
 supported evidence for the criterion, or leave it open/transfer it through the existing `Verify:`
-rules. Broader PR-host/repository support requires a separately implemented and tested helper change.
+[proof rules](evidence-and-closure.md). Broader PR-host/repository support requires a separately implemented and tested helper change.

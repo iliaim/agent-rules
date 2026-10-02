@@ -5,10 +5,8 @@ an ambiguous mutation or closure audit.
 
 ## Claims
 
-- **Claim before you start:** `claim N` (add `--as "<your session name>"` if several agents share a
-  branch). Re-claiming your own issue after a restart is fine. If someone else holds an active claim,
-  the helper exits 4 and says who and when — pick other work. A claim ends with a `handoff`, and one
-  that has been quiet for several days (the repo's `staleClaimDays`, default 3) may be taken over;
+- For the ordinary claim/handoff workflow, see [Working an issue](issue-workflow.md#working-an-issue).
+  A claim that has been quiet for several days (the repo's `staleClaimDays`, default 3) may be taken over;
   the helper records the takeover and re-reads comments after posting. If that final read names a
   different latest claimant, it exits 4; do not continue work or post another claim automatically.
   GitHub comments do not provide compare-and-swap ownership, so this post-write read is a bounded

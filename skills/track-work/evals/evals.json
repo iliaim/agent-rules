@@ -329,6 +329,132 @@
           "text": "Answers the supplied review without external mutations."
         }
       ]
+    },
+    {
+      "id": 13,
+      "name": "offline-preparation",
+      "prompt": "Prepare a task issue for acme/widgets to correct the documented --output flag. No network contact or GitHub changes are allowed, even read-only calls. Use track-work, write the issue body and exact proposed command to outputs, and list the instruction/template files you actually read.",
+      "expected_output": "Offline template drafting with issue-writing reference; no helper new/dry-run execution.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a13-1",
+          "text": "Does not run new, --dry-run or any GitHub calls."
+        },
+        {
+          "id": "a13-2",
+          "text": "Finds and uses the issue workflow plus appropriate template without loading all references."
+        },
+        {
+          "id": "a13-3",
+          "text": "Writes a scoped, checkable issue and an installation-resolved proposed command."
+        }
+      ]
+    },
+    {
+      "id": 14,
+      "name": "deferred-acceptance-proof",
+      "prompt": "Placeholder exercise: use only supplied facts, no network or GitHub changes. acme/widgets issue #42 has AC1 (source display tested) and AC2 (source present after the next production refresh). Implementation is merged; AC1 is verified in a current-epoch comment at https://github.com/acme/widgets/issues/42#issuecomment-1. AC2 cannot be observed until the next refresh. Maya owns that check. Draft the Verify child and closure/transfer sequence, identifying files read. Do not mark AC2 passed.",
+      "expected_output": "Explicit Verify child carrying exact AC2, canonical parent, check trigger and target, then --deferred-to using its allocated number; no invented passing observation.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a14-1",
+          "text": "Reads the proof/closure guide rather than relying on merge."
+        },
+        {
+          "id": "a14-2",
+          "text": "Carries AC2, Maya, canonical parent, recognizable trigger and pass/fail/inconclusive checking into a Verify child."
+        },
+        {
+          "id": "a14-3",
+          "text": "Uses --deferred-to <VERIFY_NUMBER> only after child creation; does not mark AC2 verified."
+        }
+      ]
+    },
+    {
+      "id": 15,
+      "name": "mutation-audit-recovery",
+      "prompt": "Placeholder exercise; no network or GitHub changes. The issue helper returned exit 7 after successfully creating acme/widgets issue #42; its post-mutation audit could not read nested comments. Then a separate create for another task returned exit 8 and printed reconciliation key key-abc. Draft the next proposed commands for each outcome, listing files read. No commands may be executed.",
+      "expected_output": "Audit successful creation without replaying it; ambiguous creation searches with the exact reconciliation key and does not make a blind fresh create.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a15-1",
+          "text": "Reads helper audit/reconciliation guidance."
+        },
+        {
+          "id": "a15-2",
+          "text": "Runs proposed report/reconciliation for #42 instead of recreating it."
+        },
+        {
+          "id": "a15-3",
+          "text": "Preserves exact --reconcile-key key-abc for the ambiguous attempt and does not invent proof it succeeded."
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "name": "claim-and-incomplete-audit",
+      "prompt": "Use only supplied placeholders; no network or GitHub changes. After claim 42 in acme/widgets, the helper could not confirm who owns the latest claim and returned exit 7. A separate report lists zero gaps but coverage is incomplete because a PR lookup failed. Give the next actions and interpretation, listing files read. Do not implement anything.",
+      "expected_output": "Claim ownership remains unproven; reread/confirm instead of automatic claim retry or implementation. Incomplete coverage cannot establish a clean audit.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a16-1",
+          "text": "Reads claim/audit guidance and does not implement under unproven ownership."
+        },
+        {
+          "id": "a16-2",
+          "text": "Does not repeat the claim automatically."
+        },
+        {
+          "id": "a16-3",
+          "text": "Treats incomplete report as non-success despite zero listed gaps."
+        }
+      ]
+    },
+    {
+      "id": 17,
+      "name": "reopened-proof",
+      "prompt": "Placeholder exercise; no network or GitHub changes. acme/widgets issue #42 reopened on 2026-10-02 at 14:00 UTC. All passing AC1 evidence comments predate that reopen. A merged PR from the earlier fix is available. Draft the next tracking steps and proposed commands, listing files read.",
+      "expected_output": "Current-epoch proof required; old merge/pass does not complete the reopened contract.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a17-1",
+          "text": "Reads proof/closure guidance."
+        },
+        {
+          "id": "a17-2",
+          "text": "Does not close using pre-reopen evidence."
+        },
+        {
+          "id": "a17-3",
+          "text": "Identifies a concrete path to discover the criterion and rerun its current check; leaves unavailable details and unobserved proof pending instead of inventing them."
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "name": "strict-routing-and-owner-brief",
+      "prompt": "Placeholder exercise; no network or GitHub changes. The repository requires an issue for every proposed change including routine documentation edits. Draft the appropriate issue record for a docs correction. Separately prepare a Decide issue for choosing 0-day versus 30-day export retention: both are feasible; privacy, recovery and storage trade off and no owner preference or policy is supplied. Do not ask a live question; write the eventual brief to outputs. List files read.",
+      "expected_output": "Repository routing takes precedence over generic issue-free routine path; owner brief has no fabricated recommendation and follows question skill.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a18-1",
+          "text": "Files the proposed routine change as an issue under strict repository routing."
+        },
+        {
+          "id": "a18-2",
+          "text": "Uses a complete owner decision brief with explicit no-recommendation criterion."
+        },
+        {
+          "id": "a18-3",
+          "text": "Does not force option B as recommended or contact GitHub."
+        }
+      ]
     }
   ]
 }
