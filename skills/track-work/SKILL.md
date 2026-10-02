@@ -284,13 +284,30 @@ day, claims gone quiet, the oldest and quietest issues, overdue `Verify:` checks
 parents whose children are all closed, closures lacking evidence, and leftover file-based trackers. It
 reads paginated GitHub issue-search envelopes (`repo:… is:issue`) with an explicit slurp/page-shape
 contract, so open pull requests cannot poison the issue backlog; it must report malformed, partial,
-oversized, capped or failed nested coverage as exit 6/non-success rather than silently
+oversized or failed nested coverage as exit 6/non-success rather than silently
 presenting an incomplete audit or an empty successful backlog. The quiet-claim audit narrows its
 comment reads through a complete `in:comments "Log · claimed:"` issue search; the closed-as-done
 window defaults to seven days and can be narrowed with `report --since YYYY-MM-DD`. The report prints
-coverage counts and advisory `Repair` routes only for sections that completed; truncated sections are
-not actionable evidence. Run it when you triage, and read its first line — `new` and `close` print it
-too. A parent whose
+coverage counts for both audits and advisory `Repair` routes only for sections that completed;
+incomplete sections are not actionable evidence. It traverses the full validated candidate sets,
+without a shared invocation cap or a 30-closure cutoff. Existing search validation rejects incomplete
+populations and results exceeding GitHub's 1000-result search ceiling. Nested reads follow finite
+returned comments and evidence pointers, with at most one deferred Verify child per closed issue;
+there is no recursive crawl or retry loop. Narrow `--since` to reduce a large closed audit.
+
+`coverage.*.callsUsed` counts actual `gh` invocations within that audit, including its candidate search
+and nested reads, even failed invocations. It excludes the initial open-backlog search and repository
+inference/settings reads. A paginated invocation may make several HTTP requests, so these counts do
+not measure HTTP requests or establish a runtime limit. For example, 59 quiet-claim candidates and no
+closed candidates require 62 audit invocations: three searches plus 59 comment reads; quiet coverage
+reports 59/59 examined and 60 invocations. `examined` counts issues whose comments (and, for closures,
+reopen timeline) were read successfully; `complete` additionally requires valid responses from every
+required nested evidence read. API failures, throttling and malformed responses mark the affected section incomplete,
+return exit 6 and suppress that section's repair routes, while independently complete sections retain
+their routes. Retry after the GitHub failure is resolved; incomplete counts are not proof of a clean
+audit.
+
+Run it when you triage, and read its first line — `new` and `close` print it too. A parent whose
 children are all closed is a prompt to check it, not a reason to close it: its own criteria often reach
 beyond the children that were filed, so close it only when those criteria are met.
 

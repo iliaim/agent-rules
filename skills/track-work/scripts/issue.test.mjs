@@ -1796,7 +1796,7 @@ test('report: exposes an actionable repair for a complete quiet-claim audit', as
   }]);
 });
 
-test('report: closed-audit truncation reports coverage and withholds partial repairs', async () => {
+test('report: audits 31 closures without the old shared-budget cutoff', async () => {
   const closed = Array.from({ length: 31 }, (_, index) => ({
     number: index + 1,
     title: `closed ${index}`,
@@ -1807,8 +1807,9 @@ test('report: closed-audit truncation reports coverage and withholds partial rep
   const code = await run(['report', '--repo', REPO, '--json'], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
   const data = JSON.parse(stdout.text());
-  assert.deepEqual(data.coverage.closedAsDone, { eligible: 31, examined: 0, callsUsed: 1, complete: false });
-  assert.equal(data.repairableFindings.some((finding) => finding.kind === 'closed-as-done'), false);
+  assert.deepEqual(data.coverage.closedAsDone, { eligible: 31, examined: 31, callsUsed: 63, complete: true });
+  assert.equal(data.repairableFindings.filter((finding) => finding.kind === 'closed-as-done').length, 31);
+  assert.deepEqual(data.truncatedSections, []);
 });
 
 test('report: closed repair hints emit one evidence command per missing AC', async () => {
@@ -2384,21 +2385,175 @@ test('report: never issues a write command or a graphql call', async () => {
   }
 });
 
-test('report: the API call cap stops further lookups and reports the truncation', async () => {
-  const openIssues = Array.from({ length: 70 }, (_, i) => completeSearchIssue({
-    number: i + 1, title: `t${i}`, body: '', labels: [], created_at: '2026-01-01T00:00:00Z', updated_at: '2026-01-01T00:00:00Z',
+function report59Candidates({ failure = null, closed = [] } = {}) {
+  const candidates = Array.from({ length: 59 }, (_, i) => completeSearchIssue({
+    number: i + 1, title: `claimed work ${i + 1}`,
   }));
+  const excluded = completeSearchIssue({ number: 60, title: 'unclaimed work' });
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope(openIssues)],
-    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('in%3Acomments'), validSearchEnvelope(candidates)],
+    [(a) => isCmd(a, 'api') && a[1].includes('state%3Aopen'), validSearchEnvelope([...candidates, excluded])],
+    [(a) => isCmd(a, 'api') && a[1].includes('state%3Aclosed'), validSearchEnvelope(closed)],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/59/comments` && failure !== null, failure],
+    [(a) => isCmd(a, 'api') && /\/issues\/[1-5]?\d\/comments$/.test(a[1]), okJson([
+      { body: 'Log · claimed: someone · repo', created_at: '2026-09-15T00:00:00Z' },
+    ])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     emptyComments,
   ]);
-  const code = await run(['report', '--repo', REPO], deps);
-  assert.equal(code, EXIT_CODES.INCOMPLETE);
-  assert.ok(deps.gh.calls.length <= 61, `expected calls capped near 60, got ${deps.gh.calls.length}`);
-  assert.match(stdout.text(), /API call cap reached/);
+  return { deps, stdout };
+}
+
+for (const json of [false, true]) {
+  test(`report: completes 59 quiet-claim candidates beyond 60 gh invocations (${json ? 'JSON' : 'text'})`, async () => {
+    const { deps, stdout } = report59Candidates();
+    const code = await run(['report', '--repo', REPO, ...(json ? ['--json'] : [])], deps);
+    assert.equal(code, EXIT_CODES.OK);
+    assert.equal(deps.gh.calls.length, 62); // Three searches plus 59 candidate comment reads.
+    assert.equal(deps.gh.calls.filter((a) => a[1].endsWith('/comments')).length, 59);
+    assert.equal(deps.gh.calls.some((a) => a[1].endsWith('/issues/60/comments')), false);
+    if (json) {
+      const data = JSON.parse(stdout.text());
+      assert.deepEqual(data.coverage.quietClaims, { eligible: 59, examined: 59, callsUsed: 60, complete: true });
+      assert.deepEqual(data.coverage.closedAsDone, { eligible: 0, examined: 0, callsUsed: 1, complete: true });
+      assert.equal(data.claimedButQuiet.length, 59);
+      assert.equal(data.repairableFindings.length, 59);
+      assert.deepEqual(data.truncatedSections, []);
+    } else {
+      assert.match(stdout.text(), /Quiet-claims review coverage: 59\/59 examined \(60 gh invocations, complete\)/);
+      assert.match(stdout.text(), /Repair #59:/);
+      assert.doesNotMatch(stdout.text(), /Note: some sections were incomplete|cap reached/);
+    }
+  });
+}
+
+for (const [name, failure] of [
+  ['API failure', { status: 1, stdout: '', stderr: 'HTTP 500' }],
+  ['primary throttling', { status: 1, stdout: '', stderr: 'HTTP 403: API rate limit exceeded' }],
+  ['secondary throttling', { status: 1, stdout: '', stderr: 'HTTP 429: secondary rate limit' }],
+  ['malformed response', { status: 0, stdout: '{}', stderr: '' }],
+]) {
+  test(`report: 59th candidate ${name} fails closed after 60 gh invocations`, async () => {
+    const { deps, stdout } = report59Candidates({ failure });
+    assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
+    const data = JSON.parse(stdout.text());
+    assert.equal(deps.gh.calls.length, 62);
+    assert.deepEqual(data.coverage.quietClaims, { eligible: 59, examined: 58, callsUsed: 60, complete: false });
+    assert.equal(data.coverage.closedAsDone.complete, true);
+    assert.deepEqual(data.truncatedSections, ['quiet-claims review']);
+    assert.equal(data.claimedButQuiet.length, 58);
+    assert.deepEqual(data.repairableFindings, []);
+  });
+}
+
+test('report: closed audit does not exhaust the 59-candidate quiet-claim workload', async () => {
+  const closed = [completeSearchIssue({
+    number: 91, title: 'Investigate: report behavior', labels: [{ name: 'type:task' }],
+    body: '## Findings\nKnown cause\n## Recommendation\nApply fix\n## Follow-ups\nNo further work\n',
+  }, true)];
+  const { deps, stdout } = report59Candidates({ closed });
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.OK);
+  const data = JSON.parse(stdout.text());
+  assert.equal(deps.gh.calls.length, 64); // Three searches, 59 comments, one closed comment and timeline.
+  assert.deepEqual(data.coverage.closedAsDone, { eligible: 1, examined: 1, callsUsed: 3, complete: true });
+  assert.deepEqual(data.coverage.quietClaims, { eligible: 59, examined: 59, callsUsed: 60, complete: true });
+  assert.equal(data.repairableFindings.length, 59);
+  assert.deepEqual(data.truncatedSections, []);
 });
+
+for (const [name, failure] of [
+  ['API failure', { status: 1, stdout: '', stderr: 'HTTP 500' }],
+  ['throttling', { status: 1, stdout: '', stderr: 'HTTP 429: secondary rate limit' }],
+  ['malformed response', { status: 0, stdout: '{}', stderr: '' }],
+]) {
+  for (const source of ['decision', 'success', 'PR', 'Verify']) {
+    test(`report: nested ${source} ${name} withholds closed-section repairs`, async () => {
+      const success = 'production check passed #999';
+      const done = source === 'Verify' ? `pass: ${success}` : 'shipped';
+      const key = createHash('sha256').update(`${REPO}\0${46}\0done:${done}\0success:${source === 'success' ? success : ''}\0deferred:`).digest('hex').slice(0, 16);
+      const closed = [{
+        number: 46, title: source === 'decision' ? 'Decide: production path' : source === 'Verify' ? 'Verify: production check' : 'completed work',
+        labels: [{ name: 'type:change' }],
+        body: source === 'decision' ? 'Answer: #999\n'
+          : '## Acceptance criteria\n- [ ] AC1: checked result\n' + (source === 'success' ? '## Success criteria\nObserved production result\n' : ''),
+      }];
+      const comments = ['success', 'Verify'].includes(source) ? [{
+        body: `Done: ${done}\nEvidence: release proof https://example.com/check\n${source === 'success' ? `Success check: ${success}\n` : ''}Closure key: ${key}`,
+        created_at: '2026-09-23T12:00:00Z', html_url: `https://github.com/${REPO}/issues/46#issuecomment-9`,
+      }] : source === 'PR' ? [{
+        body: `Log · verified: AC2 ✔ production check passed https://github.com/${REPO}/pull/91`,
+        created_at: '2026-09-23T12:00:00Z', html_url: `https://github.com/${REPO}/issues/46#issuecomment-9`,
+      }] : [];
+      const { deps, stdout } = reportDeps({ closed, open: [{ number: 88, title: 'quiet work' }] });
+      const baseGh = deps.gh;
+      deps.gh = routerGh([
+        [(a) => a[1] === `repos/${REPO}/${source === 'PR' ? 'pulls/91' : 'issues/999'}`, failure],
+        [(a) => a[1] === `repos/${REPO}/issues/46/comments`, okJson(comments)],
+        [(a) => a[1] === `repos/${REPO}/issues/88/comments`, okJson([
+          { body: 'Log · claimed: someone · repo', created_at: '2026-09-15T00:00:00Z' },
+        ])],
+        [() => true, (a) => baseGh(a)],
+      ]);
+      assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
+      const data = JSON.parse(stdout.text());
+      assert.equal(data.coverage.closedAsDone.complete, false);
+      assert.equal(data.coverage.quietClaims.complete, true);
+      assert.ok(data.truncatedSections.includes('closed-as-done review'));
+      assert.equal(data.repairableFindings.length, 1);
+      assert.equal(data.repairableFindings[0].kind, 'quiet-claim');
+      assert.equal(data.repairableFindings[0].number, 88);
+      assert.ok(deps.gh.calls.some((a) => a[1].endsWith(source === 'PR' ? '/pulls/91' : '/issues/999')));
+    });
+  }
+}
+
+for (const endpoint of ['issue', 'comments', 'timeline', 'terminal pointer']) {
+  test(`report: deferred Verify ${endpoint} throttling leaves closed coverage incomplete`, async () => {
+    const parent = completeSearchIssue({
+      number: 7, title: 'deferred success', labels: [{ name: 'type:epic' }],
+      body: '## Success criteria\nThe odds page loads correctly.\n',
+    }, true);
+    const child = {
+      number: 99, state: 'closed', title: 'Verify: production success', labels: [{ name: 'type:task' }],
+      closed_at: '2026-10-01T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/99/timeline`,
+      body: '## What to confirm\nSuccess criteria for #7: odds page loads correctly\n## Check when\n2026-10-01\n## How to check\nOpen https://example.com/deployed and record pass, fail or inconclusive.\n',
+      parent: { number: 7, html_url: `https://github.com/${REPO}/issues/7`, url: `https://api.github.com/repos/${REPO}/issues/7` },
+    };
+    const done = 'pass: production check passed #999';
+    const key = createHash('sha256').update(`${REPO}\0${99}\0done:${done}\0success:\0deferred:`).digest('hex').slice(0, 16);
+    const responses = {
+      issue: okJson(child), comments: okJson([{
+        body: `Done: ${done}\nEvidence: live check https://example.com/check\nClosure key: ${key}`,
+        created_at: '2026-09-30T12:00:00Z', html_url: `https://github.com/${REPO}/issues/99#issuecomment-3`,
+      }]), timeline: okJson([]), 'terminal pointer': okJson(completeSearchIssue({ number: 999, title: 'proof' })),
+    };
+    responses[endpoint] = { status: 1, stdout: '', stderr: 'HTTP 429: secondary rate limit' };
+    const { deps, stdout } = reportDeps({ closed: [parent] });
+    const baseGh = deps.gh;
+    deps.gh = routerGh([
+      [(a) => a[1] === `repos/${REPO}/issues/7/comments`, okJson([{
+        body: 'Done: shipped\nEvidence: none recorded\nClosure key: caab6fd6285cbfba\nVerification deferred to #99',
+        created_at: '2026-09-23T12:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-2`,
+      }])],
+      [(a) => a[1] === `repos/${REPO}/issues/99`, responses.issue],
+      [(a) => a[1] === `repos/${REPO}/issues/99/comments`, responses.comments],
+      [(a) => a[1] === `https://api.github.com/repos/${REPO}/issues/99/timeline`, responses.timeline],
+      [(a) => a[1] === `repos/${REPO}/issues/999`, responses['terminal pointer']],
+      [() => true, (a) => baseGh(a)],
+    ]);
+    assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
+    const data = JSON.parse(stdout.text());
+    assert.equal(data.coverage.closedAsDone.complete, false);
+    assert.ok(data.truncatedSections.includes('closed-as-done review'));
+    assert.deepEqual(data.repairableFindings, []);
+    const failedPath = {
+      issue: `repos/${REPO}/issues/99`, comments: `repos/${REPO}/issues/99/comments`,
+      timeline: `https://api.github.com/repos/${REPO}/issues/99/timeline`, 'terminal pointer': `repos/${REPO}/issues/999`,
+    }[endpoint];
+    assert.ok(deps.gh.calls.some((a) => a[1] === failedPath));
+  });
+}
 
 test('report: flattens multi-page open, closed and comment responses', async () => {
   const closedIssue = {
@@ -2887,11 +3042,13 @@ test('report: failed PR lookup is incomplete, not clean evidence', async () => {
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
 });
 
-test('report: recent closures over the bounded review limit are incomplete', async () => {
+test('report: text coverage completes 31 closures and exposes their evidence gaps', async () => {
   const closed = Array.from({ length: 31 }, (_, index) => ({ number: index + 1, title: `closed ${index}`, labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', body: '' }));
   const { deps, stdout } = reportDeps({ closed });
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
-  assert.match(stdout.text(), /incomplete or truncated/);
+  assert.match(stdout.text(), /Closed-as-done review coverage: 31\/31 examined \(63 gh invocations, complete\)/);
+  assert.match(stdout.text(), /Repair #31:/);
+  assert.doesNotMatch(stdout.text(), /Note: some sections were incomplete/);
 });
 
 test('report: completed typed issues without parseable criteria are not clean evidence', async () => {
