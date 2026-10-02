@@ -85,4 +85,3 @@ current reopen epoch; an incidental comment or an older closure marker is not en
 the same repository, then records a closure marker before the remote close so an ambiguous close can
 be reconciled by the exact duplicate target. If the issue is already closed without that marker, the
 helper fails closed rather than assuming the duplicate close succeeded.
-
