@@ -1,5 +1,8 @@
 # Evaluation rubric
 
+The shared [smoke suite](../../../evals/README.md) covers installed discovery and tracking integration;
+use this rubric to grade its drafted questions.
+
 Score each applicable criterion as `0` (missing or wrong), `1` (partial), or `2` (clear and correct). Record `N/A` only when the case intentionally does not require that element.
 
 | Criterion | Full-credit behaviour |
