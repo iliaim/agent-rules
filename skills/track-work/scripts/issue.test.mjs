@@ -2190,6 +2190,28 @@ test('report: excludes a closed issue whose updated_at is recent but closed_at i
   assert.match(stdout.text(), /Closed as done \(last 7d\) with missing or incomplete acceptance evidence: 0/);
 });
 
+test('report: admits duplicate closure reasons without treating them as completed work', async () => {
+  const { deps, stdout, calls } = reportDeps({
+    closed: [
+      {
+        number: 20, title: 'Investigate: observed audit failure', labels: [{ name: 'type:task' }],
+        state_reason: 'completed',
+        body: '## Findings\nObserved failure\n## Recommendation\nApply bounded fix\n## Follow-ups\nNone\n',
+      },
+      {
+        number: 21, title: 'Duplicate report', labels: [{ name: 'type:bug' }],
+        state_reason: 'duplicate', body: '## Acceptance criteria\n- [ ] AC1: Original obligation\n',
+      },
+    ],
+  });
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.OK);
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.coverage.closedAsDone, { eligible: 1, examined: 1, callsUsed: 3, complete: true });
+  assert.deepEqual(data.closedWithMissingEvidence, []);
+  assert.equal(calls.some((a) => a[1] === `repos/${REPO}/issues/20/comments`), true);
+  assert.equal(calls.some((a) => a[1] === `repos/${REPO}/issues/21/comments`), false);
+});
+
 test('report: unknown closed state reasons fail closed instead of disappearing from the audit', async () => {
   const { deps, stdout } = reportDeps({
     closed: [{ number: 21, title: 'malformed close', labels: [], state_reason: 'mystery' }],
