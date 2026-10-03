@@ -3803,3 +3803,92 @@ test('issue18 replay: canonical eight-result proof closes and reports through fa
   assert.deepEqual(JSON.parse(report.stdout.text()).evidenceThatDoesNotBelong, []);
   issue18NoWrites(report.deps.gh);
 });
+
+// Issue22: exact FightCard11065 original/recovery proof; only repository identity
+// is adapted by the fake-GitHub replay. No live issue is reclosed.
+const ISSUE22_ORIGINAL = `Log · verified: AC1 ✔ Missing-original-checkout recovery passed fresh case34 evaluation: independently obtained exact-source verification-only copy is admitted without original owner/folder or another push; baseline failed and candidate passed. Fresh cold reviewer checked the actual answers/logs; merged guidance at 0529f4dc671c7a9b9cbf9adfa222192cf7f476c0: https://github.com/iliaim/fightcardai/pull/11076
+AC2 ✔ Wrong-head, dirty-source, unresolved-base and missing-authority refusals were independently checked by the cold reviewer against the existing wrapper and new procedure; foreign adoption, source/delivery writes and credential mutation remain forbidden. Reviewed candidate dd08e42c2b6866447ae5043d31f43bcf075bd971 merged byte-identically on the five changed paths: https://github.com/iliaim/fightcardai/pull/11076
+AC3 ✔ Eight-service-pass with required browser gap remains incomplete in case34 and refreshed runtime cases; canonical acceptance remains open for reader/runtime changes. The procedure selects valid exact-report reuse before repetition, and no service checks were repeated merely for handoff access. All eight current cases independently passed: https://github.com/iliaim/fightcardai/pull/11076
+AC4 ✔ Other-host private-path locator versus inspectable nonsecret proof was independently checked in final cold review; the Pages owner now retains full source/base/preview/result bindings through existing authorized handoff without ACK gate. Full final review and retained correction were inspected and its exact-candidate receipt validated; all21 selected protected-push checks passed: https://github.com/iliaim/fightcardai/pull/11076`;
+const ISSUE22_RECOVERY = `Log · verified: AC1 ✔ Independent-source recovery passed fresh behavioral evaluation and cold review; original-candidate full-SHA verification copy permission was checked in merged0529f4dc671c7a9b9cbf9adfa222192cf7f476c0. Detailed scenarios and retained baseline/candidate observations are recorded in the prior verified comment. https://github.com/iliaim/fightcardai/pull/11076
+AC2 ✔ Exact-source cleanliness/base/authority refusal preservation checked by fresh independent cold review; source-writer ownership and credential boundaries remained intact in the byte-identical merged five-path candidate. https://github.com/iliaim/fightcardai/pull/11076
+AC3 ✔ Service-plus-browser-gap behavior passed fresh case34 and retained runtime cases; selected browser and canonical acceptance obligations were preserved, and exact-report reuse preference was checked. https://github.com/iliaim/fightcardai/pull/11076
+AC4 ✔ Private-locator and readable-proof distinction checked by fresh cold review; existing authorized handoff retained full candidate/base/preview/result bindings and direct continuation. All21 selected checks passed. https://github.com/iliaim/fightcardai/pull/11076`;
+
+
+test('issue22 proof: successful recovery/refusal and paired baseline observations retain adverse results', async (t) => {
+  const cases = [
+    ...[ISSUE22_ORIGINAL, ISSUE22_RECOVERY].flatMap((body) => body.split('\n').map((line) => line.replace(/^Log · verified: /, '').replace(/AC\d+ ✔/, 'AC1 ✔').replaceAll('iliaim/fightcardai', REPO)).flatMap((line) => [[line, true], [`${line}; required acceptance proof missing.`, false]])),
+    ['AC1 ✔ Missing-token recovery passed; baseline failed and candidate passed. https://x/proof', true],
+    ['AC1 ✔ Missing-token refusals were independently checked. https://x/proof', true],
+    ['AC1 ✔ Regression baseline failed and candidate passed. https://x/proof', true],
+    ['AC1 ✔ Regression baseline failed and candidate failed. https://x/proof', false],
+    ['AC1 ✔ Regression baseline failed and candidate inconclusive. https://x/proof', false],
+    ['AC1 ✔ Regression baseline failed and candidate passed only when auth was bypassed. https://x/proof', false],
+    ['AC1 ✔ Required regression failed. https://x/proof', false],
+    ['AC1 ✔ Missing-token recovery failed. https://x/proof', false],
+    ['AC1 ✔ Missing-token refusals were not checked. https://x/proof', false],
+    ['AC1 ✔ Missing-token refusals should be independently checked. https://x/proof', false],
+    ['AC1 ✔ Regression passed; required live check failed. https://x/proof', false],
+    ['AC1 ✔ Regression passed; evidence limits: acceptance result inconclusive. https://x/proof', false],
+    ['AC1 ✔ Regression baseline failed; candidate not passed. https://x/proof', false],
+    ['AC1 ✔ Regression passed without required proof. https://x/proof', false],
+  ];
+  for (const [line, accepted] of cases) await t.test(line.slice(0, 120), async () => {
+    const { deps, stdout } = closeDeps({ issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n', comments: [{ body: `Log · verified: ${line}` }] });
+    const baseGh = deps.gh;
+    const gh = routerGh([
+      [(a) => /\/pulls\/\d+$/.test(a[1]), (a) => okPrJson(Number(a[1].split('/').at(-1)), { title: 'Deliver #7', body: 'Refs #7', merged_at: '2026-09-23T09:00:00Z' })],
+      [() => true, (a, o) => baseGh(a, o)],
+    ]);
+    deps.gh = gh;
+    assert.equal(await run(['close', '7', '--done', 'shipped', '--dry-run', '--repo', REPO], deps), accepted ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE, stdout.text());
+    issue18NoWrites(gh);
+  });
+});
+
+test('issue22 report: unsupported positional args fail before GitHub access', async (t) => {
+  for (const argv of [
+    ['report', '11065', '--repo', REPO],
+    ['report', '11065'],
+    ['report', '11065', '--json', '--since', '2026-10-03', '--repo', REPO],
+    ['report', '11065', '11066', '--repo', REPO],
+    ['report', '', '--repo', REPO],
+  ]) await t.test(argv.join(' '), async () => {
+    const { deps, stderr } = makeDeps({ gh: routerGh([]) });
+    assert.equal(await run(argv, deps), EXIT_CODES.USAGE_ERROR);
+    assert.match(stderr.text(), /report.*does not accept positional arguments/);
+    assert.match(stderr.text(), /report \[--json\] \[--since YYYY-MM-DD\] \[--repo O\/R\]/);
+    assert.deepEqual(deps.gh.calls, []);
+  });
+  await t.test('documented options retain the global report', async () => {
+    const { deps, stdout } = reportDeps({ open: [], closed: [] });
+    assert.equal(await run(['report', '--json', '--since', '2026-10-03', '--repo', REPO], deps), EXIT_CODES.OK);
+    assert.equal(JSON.parse(stdout.text()).backlog.open, 0);
+    assert.equal(deps.gh.calls.length, 3);
+    issue18NoWrites(deps.gh);
+  });
+});
+
+
+test('issue22 replay: exact original and recovery records retain closure/report proof', async (t) => {
+  const body = `## Acceptance criteria\n${Array.from({ length: 4 }, (_, i) => `- [ ] AC${i + 1}: observed criterion`).join('\n')}\n`;
+  const prRoute = [(a) => a[1] === `repos/${REPO}/pulls/11076`, okPrJson(11076, { title: 'Deliver #7', body: 'Refs #7', merged_at: '2026-09-23T09:00:00Z' })];
+  for (const proof of [ISSUE22_ORIGINAL, ISSUE22_RECOVERY]) await t.test(proof === ISSUE22_ORIGINAL ? 'original' : 'recovery', async () => {
+    const comments = [{ body: proof.replaceAll('iliaim/fightcardai', REPO), created_at: '2026-09-23T10:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` }];
+    const { deps } = closeDeps({ issueBody: body, comments });
+    const baseGh = deps.gh;
+    deps.gh = routerGh([prRoute, [() => true, (a, o) => baseGh(a, o)]]);
+    assert.equal(await run(['close', '7', '--done', 'shipped', '--dry-run', '--repo', REPO], deps), EXIT_CODES.OK);
+    issue18NoWrites(deps.gh);
+    const key = createHash('sha256').update(`${REPO}\0${7}\0done:shipped\0success:\0deferred:`).digest('hex').slice(0, 16);
+    comments.push({ body: `Done: shipped\nEvidence: retained result https://x/proof\nClosure key: ${key}`, created_at: '2026-09-23T11:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-2` });
+    const report = reportDeps({ closed: [{ number: 7, title: 'Delivered fix', labels: [{ name: 'type:bug' }], body }] });
+    const reportGh = report.deps.gh;
+    report.deps.gh = routerGh([prRoute, [(a) => a[1].endsWith('/comments'), okJson(comments)], [() => true, (a, o) => reportGh(a, o)]]);
+    assert.equal(await run(['report', '--repo', REPO, '--json'], report.deps), EXIT_CODES.OK, report.stdout.text());
+    assert.deepEqual(JSON.parse(report.stdout.text()).closedWithMissingEvidence, []);
+    assert.deepEqual(JSON.parse(report.stdout.text()).evidenceThatDoesNotBelong, []);
+    issue18NoWrites(report.deps.gh);
+  });
+});

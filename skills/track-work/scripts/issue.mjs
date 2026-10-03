@@ -1028,6 +1028,10 @@ function hasPositiveEvidenceContext(line) {
     .join('; ');
   if (hasUnsupportedResultModality(scoped)) return false;
   const result = scoped
+    // Explicit successful recovery/refusal subjects and before/after pairs
+    // describe a passing check, rather than a failed candidate observation.
+    .replace(/\b(?:missing|blocked|broken|error)(?:-[\w]+)+\s+(?:recovery|refusals?)\s+(?:passed|(?:was|were)\s+(?:independently\s+)?checked)\b/gi, 'refusal check passed')
+    .replace(/\b(?:the\s+)?baseline\s+failed\s+and\s+(?:the\s+)?candidate\s+passed\b/gi, 'before-after regression passed')
     // A negative scenario before a passing test result describes the test's subject.
     .replace(/\b(?:missing|blocked|broken|error|failure)[\w\s,/-]*?\b(?:tests?|fixtures?|cases|suite)\b\s+(?:passed|checked)\b/gi, 'refusal tests passed')
     .replace(/\bfailure(?=[-/]state\b|\/symlink\b)/gi, 'scenario')
@@ -2330,6 +2334,11 @@ function isVerifyOverdue(body, today) {
 }
 
 function cmdReport(args, flags, deps) {
+  if (args.length) {
+    printUsage(deps, 'report does not accept positional arguments', 'report audits the repository backlog',
+      'use report [--json] [--since YYYY-MM-DD] [--repo O/R]');
+    return EXIT_CODES.USAGE_ERROR;
+  }
   const repo = repoOrFail(flags, deps);
   if (!repo) return EXIT_CODES.GH_FAILURE;
   const requestedSince = flags.since === undefined ? null : parseReportSince(flags.since);
