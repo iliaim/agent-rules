@@ -1488,7 +1488,7 @@ test('close --done: Verify issues reject an unresolved issue pointer before writ
     }
     return baseGh(args, opts);
   };
-  const code = await run(['close', '99', '--done', 'pass: checked #999', '--repo', REPO], deps);
+  const code = await run(['close', '99', '--done', 'pass: scenario passed #999', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /Verify closure evidence issue pointer is not resolvable/);
   assert.equal(calls.filter((a) => isCmd(a, 'issue', 'comment')).length, 0);
@@ -1503,9 +1503,20 @@ test('close --done: Verify pass results reject pending observations', async () =
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
 });
 
-test('close --done: a Verify issue can close with an explicit result and pointer', async () => {
+test('close --done: a Verify pass label cannot substitute for a positive observation', async () => {
+  for (const done of ['pass: https://x/check', 'pass: Original case proof delivered https://x/check']) {
+    const { deps, stdout } = verifyCloseDeps();
+    const code = await run(['close', '99', '--done', done, '--repo', REPO], deps);
+    assert.equal(code, EXIT_CODES.INCOMPLETE);
+    assert.match(stdout.text(), /Verify closure pass result is not positive/);
+    assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'comment')).length, 0);
+    assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
+  }
+});
+
+test('close --done: a Verify issue can close with an explicit observation and pointer', async () => {
   const { deps } = verifyCloseDeps();
-  const code = await run(['close', '99', '--done', 'pass: https://x/check', '--repo', REPO], deps);
+  const code = await run(['close', '99', '--done', 'pass: scenario passed https://x/check', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
 });
 

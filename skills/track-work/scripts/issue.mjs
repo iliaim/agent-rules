@@ -2187,7 +2187,8 @@ function cmdClose(args, flags, deps) {
       ));
       return EXIT_CODES.INCOMPLETE;
     }
-    if (isVerifyIssue && /^\s*pass\s*[:\-–—]/i.test(flags.done) && !hasPositiveSuccessResult(flags.done)) {
+    if (isVerifyIssue && /^\s*pass\s*[:\-–—]/i.test(flags.done)
+      && !hasPositiveSuccessResult(flags.done.replace(/^\s*pass\s*[:\-–—]\s*/i, ''))) {
       print(deps.stdout, msg(
         'Verify closure pass result is not positive',
         'a pass label cannot turn a pending, missing or negative observation into evidence',
