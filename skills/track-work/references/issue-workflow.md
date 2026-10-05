@@ -196,5 +196,9 @@ implications and forward-fix path; "revert the PR" is not universal.
 ## Repo settings
 
 Optional `.github/track-work.json`: `openIssueBudget` (default 100), `automationTitlePrefixes`
-(default none), `staleClaimDays` (default 3). Anything else specific to a repo — priority meanings,
+(default none), `staleClaimDays` (default 3), `openIssueBudgetCounts` (default absent: every non-automation
+open issue counts). Set it to a list of lanes, e.g. `["now", "decisions"]`, to count only those. Lanes, first
+match wins: `alerts` (automation prefix or `[bot-alert]`), `waiting` (`Verify:` title or `waiting` label),
+`decisions` (`needs:owner`), `now` (the rest); the pinned `Backlog health` issue never counts. `report`
+prints which basis is in use. Anything else specific to a repo — priority meanings,
 labels other tools depend on, a pinned launch line — belongs in that repo's `AGENTS.md`, not here.

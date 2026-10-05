@@ -2205,6 +2205,75 @@ test('new and close succeed with a warning when the post-mutation backlog recoun
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
 });
 
+// openIssueBudgetCounts: the budget counts only the listed lanes (Alerts > Waiting > Decisions > Now).
+const LANE_ISSUES = [
+  { number: 1, title: 'plain work' },
+  { number: 2, title: 'more work', labels: [{ name: 'type:change' }] },
+  { number: 3, title: 'owner call', labels: [{ name: 'needs:owner' }] },
+  { number: 4, title: 'Verify: later check' },
+  { number: 5, title: 'parked', labels: [{ name: 'waiting' }] },
+  { number: 6, title: '[bot-alert] news-refresh' },
+  { number: 7, title: 'Backlog health' },
+  { number: 8, title: 'owner call on a Verify', labels: [{ name: 'needs:owner' }] },
+];
+
+test('report: openIssueBudgetCounts counts only Now + Decisions, not Waiting, Alerts or the pinned report', async () => {
+  const { deps, stdout } = reportDeps({ open: LANE_ISSUES, settingsJson: { openIssueBudgetCounts: ['now', 'decisions'] } });
+  assert.equal(await run(['report', '--json', '--repo', REPO], deps), EXIT_CODES.OK);
+  const data = JSON.parse(stdout.text());
+  // 1, 2 (Now) + 3, 8 (Decisions); 4, 5 Waiting; 6 Alerts; 7 pinned.
+  assert.equal(data.backlog.open, 4);
+  assert.deepEqual(data.backlog.counts, ['now', 'decisions']);
+});
+
+test('report: lane precedence is Alerts > Waiting > Decisions > Now, and Waiting/Alerts can be counted', async () => {
+  const owner = [{ name: 'needs:owner' }];
+  const open = [
+    { number: 1, title: 'Verify: owner check', labels: owner },
+    { number: 2, title: 'parked owner call', labels: [...owner, { name: 'waiting' }] },
+    { number: 3, title: '[event-lifecycle] stuck', labels: [{ name: 'waiting' }] },
+    { number: 4, title: '[bot-alert] x', labels: owner },
+  ];
+  const count = async (lanes) => {
+    const { deps, stdout } = reportDeps({ open, settingsJson: { automationTitlePrefixes: ['[event-lifecycle]'], openIssueBudgetCounts: lanes } });
+    assert.equal(await run(['report', '--json', '--repo', REPO], deps), EXIT_CODES.OK);
+    return JSON.parse(stdout.text()).backlog.open;
+  };
+  assert.equal(await count(['decisions']), 0);
+  assert.equal(await count(['waiting']), 2);
+  assert.equal(await count(['alerts']), 2);
+});
+
+test('report: without openIssueBudgetCounts every non-automation issue counts, and the text says so', async () => {
+  const { deps, stdout } = reportDeps({ open: LANE_ISSUES, settingsJson: { automationTitlePrefixes: ['[bot-alert]'] } });
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(stdout.text(), /^Backlog: 7 open · budget 100/);
+  assert.match(stdout.text(), /Budget counts: all open issues except automation \(no openIssueBudgetCounts/);
+});
+
+test('report: the text budget line names the counted lanes', async () => {
+  const { deps, stdout } = reportDeps({ open: LANE_ISSUES, settingsJson: { openIssueBudgetCounts: ['now', 'decisions'] } });
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(stdout.text(), /^Backlog: 4 open · budget 100 \(under by 96\)\nBudget counts: now \+ decisions/);
+});
+
+test('new/close backlog line uses the same lane count as report', async () => {
+  const { deps, stdout } = reportDeps({ open: LANE_ISSUES, settingsJson: { openIssueBudgetCounts: ['decisions'] } });
+  const base = deps.gh;
+  deps.gh = routerGh([noDuplicates, [() => true, (a, o) => base(a, o)]]);
+  const bodyPath = writeFixture(deps.cwd(), 'body.md', GOOD_BUG_BODY);
+  assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--dry-run'], deps), EXIT_CODES.OK, stdout.text());
+  assert.match(stdout.text(), /Backlog: 2 open · budget 100/);
+});
+
+test('settings: an invalid openIssueBudgetCounts is refused rather than silently counting everything', async () => {
+  for (const bad of [[], ['nope'], 'now', ['now', 7]]) {
+    const { deps, stderr, stdout } = reportDeps({ open: LANE_ISSUES, settingsJson: { openIssueBudgetCounts: bad } });
+    assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE, JSON.stringify(bad));
+    assert.match(stderr.text() + stdout.text(), /openIssueBudgetCounts must be a non-empty list of lanes/);
+  }
+});
+
 test('report: flags an open Verify: issue whose Check when date has passed', async () => {
   const { deps, stdout } = reportDeps({
     open: [{
