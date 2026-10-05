@@ -66,7 +66,7 @@ and identity checks fail closed. Treat these signals as stopping/reconciliation 
 - Exit 3: fill the draft and rerun the printed command within the same authorization scope.
 - Exit 4: someone else holds the claim; do not implement or automatically reclaim it.
 - Exit 6: proof/coverage is incomplete; do not claim completion or a clean audit.
-- Exit 7/8: ownership/mutation audit is unproven, or a mutation may have applied; read the recovery
+- Exit 7/8: claim ownership is unproven, or a mutation may have applied; read the recovery
   guide and reconcile before repeating a mutation or continuing unproven ownership.
 
 ## Preserve the completion contract

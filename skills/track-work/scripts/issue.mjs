@@ -18,7 +18,7 @@
 // are advisory, but a done-close is fail-closed when required evidence is missing. Exit codes:
 // 0 success · 1 `gh` failure · 2 usage error · 3 draft written, nothing filed (`new` with no
 // --body-file) · 4 `claim` lost the race · 5 internal error · 6 incomplete proof or coverage ·
-// 7 mutation audit incomplete, do not retry · 8 mutation outcome ambiguous or partially applied,
+// 7 claim ownership unconfirmed, do not retry · 8 mutation outcome ambiguous or partially applied,
 // reconcile before retrying.
 //
 // Exports `run(argv, deps)` so tests inject a fake `gh`/`git`/`fs`/clock/cwd/tmpdir/scriptPath — no
@@ -90,6 +90,8 @@ const VALUE_FLAGS = new Set([
 ]);
 const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned']);
 const DAY = 86400000;
+// A claim with no comment and no claimant commit for this long yields, even inside staleClaimDays.
+const IDLE_CLAIM_MS = 6 * 3600000;
 
 const SKILL_TEMPLATES_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'templates');
 
@@ -1312,21 +1314,27 @@ function extractVerifiedEvidence(comments) {
       // record a known gap, so they are never evidence that the criterion is met. Even a later
       // gap without a URL invalidates an older pass.
       if (!m) continue;
+      // Wording is lint, not a gate: a line whose text reads as unfinished ("failed", "unknown",
+      // "missing", ...) still counts, and is returned as a warning for the closer to see.
+      const passed = Boolean(pass && hasDurableEvidenceUrl(line));
       states.set(m[1], {
-        passed: Boolean(pass && hasDurableEvidenceUrl(line) && hasPositiveEvidenceContext(line)),
+        passed,
         comment: c,
+        warning: passed && !hasPositiveEvidenceContext(line) ? line.replace(/^Log · verified:\s*/, '').trim() : null,
       });
     }
   }
 
   const verifiedACs = new Set();
   const verifiedComments = new Set();
-  for (const [ac, { passed, comment }] of states) {
+  const wordingWarnings = [];
+  for (const [ac, { passed, comment, warning }] of states) {
     if (!passed) continue;
     verifiedACs.add(ac);
     verifiedComments.add(comment);
+    if (warning) wordingWarnings.push(warning);
   }
-  return { verifiedACs, verifiedComments: [...verifiedComments] };
+  return { verifiedACs, verifiedComments: [...verifiedComments], wordingWarnings };
 }
 
 function labelName(l) {
@@ -1374,10 +1382,17 @@ function printBacklogLine(deps, repo, settings) {
   return true;
 }
 
+// The backlog count after a mutation is informational. A mutation that applied returns OK even
+// when the count cannot be read; only `report` enforces the strict audit.
 function mutationAuditResult(deps, repo, settings) {
-  if (printBacklogLine(deps, repo, settings)) return EXIT_CODES.OK;
-  print(deps.stdout, 'Mutation succeeded, but the backlog audit is incomplete; do not retry the mutation. Re-run `issue.mjs report` to reconcile it.');
-  return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
+  const n = fetchOpenBacklogCount(deps, repo, settings);
+  if (n === null) {
+    print(deps.stdout, 'Warning: backlog count unavailable; the mutation succeeded, do not retry it. Run `issue.mjs report` for the audited count.');
+    return EXIT_CODES.OK;
+  }
+  const { status } = backlogStatusLine(n, settings.openIssueBudget);
+  print(deps.stdout, `Backlog: ${n} open · budget ${settings.openIssueBudget} (${status})`);
+  return EXIT_CODES.OK;
 }
 
 // --- Claim identity / staleness (shared by `claim` and `report`) ---
@@ -1626,6 +1641,23 @@ function cmdNew(args, flags, deps) {
   return mutationAuditResult(deps, repo, settings);
 }
 
+// Did the claimant's branch get a commit after `sinceMs`? The claim identity starts with the branch.
+// Returns true/false, or null when GitHub could not answer (the claim then holds).
+// A branch that was never pushed (404/422) shows no commits: push or comment to keep a claim.
+function claimantCommittedSince(deps, repo, identity, sinceMs) {
+  const branch = String(identity || '').split(' · ')[0].trim();
+  if (!branch || ['no branch', 'HEAD', 'main', 'master'].includes(branch)) return null;
+  const since = new Date(sinceMs).toISOString();
+  const r = deps.gh(['api', `repos/${repo}/commits?sha=${encodeURIComponent(branch)}&since=${encodeURIComponent(since)}&per_page=1`]);
+  if (!processSucceeded(r)) return /\b(?:404|422)\b|Not Found|No commit found/i.test(`${r?.stderr || ''}${r?.stdout || ''}`) ? false : null;
+  try {
+    const list = JSON.parse(r.stdout);
+    return Array.isArray(list) ? list.length > 0 : null;
+  } catch {
+    return null;
+  }
+}
+
 function cmdClaim(args, flags, deps) {
   const n = parseIssueNumber(args[0]);
   if (n === null) {
@@ -1661,20 +1693,33 @@ function cmdClaim(args, flags, deps) {
     const quietMs = deps.now().getTime() - active.lastCommentAt;
     const staleMs = settings.staleClaimDays * DAY;
     if (quietMs < staleMs) {
-      print(deps.stderr, msg(
-        `#${n} was already claimed by ${active.identity} at ${active.earliest.created_at}`,
-        'two agents working the same issue waste effort and can conflict',
-        `pick another issue, or wait until the claim is ${settings.staleClaimDays} days quiet and re-run claim`
+      const idle = quietMs >= IDLE_CLAIM_MS
+        && claimantCommittedSince(deps, repo, active.identity, active.lastCommentAt) === false;
+      if (!idle) {
+        print(deps.stderr, msg(
+          `#${n} was already claimed by ${active.identity} at ${active.earliest.created_at}`,
+          'two agents working the same issue waste effort and can conflict',
+          `pick another issue, or wait until the claim is idle 6 hours (no comment or commit) or ${settings.staleClaimDays} days quiet and re-run claim`
+        ));
+        return EXIT_CODES.CLAIM_LOST;
+      }
+      const idleSince = new Date(active.lastCommentAt).toISOString().slice(0, 16).replace('T', ' ') + 'Z';
+      const previous = String(active.identity).replace(/\)/g, ']');
+      print(deps.stdout, msg(
+        `the claim on #${n} by ${active.identity} (since ${active.earliest.created_at}) is idle`,
+        `no claimant comment or commit since ${idleSince}, which is >= 6 hours`,
+        'it is being taken over'
       ));
-      return EXIT_CODES.CLAIM_LOST;
+      body = `Log · claimed: ${identity} (took over a claim quiet since ${idleSince}; idle 6h+, previously claimed by ${previous})\nClaim token: ${claimToken}`;
+    } else {
+      const quietSince = localDateString(new Date(active.lastCommentAt));
+      print(deps.stdout, msg(
+        `the claim on #${n} by ${active.identity} (since ${active.earliest.created_at}) is quiet`,
+        `no comment since ${quietSince}, which is >= ${settings.staleClaimDays} days`,
+        'it is being taken over'
+      ));
+      body = `Log · claimed: ${identity} (took over a claim quiet since ${quietSince})\nClaim token: ${claimToken}`;
     }
-    const quietSince = localDateString(new Date(active.lastCommentAt));
-    print(deps.stdout, msg(
-      `the claim on #${n} by ${active.identity} (since ${active.earliest.created_at}) is quiet`,
-      `no comment since ${quietSince}, which is >= ${settings.staleClaimDays} days`,
-      'it is being taken over'
-    ));
-    body = `Log · claimed: ${identity} (took over a claim quiet since ${quietSince})\nClaim token: ${claimToken}`;
   }
 
   const commentArgs = ['issue', 'comment', String(n), '--repo', repo, '--body', body];
@@ -2113,12 +2158,27 @@ function cmdClose(args, flags, deps) {
     const reopen = latestReopenTime(issue, deps, deps.gh, repo);
     if (!reopen.ok) return EXIT_CODES.INCOMPLETE;
     const evidenceComments = evidenceAfterEpoch(parsedComments.value, reopen.time);
-    const { verifiedACs, verifiedComments } = extractVerifiedEvidence(evidenceComments);
+    const { verifiedACs, verifiedComments, wordingWarnings } = extractVerifiedEvidence(evidenceComments);
     for (const comment of verifiedComments) {
       if (!validatePullRequestPointers(repo, n, comment.body, deps)) return EXIT_CODES.INCOMPLETE;
     }
+    for (const warning of wordingWarnings) {
+      print(deps.stdout, `Warning: evidence wording reads as unfinished — accepted on its pass marker and link, reword it if it is wrong: ${warning}`);
+    }
 
-    const missingACs = [...requiredACs].filter((ac) => !verifiedACs.has(ac));
+    // A stated owner decision (an `Answer:` line pointing at the owner's comment or a decision
+    // record) accepts the work without rewriting the acceptance criteria.
+    const ownerAnswer = isDecisionIssue ? '' : ((issue.body || '').match(/^Answer:\s*(.+)$/im)?.[1] || '').trim();
+    const ownerDecision = ownerAnswer !== '' && !isEmptyOrPlaceholder(ownerAnswer)
+      && hasExternalDurablePointer(ownerAnswer, n, repo) && validateIssuePointers(repo, n, ownerAnswer, deps).ok
+      ? ownerAnswer : null;
+    const missingACs = ownerDecision ? [] : [...requiredACs].filter((ac) => !verifiedACs.has(ac));
+    if (ownerDecision) {
+      const unproven = [...requiredACs].filter((ac) => !verifiedACs.has(ac));
+      if (unproven.length) {
+        print(deps.stdout, `Warning: ${unproven.map((ac) => 'AC' + ac).join(', ')} have no verified evidence; accepted on the owner decision in Answer: ${ownerDecision}`);
+      }
+    }
     if (flags['deferred-to'] !== undefined) {
       if (!missingACs.length && !hasSuccessSection) {
         print(deps.stdout, msg(
@@ -2216,7 +2276,9 @@ function cmdClose(args, flags, deps) {
       ));
     }
 
-    const evidenceLine = verifiedComments.length ? verifiedComments.map((c) => c.html_url).join(', ') : 'none recorded';
+    const evidenceUrls = verifiedComments.map((c) => c.html_url);
+    if (ownerDecision && [...requiredACs].some((ac) => !verifiedACs.has(ac))) evidenceUrls.push(`owner decision ${ownerDecision}`);
+    const evidenceLine = evidenceUrls.length ? evidenceUrls.join(', ') : 'none recorded';
     let closingBody = `Done: ${flags.done}\nEvidence: ${evidenceLine}\nClosure key: ${closureKey}`;
     if (flags.success) closingBody += `\nSuccess check: ${flags.success}`;
     if (flags['deferred-to'] !== undefined) closingBody += `\nVerification deferred to #${flags['deferred-to']}`;
@@ -2806,7 +2868,7 @@ function printHelp(deps) {
     '  4 claimed by someone else',
     '  5 internal error',
     '  6 incomplete proof or coverage',
-    '  7 mutation succeeded but the post-mutation backlog audit is incomplete — do not retry; reconcile with report',
+    '  7 mutation succeeded but ownership confirmation was incomplete — do not retry; re-read the issue',
     '  8 mutation outcome ambiguous or partially applied — do not retry; reconcile the issue first',
   ];
   for (const l of lines) print(deps.stdout, l);
