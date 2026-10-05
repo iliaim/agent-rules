@@ -2277,7 +2277,7 @@ function cmdClose(args, flags, deps) {
     }
 
     const evidenceUrls = verifiedComments.map((c) => c.html_url);
-    if (ownerDecision && [...requiredACs].some((ac) => !verifiedACs.has(ac))) evidenceUrls.push(`owner decision ${ownerDecision}`);
+    if (ownerDecision && [...requiredACs].some((ac) => !verifiedACs.has(ac))) evidenceUrls.push(`owner decision ${(ownerDecision.match(/https?:\/\/\S+|#\d+\b/g) || []).join(' ')}`);
     const evidenceLine = evidenceUrls.length ? evidenceUrls.join(', ') : 'none recorded';
     let closingBody = `Done: ${flags.done}\nEvidence: ${evidenceLine}\nClosure key: ${closureKey}`;
     if (flags.success) closingBody += `\nSuccess check: ${flags.success}`;

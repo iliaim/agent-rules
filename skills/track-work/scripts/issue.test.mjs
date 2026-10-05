@@ -1035,11 +1035,11 @@ test('close --done: a blocked-sounding observation warns, while a missing AC sti
 
 test('close --done: an Answer line pointing at the owner decision accepts unproven ACs, with a warning', async () => {
   const { deps, stdout } = closeDeps({
-    issueBody: `Answer: #99\n\n${CLOSE_BODY}`,
+    issueBody: `Answer: see TODO list in #99\n\n${CLOSE_BODY}`,
     comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
   });
   assert.equal(await run(['close', '7', '--done', 'shipped per the owner decision', '--repo', REPO], deps), EXIT_CODES.OK);
-  assert.match(stdout.text(), /Warning: AC2 have no verified evidence; accepted on the owner decision in Answer: #99/);
+  assert.match(stdout.text(), /Warning: AC2 have no verified evidence; accepted on the owner decision in Answer: see TODO list in #99/);
   const closing = deps.gh.calls.find((a) => isCmd(a, 'issue', 'comment'));
   assert.match(closing[closing.indexOf('--body') + 1], /\nEvidence: https:\/\/x\/c\/1, owner decision #99\n/);
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
