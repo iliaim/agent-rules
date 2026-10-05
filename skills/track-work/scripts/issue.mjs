@@ -81,7 +81,10 @@ const EVIDENCE_PLACEHOLDER_WORDS = new Set(['tbd', 'todo', 'unknown', 'placehold
 const LEGACY_TRACKER_PATHS = [
   '.tasks', 'tasks', 'TASKS.md', '.pm', join('.claude', 'tasks-system'), join('.claude', 'TASKS.md'),
 ];
-const DEFAULT_SETTINGS = { openIssueBudget: 100, automationTitlePrefixes: [], staleClaimDays: 3 };
+const DEFAULT_SETTINGS = { openIssueBudget: 100, automationTitlePrefixes: [], staleClaimDays: 3, openIssueBudgetCounts: null };
+// Lanes `openIssueBudgetCounts` may name. Same rules as the FightCard scripts/backlog-health.mjs.
+const BUDGET_LANES = ['now', 'waiting', 'decisions', 'alerts'];
+const PINNED_BACKLOG_TITLE = 'Backlog health';
 const CLOSED_STATE_REASONS = new Set([null, 'completed', 'not planned', 'duplicate']);
 const VALUE_FLAGS = new Set([
   '--parent', '--blocked-by', '--priority', '--body-file', '--repo',
@@ -700,13 +703,16 @@ function loadRepoSettings(deps, repoRoot, diagnosticStream = deps.stdout) {
       || automationTitlePrefixes.some((prefix) => typeof prefix !== 'string' || !prefix.length);
     const openIssueBudget = hasOwn(parsed, 'openIssueBudget') ? parsed.openIssueBudget : DEFAULT_SETTINGS.openIssueBudget;
     const staleClaimDays = hasOwn(parsed, 'staleClaimDays') ? parsed.staleClaimDays : DEFAULT_SETTINGS.staleClaimDays;
+    const openIssueBudgetCounts = hasOwn(parsed, 'openIssueBudgetCounts') ? parsed.openIssueBudgetCounts : DEFAULT_SETTINGS.openIssueBudgetCounts;
+    const invalidCounts = openIssueBudgetCounts !== null && (!Array.isArray(openIssueBudgetCounts)
+      || !openIssueBudgetCounts.length || openIssueBudgetCounts.some((lane) => !BUDGET_LANES.includes(lane)));
     const invalidBudget = !Number.isInteger(openIssueBudget) || openIssueBudget < 0;
     const invalidStaleDays = typeof staleClaimDays !== 'number'
       || !Number.isFinite(staleClaimDays) || staleClaimDays < 0;
-    if (invalidPrefixes || invalidBudget || invalidStaleDays) {
+    if (invalidPrefixes || invalidBudget || invalidStaleDays || invalidCounts) {
       print(diagnosticStream, msg(
         'track-work settings are incomplete',
-        'automationTitlePrefixes must contain non-empty strings, openIssueBudget must be a non-negative integer, and staleClaimDays must be a non-negative finite number; refusing a potentially false-clean backlog',
+        'automationTitlePrefixes must contain non-empty strings, openIssueBudget must be a non-negative integer, staleClaimDays must be a non-negative finite number, and openIssueBudgetCounts must be a non-empty list of lanes (now, waiting, decisions, alerts); refusing a potentially false-clean backlog',
         'repair the numeric settings and title prefixes'
       ));
       return { ...DEFAULT_SETTINGS, invalid: true };
@@ -715,6 +721,7 @@ function loadRepoSettings(deps, repoRoot, diagnosticStream = deps.stdout) {
       openIssueBudget,
       automationTitlePrefixes,
       staleClaimDays,
+      openIssueBudgetCounts,
       invalid: false,
     };
   } catch {
@@ -1356,6 +1363,30 @@ function countedOpenIssues(items, settings) {
   return items.filter(isTrackedIssue).filter((it) => !isAutomationIssue(it, settings));
 }
 
+// Lane of an open issue: Alerts, then Waiting, then Decisions, then Now (same order as backlog-health).
+function budgetLane(it, settings) {
+  const title = it.title || '';
+  if (isAutomationIssue(it, settings) || title.startsWith('[bot-alert]')) return 'alerts';
+  if (title.startsWith('Verify:') || hasLabel(it, 'waiting')) return 'waiting';
+  if (hasLabel(it, 'needs:owner')) return 'decisions';
+  return 'now';
+}
+
+// The issues that count toward the budget. Without `openIssueBudgetCounts` that is every open
+// issue except automation ones; with it, only the listed lanes (the pinned report issue never counts).
+function budgetCountedIssues(items, settings) {
+  if (!settings.openIssueBudgetCounts) return countedOpenIssues(items, settings);
+  return items.filter(isTrackedIssue)
+    .filter((it) => (it.title || '') !== PINNED_BACKLOG_TITLE)
+    .filter((it) => settings.openIssueBudgetCounts.includes(budgetLane(it, settings)));
+}
+
+function budgetBasis(settings) {
+  return settings.openIssueBudgetCounts
+    ? settings.openIssueBudgetCounts.join(' + ')
+    : 'all open issues except automation (no openIssueBudgetCounts in .github/track-work.json)';
+}
+
 function backlogStatusLine(n, budget) {
   const diff = n - budget;
   const status = diff > 0 ? `over by ${diff}` : diff < 0 ? `under by ${-diff}` : 'at budget';
@@ -1368,7 +1399,7 @@ function fetchOpenBacklogCount(deps, repo, settings) {
   const r = deps.gh(args);
   const parsed = readIssueSearch(r, 'open backlog', { repo });
   if (!parsed.ok) return null;
-  return countedOpenIssues(parsed.value, settings).length;
+  return budgetCountedIssues(parsed.value, settings).length;
 }
 
 function printBacklogLine(deps, repo, settings) {
@@ -2443,7 +2474,7 @@ function cmdReport(args, flags, deps) {
   const nowMs = now.getTime();
   const today = localDateString(now);
 
-  const n = openIssues.length;
+  const n = budgetCountedIssues(openParsed.value, settings).length;
   const { status: backlogStatus } = backlogStatusLine(n, settings.openIssueBudget);
 
   const waiting = openIssues.filter((it) => hasLabel(it, 'needs:owner'));
@@ -2728,7 +2759,7 @@ function cmdReport(args, flags, deps) {
   const legacyFound = findLegacyTrackers(deps, repoRoot);
 
   const data = {
-    backlog: { open: n, budget: settings.openIssueBudget, status: backlogStatus },
+    backlog: { open: n, budget: settings.openIssueBudget, status: backlogStatus, counts: settings.openIssueBudgetCounts || 'all' },
     waitingOnYou: waiting.map((i) => i.number),
     p0OpenOver24h: p0Old.map((i) => i.number),
     oldestOpen: oldest,
@@ -2754,6 +2785,7 @@ function cmdReport(args, flags, deps) {
 
   const list = (nums) => (nums.length ? ' — ' + nums.map((x) => '#' + x).join(' ') : '');
   print(deps.stdout, `Backlog: ${n} open · budget ${settings.openIssueBudget} (${backlogStatus})`);
+  print(deps.stdout, `Budget counts: ${budgetBasis(settings)}`);
   print(deps.stdout, `Waiting on you (needs:owner): ${waiting.length}${list(data.waitingOnYou)}`);
   print(deps.stdout, `P0 open more than 24h: ${p0Old.length}${list(data.p0OpenOver24h)}`);
   print(deps.stdout, `Oldest open work: ${oldest.length ? oldest.map((o) => `#${o.number} ${o.title} (${o.ageDays}d)`).join('; ') : 'none'}`);
