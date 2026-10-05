@@ -2226,6 +2226,24 @@ test('report: openIssueBudgetCounts counts only Now + Decisions, not Waiting, Al
   assert.deepEqual(data.backlog.counts, ['now', 'decisions']);
 });
 
+test('report: lane precedence is Alerts > Waiting > Decisions > Now, and Waiting/Alerts can be counted', async () => {
+  const owner = [{ name: 'needs:owner' }];
+  const open = [
+    { number: 1, title: 'Verify: owner check', labels: owner },
+    { number: 2, title: 'parked owner call', labels: [...owner, { name: 'waiting' }] },
+    { number: 3, title: '[event-lifecycle] stuck', labels: [{ name: 'waiting' }] },
+    { number: 4, title: '[bot-alert] x', labels: owner },
+  ];
+  const count = async (lanes) => {
+    const { deps, stdout } = reportDeps({ open, settingsJson: { automationTitlePrefixes: ['[event-lifecycle]'], openIssueBudgetCounts: lanes } });
+    assert.equal(await run(['report', '--json', '--repo', REPO], deps), EXIT_CODES.OK);
+    return JSON.parse(stdout.text()).backlog.open;
+  };
+  assert.equal(await count(['decisions']), 0);
+  assert.equal(await count(['waiting']), 2);
+  assert.equal(await count(['alerts']), 2);
+});
+
 test('report: without openIssueBudgetCounts every non-automation issue counts, and the text says so', async () => {
   const { deps, stdout } = reportDeps({ open: LANE_ISSUES, settingsJson: { automationTitlePrefixes: ['[bot-alert]'] } });
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
