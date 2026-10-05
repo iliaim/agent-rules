@@ -65,6 +65,12 @@ a status-zero API response alone is not proof.
 - `Investigate:` closes on findings, a recommendation and follow-ups. `Decide:` closes once the answer is
   recorded (`Answer: <link>` in the description; decision record first if it shapes the system). An epic
   closes when its success criteria are met or explicitly dropped.
+- Evidence wording is lint, not a gate. A `Log · verified: ACn ✔ ... <url>` line with a pass marker and
+  a durable link counts even if its words read as unfinished ("failed", "unknown", "missing"); `close`
+  prints a warning so the closer can reword. A `partly`/`✘` line or a missing link is still a gap.
+- A stated owner decision closes work without rewriting acceptance criteria: put `Answer: <link to the
+  owner's comment or decision record>` in the description. `close --done` then accepts criteria that
+  have no verified line, prints which ones, and records the pointer on the `Evidence:` line.
 - If a `Verify:` check later fails, reopen the original issue when its original contract was not met;
   file a new bug linked to it only for a distinct subsequent regression. A verification result must be
   `pass`, `fail` or `inconclusive`; no-data is not a pass. Close a `Verify:` issue with an explicit

@@ -6,8 +6,11 @@ an ambiguous mutation or closure audit.
 ## Claims
 
 - For the ordinary claim/handoff workflow, see [Working an issue](issue-workflow.md#working-an-issue).
-  A claim that has been quiet for several days (the repo's `staleClaimDays`, default 3) may be taken over;
-  the helper records the takeover and re-reads comments after posting. If that final read names a
+  A claim that has been quiet for several days (the repo's `staleClaimDays`, default 3) may be taken over.
+  So may a younger claim with no activity for 6 hours: no comment on the issue and no commit on the
+  claimant's branch (read from GitHub, so push or comment to keep a claim; a branch that was never pushed
+  shows no commits, and a failed lookup keeps the claim). The helper writes the takeover note in the claim
+  comment itself, and re-reads comments after posting. If that final read names a
   different latest claimant, it exits 4; do not continue work or post another claim automatically.
   GitHub comments do not provide compare-and-swap ownership, so this post-write read is a bounded
   concurrency check rather than a lock: simultaneous hosts may both leave comments, but only the
@@ -59,8 +62,10 @@ Run it when you triage, and read its first line — `new` and `close` print it t
 children are all closed is a prompt to check it, not a reason to close it: its own criteria often reach
 beyond the children that were filed, so close it only when those criteria are met.
 
-After a real `new` or `close` mutation, exit 7 means the mutation succeeded but its post-mutation
-backlog audit was incomplete; do not retry the mutation until `report` reconciles the state. Exit 8
+After a real `new` or `close` mutation the helper prints a backlog line. If the count cannot be read it
+prints a one-line "backlog count unavailable" warning and still exits 0: the mutation applied, so do not
+retry it. `report` keeps the strict audit. Exit 7 is now only `claim`'s unconfirmed ownership: the claim
+was posted but the final read could not confirm it; re-read the issue before any retry. Exit 8
 means the remote mutation outcome is ambiguous or a multi-write close is partially applied; re-read
 and reconcile the issue before any retry. The helper applies the same open-state preflight to every
 close mode, so an externally closed issue receives no new closure comment.

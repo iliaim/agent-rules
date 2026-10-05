@@ -767,7 +767,7 @@ test('claim: exits 4 when a fresh (not stale) claim by someone else is active, w
   assert.equal(code, EXIT_CODES.CLAIM_LOST);
   const text = stderr.text();
   assert.match(text, /was already claimed by other-branch · other-repo at 2026-09-25T11:59:00Z/);
-  assert.match(text, /wait until the claim is 3 days quiet and re-run claim/);
+  assert.match(text, /idle 6 hours \(no comment or commit\) or 3 days quiet and re-run claim/);
   assert.doesNotMatch(text, /arbitrate/);
 });
 
@@ -786,6 +786,53 @@ test('claim: takes over a claim that has been quiet for staleClaimDays or more',
   assert.equal(code, EXIT_CODES.OK);
   assert.match(stdout.text(), /is quiet/);
   assert.match(postedBody, /^Log · claimed: feature-x · widgets \(took over a claim quiet since \d{4}-\d{2}-\d{2}\)\nClaim token: [0-9a-f-]{36}$/);
+});
+
+// Idle claims yield: a claim inside staleClaimDays is taken over after 6 hours with no comment
+// and no commit on the claimant's branch.
+function idleClaimDeps({ claimedAt, commits }) {
+  const { deps, stdout, stderr } = claimDeps({
+    comments: [{ body: 'Log · claimed: feature-y · widgets · checkout-1', created_at: claimedAt, html_url: 'https://x/1' }],
+  });
+  let postedBody;
+  const calls = [];
+  const baseGh = deps.gh;
+  deps.gh = (args, opts) => {
+    calls.push(args);
+    if (isCmd(args, 'issue', 'comment')) postedBody = args[args.indexOf('--body') + 1];
+    if (isCmd(args, 'api') && args[1].startsWith(`repos/${REPO}/commits?`)) return commits(args);
+    return baseGh(args, opts);
+  };
+  deps.gh.calls = calls;
+  return { deps, stdout, stderr, posted: () => postedBody };
+}
+
+test('claim: a claim idle for 6 hours with no commits is taken over inside staleClaimDays, with a note', async () => {
+  const { deps, stdout, posted } = idleClaimDeps({ claimedAt: '2026-09-25T05:00:00Z', commits: () => okJson([]) });
+  const code = await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /is idle/);
+  assert.match(posted(), /^Log · claimed: feature-x · widgets \(took over a claim quiet since 2026-09-25 05:00Z; idle 6h\+, previously claimed by feature-y · widgets · checkout-1\)\nClaim token: /);
+  assert.ok(deps.gh.calls.some((a) => a[1]?.startsWith(`repos/${REPO}/commits?sha=feature-y`)));
+});
+
+test('claim: an idle claim is held when the claimant branch has a recent commit, a lookup fails, or it is under 6 hours', async () => {
+  for (const [claimedAt, commits, why] of [
+    ['2026-09-25T05:00:00Z', () => okJson([{ sha: 'abc' }]), 'recent commit'],
+    ['2026-09-25T05:00:00Z', () => ({ status: 1, stdout: '', stderr: 'HTTP 500' }), 'lookup error'],
+    ['2026-09-25T07:00:00Z', () => okJson([]), 'under 6 hours'],
+  ]) {
+    const { deps, stderr, posted } = idleClaimDeps({ claimedAt, commits });
+    assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps), EXIT_CODES.CLAIM_LOST, why);
+    assert.match(stderr.text(), /idle 6 hours/, why);
+    assert.equal(posted(), undefined, why);
+  }
+});
+
+test('claim: an unpushed claimant branch (commits lookup 404) counts as idle', async () => {
+  const { deps, posted } = idleClaimDeps({ claimedAt: '2026-09-25T05:00:00Z', commits: () => ({ status: 1, stdout: '', stderr: 'gh: No commit found for the provided \'sha\' (HTTP 422)' }) });
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps), EXIT_CODES.OK);
+  assert.match(posted(), /idle 6h\+/);
 });
 
 test('claim: a claim posted before the last handoff does not count against us', async () => {
@@ -963,23 +1010,49 @@ test('close --done: refuses closure when an AC lacks verified evidence', async (
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
 });
 
-test('close --done: a failed observation is not acceptance evidence', async () => {
+test('close --done: a failed-sounding observation warns but does not block closure', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
     comments: [{ body: 'Log · verified: AC1 ✔ regression failed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
   });
-  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
-  assert.match(stdout.text(), /AC1 has no verified evidence linked/);
+  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(stdout.text(), /Warning: evidence wording reads as unfinished.*AC1 ✔ regression failed/);
+  assert.doesNotMatch(stdout.text(), /AC2 ✔/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
 });
 
-test('close --done: a blocked observation is not acceptance evidence', async () => {
+test('close --done: a blocked-sounding observation warns, while a missing AC still blocks', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
     comments: [{ body: 'Log · verified: AC1 ✔ blocked by auth https://example.com/proof', created_at: '2026-09-25T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
-  assert.match(stdout.text(), /AC1 has no verified evidence linked/);
+  assert.match(stdout.text(), /evidence wording reads as unfinished.*AC1 ✔/);
+  assert.match(stdout.text(), /AC2 has no verified evidence linked/);
+  assert.doesNotMatch(stdout.text(), /AC1 has no verified evidence linked/);
+});
+
+test('close --done: an Answer line pointing at the owner decision accepts unproven ACs, with a warning', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: `Answer: see TODO list in #99\n\n${CLOSE_BODY}`,
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  assert.equal(await run(['close', '7', '--done', 'shipped per the owner decision', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(stdout.text(), /Warning: AC2 have no verified evidence; accepted on the owner decision in Answer: see TODO list in #99/);
+  const closing = deps.gh.calls.find((a) => isCmd(a, 'issue', 'comment'));
+  assert.match(closing[closing.indexOf('--body') + 1], /\nEvidence: https:\/\/x\/c\/1, owner decision #99\n/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
+});
+
+test('close --done: an unresolvable or placeholder Answer line does not waive the ACs', async () => {
+  for (const answer of ['TBD', '#12345']) {
+    const { deps, stdout } = closeDeps({ issueBody: `Answer: ${answer}\n\n${CLOSE_BODY}`, comments: [] });
+    const base = deps.gh;
+    deps.gh = (a, o) => (a[1] === `repos/${REPO}/issues/12345` ? { status: 1, stdout: '', stderr: 'HTTP 404' } : base(a, o));
+    assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE, answer);
+    assert.match(stdout.text(), /AC1 has no verified evidence linked/);
+  }
 });
 
 test('close: Decide and Investigate issues require their outcome contract', async () => {
@@ -1010,37 +1083,34 @@ test('close --done: an "AC2 partly" verified line is a recorded gap, not evidenc
   assert.doesNotMatch(stdout.text(), /AC1 has no verified evidence linked/);
 });
 
-test('close --done: a passing AC with only a URL is not evidence', async () => {
+test('close --done: a passing AC with only a URL — warns, does not block', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
     comments: [{ body: 'Log · verified: AC1 ✔ https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
   });
-  const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
-  assert.equal(code, EXIT_CODES.INCOMPLETE);
-  assert.match(stdout.text(), /AC1 has no verified evidence linked/);
-  assert.doesNotMatch(stdout.text(), /AC2 has no verified evidence linked/);
+  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(stdout.text(), /evidence wording reads as unfinished.*AC1 ✔/);
+  assert.doesNotMatch(stdout.text(), /AC2 ✔/);
 });
 
-test('close --done: arbitrary words with a URL are not observation context', async () => {
+test('close --done: arbitrary words with a URL lack observation context — warns, does not block', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
     comments: [{ body: 'Log · verified: AC1 ✔ foo bar https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
   });
-  const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
-  assert.equal(code, EXIT_CODES.INCOMPLETE);
-  assert.match(stdout.text(), /AC1 has no verified evidence linked/);
-  assert.doesNotMatch(stdout.text(), /AC2 has no verified evidence linked/);
+  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(stdout.text(), /evidence wording reads as unfinished.*AC1 ✔/);
+  assert.doesNotMatch(stdout.text(), /AC2 ✔/);
 });
 
-test('close --done: placeholder evidence context is not observation context', async () => {
+test('close --done: placeholder evidence context lacks observation context — warns, does not block', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
     comments: [{ body: 'Log · verified: AC1 ✔ passed TBD https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
   });
-  const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
-  assert.equal(code, EXIT_CODES.INCOMPLETE);
-  assert.match(stdout.text(), /AC1 has no verified evidence linked/);
-  assert.doesNotMatch(stdout.text(), /AC2 has no verified evidence linked/);
+  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(stdout.text(), /evidence wording reads as unfinished.*AC1 ✔/);
+  assert.doesNotMatch(stdout.text(), /AC2 ✔/);
 });
 
 test('close --done: a later partial verification invalidates an earlier pass', async () => {
@@ -2117,7 +2187,7 @@ test('new and close report the same backlog count as report (excluding automatio
   assert.match(stdout.text(), /Backlog: 1 open/);
 });
 
-test('new and close fail incomplete when the post-mutation backlog recount is partial', async () => {
+test('new and close succeed with a warning when the post-mutation backlog recount is partial', async () => {
   const { deps, stdout } = makeDeps({
     gh: routerGh([
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, okJson({ state: 'open', title: 'work', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/9/timeline` })],
@@ -2130,9 +2200,9 @@ test('new and close fail incomplete when the post-mutation backlog recount is pa
     ]),
   });
   const code = await run(['close', '9', '--duplicate-of', '1', '--repo', REPO], deps);
-  assert.equal(code, EXIT_CODES.MUTATION_AUDIT_INCOMPLETE);
-  assert.match(stdout.text(), /backlog line could not be computed/);
-  assert.match(stdout.text(), /do not retry the mutation/);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Warning: backlog count unavailable; the mutation succeeded, do not retry it/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
 });
 
 test('report: flags an open Verify: issue whose Check when date has passed', async () => {
@@ -3707,7 +3777,7 @@ AC2 ✔ regression passed https://github.com/${REPO}/pull/12`,
   });
 });
 
-test('issue18 evidence: observed negative-test results and scoped limits retain proof gaps', async (t) => {
+test('issue18 evidence: observed negative-test results and scoped limits warn but still close', async (t) => {
   const exactLines = ISSUE18_EVIDENCE.replace(/^Log · verified: /, '').split('\n');
   const cases = [
     // Exact AC7 recovery witness: issuecomment-5961328463.
@@ -3735,12 +3805,15 @@ test('issue18 evidence: observed negative-test results and scoped limits retain 
     ["AC1 ✔ Regression didn't pass. https://x/proof", false],
     ['AC1 ✔ Regression not independently checked on the exact candidate and environment passed. https://x/proof', false],
   ];
-  for (const [line, accepted] of cases) await t.test(line.slice(0, 110), async () => {
-    const { deps } = closeDeps({ issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n', comments: [{ body: `Log · verified: ${line}` }] });
+  // Wording is lint: every case with a pass marker and a durable URL is accepted; the ones whose
+  // wording reads as unfinished (`false`) also print a warning.
+  for (const [line, clean] of cases) await t.test(line.slice(0, 110), async () => {
+    const { deps, stdout } = closeDeps({ issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n', comments: [{ body: `Log · verified: ${line}` }] });
     const gh = deps.gh;
     deps.gh = (args, opts) => /\/pulls\/\d+$/.test(args[1])
       ? okPrJson(Number(args[1].split('/').at(-1)), { title: 'Fix #7', body: 'Refs #7', merged_at: '2026-09-25T11:00:00Z' }) : gh(args, opts);
-    assert.equal(await run(['close', '7', '--done', 'shipped', '--dry-run', '--repo', REPO], deps), accepted ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE);
+    assert.equal(await run(['close', '7', '--done', 'shipped', '--dry-run', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+    assert.equal(/evidence wording reads as unfinished/.test(stdout.text()), !clean, stdout.text());
     issue18NoWrites(gh);
   });
 });
@@ -3827,7 +3900,7 @@ AC3 ✔ Service-plus-browser-gap behavior passed fresh case34 and retained runti
 AC4 ✔ Private-locator and readable-proof distinction checked by fresh cold review; existing authorized handoff retained full candidate/base/preview/result bindings and direct continuation. All21 selected checks passed. https://github.com/iliaim/fightcardai/pull/11076`;
 
 
-test('issue22 proof: successful recovery/refusal and paired baseline observations retain adverse results', async (t) => {
+test('issue22 proof: adverse-sounding recovery/refusal and paired baseline observations warn but still close', async (t) => {
   const cases = [
     ...[ISSUE22_ORIGINAL, ISSUE22_RECOVERY].flatMap((body) => body.split('\n').map((line) => line.replace(/^Log · verified: /, '').replace(/AC\d+ ✔/, 'AC1 ✔').replaceAll('iliaim/fightcardai', REPO)).flatMap((line) => [[line, true], [`${line}; required acceptance proof missing.`, false]])),
     ['AC1 ✔ Missing-token recovery passed; baseline failed and candidate passed. https://x/proof', true],
@@ -3845,7 +3918,7 @@ test('issue22 proof: successful recovery/refusal and paired baseline observation
     ['AC1 ✔ Regression baseline failed; candidate not passed. https://x/proof', false],
     ['AC1 ✔ Regression passed without required proof. https://x/proof', false],
   ];
-  for (const [line, accepted] of cases) await t.test(line.slice(0, 120), async () => {
+  for (const [line, clean] of cases) await t.test(line.slice(0, 120), async () => {
     const { deps, stdout } = closeDeps({ issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n', comments: [{ body: `Log · verified: ${line}` }] });
     const baseGh = deps.gh;
     const gh = routerGh([
@@ -3853,7 +3926,8 @@ test('issue22 proof: successful recovery/refusal and paired baseline observation
       [() => true, (a, o) => baseGh(a, o)],
     ]);
     deps.gh = gh;
-    assert.equal(await run(['close', '7', '--done', 'shipped', '--dry-run', '--repo', REPO], deps), accepted ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE, stdout.text());
+    assert.equal(await run(['close', '7', '--done', 'shipped', '--dry-run', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+    assert.equal(/evidence wording reads as unfinished/.test(stdout.text()), !clean, stdout.text());
     issue18NoWrites(gh);
   });
 });
