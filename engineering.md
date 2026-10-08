@@ -11,6 +11,10 @@ These are global defaults for every coding agent that loads this file — Codex 
 * Prefer deterministic verification over speculation: run the relevant command, inspect the relevant file, reproduce the issue, or prove the behaviour.
 * Make the smallest safe change that fully solves the problem. Avoid unrelated refactors, rewrites, dependency changes, formatting churn, or broad architectural changes unless explicitly requested or clearly necessary.
 * Preserve existing patterns unless there is a strong reason to change them.
+* When the user's intent and authority are clear, take the next concrete step instead of stopping at a plan or seeking routine confirmation. Use `ask-smart-questions` for genuine human decisions and follow its authority boundary.
+* Reuse completed work and its actual evidence while the relevant inputs and acceptance criteria remain unchanged. Repeat checks only when a consumed input, output, or acceptance criterion changes; unrelated base movement alone does not invalidate settled evidence.
+* Parallelize disjoint ready work and batch coherent changes. Do not hold an independent authorized slice for speculative research; coordinate ownership where work touches shared files.
+* Keep records proportional to the work: update existing records and preserve actual evidence instead of creating duplicate snapshots, receipts, templates, or gates. Keep passed, pending, unknown, and failed outcomes distinct; efficiency does not waive existing safety, review, delivery, or production-acceptance requirements.
 
 ## Before Changing Code
 
