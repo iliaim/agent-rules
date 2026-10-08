@@ -2967,7 +2967,11 @@ export function runProcess(cmd, args, opts = {}) {
 
 function isMainModule(moduleUrl, invokedPath) {
   if (!invokedPath) return false;
-  if (process.execArgv.some((arg) => arg === '-e' || arg === '--eval')) return false;
+  const evalMode = process.execArgv.some((arg) => (
+    arg === '-e' || arg === '--eval' || arg.startsWith('--eval=')
+    || arg === '-p' || arg === '--print' || arg.startsWith('--print=')
+  ));
+  if (evalMode) return false;
   try {
     return nodeFs.realpathSync(fileURLToPath(moduleUrl)) === nodeFs.realpathSync(invokedPath);
   } catch {

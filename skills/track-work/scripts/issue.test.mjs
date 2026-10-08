@@ -3746,20 +3746,26 @@ test('CLI runs through a symlink, while importing the module stays silent', () =
     assert.equal(cli.status, 0);
     assert.match(cli.stdout, /Commands:/);
 
-    const importModule = (argvPath) => runProcess(process.execPath, [
-      '--input-type=module',
-      '-e',
-      `await import(${JSON.stringify(pathToFileURL(issuePath).href)})`,
-      argvPath,
-    ]);
+    const importCode = `await import(${JSON.stringify(pathToFileURL(issuePath).href)})`;
+    const importModule = (args, argvPath) => runProcess(process.execPath, [...args, argvPath]);
     fs.writeFileSync(unrelatedPath, '');
     fs.symlinkSync(unrelatedPath, unrelatedSymlinkPath);
-    for (const argvPath of [symlinkPath, unrelatedSymlinkPath]) {
-      const imported = importModule(argvPath);
+    for (const args of [
+      ['--input-type=module', '-e', importCode],
+      ['--input-type=module', `--eval=${importCode}`],
+      ['--print', `import(${JSON.stringify(pathToFileURL(issuePath).href)})`],
+    ]) {
+      const imported = importModule(args, symlinkPath);
       assert.equal(imported.status, 0);
-      assert.equal(imported.stdout, '');
+      assert.doesNotMatch(imported.stdout, /Commands:|issue\.mjs: /);
       assert.equal(imported.stderr, '');
     }
+    const importedWithUnrelatedArg = importModule(
+      ['--input-type=module', '-e', importCode], unrelatedSymlinkPath,
+    );
+    assert.equal(importedWithUnrelatedArg.status, 0);
+    assert.equal(importedWithUnrelatedArg.stdout, '');
+    assert.equal(importedWithUnrelatedArg.stderr, '');
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
