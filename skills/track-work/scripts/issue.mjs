@@ -29,7 +29,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import * as nodeFs from 'node:fs';
 import * as os from 'node:os';
 import { join, dirname, basename, parse as parsePath } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 // --- Constants ---
 
@@ -2965,7 +2965,16 @@ export function runProcess(cmd, args, opts = {}) {
   };
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+function isMainModule(moduleUrl, invokedPath) {
+  if (!invokedPath) return false;
+  try {
+    return nodeFs.realpathSync(fileURLToPath(moduleUrl)) === nodeFs.realpathSync(invokedPath);
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule(import.meta.url, process.argv[1])) {
   const realDeps = {
     gh: (args, opts) => runProcess('gh', args, opts),
     git: (args, opts) => runProcess('git', args, opts),

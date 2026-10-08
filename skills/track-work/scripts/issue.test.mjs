@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import { join, dirname, basename } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { run, runProcess, EXIT_CODES } from './issue.mjs';
 
@@ -3731,6 +3731,35 @@ test('--help anywhere in argv prints help instead of running the command', async
   const code = await run(['new', 'bug', 'title', '--help'], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.match(stdout.text(), /Commands:/);
+});
+
+test('CLI runs through a symlink, while importing the module stays silent', () => {
+  const issuePath = fileURLToPath(new URL('./issue.mjs', import.meta.url));
+  const tempDir = fs.mkdtempSync(join(os.tmpdir(), 'issue-entrypoint-test-'));
+  const symlinkPath = join(tempDir, 'issue.mjs');
+  const unrelatedPath = join(tempDir, 'unrelated.mjs');
+  const unrelatedSymlinkPath = join(tempDir, 'unrelated-entry.mjs');
+  try {
+    fs.symlinkSync(issuePath, symlinkPath);
+
+    const cli = runProcess(process.execPath, [symlinkPath, '--help']);
+    assert.equal(cli.status, 0);
+    assert.match(cli.stdout, /Commands:/);
+
+    fs.writeFileSync(unrelatedPath, '');
+    fs.symlinkSync(unrelatedPath, unrelatedSymlinkPath);
+    const imported = runProcess(process.execPath, [
+      '--input-type=module',
+      '-e',
+      `await import(${JSON.stringify(pathToFileURL(issuePath).href)})`,
+      unrelatedSymlinkPath,
+    ]);
+    assert.equal(imported.status, 0);
+    assert.equal(imported.stdout, '');
+    assert.equal(imported.stderr, '');
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
 });
 
 // =============================================================================
