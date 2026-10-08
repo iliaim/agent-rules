@@ -3746,17 +3746,20 @@ test('CLI runs through a symlink, while importing the module stays silent', () =
     assert.equal(cli.status, 0);
     assert.match(cli.stdout, /Commands:/);
 
-    fs.writeFileSync(unrelatedPath, '');
-    fs.symlinkSync(unrelatedPath, unrelatedSymlinkPath);
-    const imported = runProcess(process.execPath, [
+    const importModule = (argvPath) => runProcess(process.execPath, [
       '--input-type=module',
       '-e',
       `await import(${JSON.stringify(pathToFileURL(issuePath).href)})`,
-      unrelatedSymlinkPath,
+      argvPath,
     ]);
-    assert.equal(imported.status, 0);
-    assert.equal(imported.stdout, '');
-    assert.equal(imported.stderr, '');
+    fs.writeFileSync(unrelatedPath, '');
+    fs.symlinkSync(unrelatedPath, unrelatedSymlinkPath);
+    for (const argvPath of [symlinkPath, unrelatedSymlinkPath]) {
+      const imported = importModule(argvPath);
+      assert.equal(imported.status, 0);
+      assert.equal(imported.stdout, '');
+      assert.equal(imported.stderr, '');
+    }
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
