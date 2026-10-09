@@ -1499,7 +1499,7 @@ test('close --done: the editorial backlog title reference survives its unrelated
 });
 
 test('close --done: explicit negative PR references still fail even with a positive reference elsewhere', async (t) => {
-  for (const body of ['Not #7', 'Does not address #7', 'Unrelated to #7', 'Not Refs #7', 'Not (Refs #7)', 'Never (Refs #7)', 'Unrelated to (Refs #7)', 'Does not refer to #7', 'not referencing #7 (Refs #7)']) await t.test(body, async () => {
+  for (const body of ['Not #7', 'Does not address #7', 'Unrelated to #7', 'Not Refs #7', 'Not (Refs #7)', 'Never (Refs #7)', 'Unrelated to (Refs #7)', 'Does not refer to #7', 'not referencing #7 (Refs #7)', 'Not referencing this issue (Refs #7)', 'Not related to this issue (Refs #7)']) await t.test(body, async () => {
     const { deps, stdout } = closeDeps({
       issueBody: CLOSE_BODY,
       comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12`, created_at: '2026-09-25T12:00:00Z' }],
