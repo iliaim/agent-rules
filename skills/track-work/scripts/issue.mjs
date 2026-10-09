@@ -525,7 +525,7 @@ function execMutation(deps, args) {
 }
 
 function validatePullRequestPointers(repo, issueNumber, text, deps) {
-  for (const ref of pullRequestReferences(text)) {
+  for (const ref of pullRequestReferences(text, repo)) {
     if (ref.host !== 'github.com' || ref.repo !== repo.toLowerCase()) {
       print(deps.stdout, msg(
         'closure evidence references a different PR repository or host',
@@ -566,7 +566,12 @@ function positivelyReferencesIssue(title, body, issueNumber, repo) {
     const beforeOnLine = text.slice(lineStart, match.index).split(/[.;]\s+/).at(-1);
     const lineEnd = text.indexOf('\n', match.index);
     const afterOnLine = text.slice(match.index + match[0].length, lineEnd === -1 ? text.length : lineEnd);
-    if (/\b(?:unrelated(?:\s+to)?|does\s+not|doesn't|do\s+not|did(?:n't| not)|won(?:'t| not)|would(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|not)\b/i.test(beforeOnLine)
+    // A parenthesized metadata reference has its own scope, as in "not GitHub
+    // Actions (Refs #7)". Directly negating that metadata still denies linkage.
+    const explicitReferenceMarker = /\(\s*(?:refs?|references)\s*:?\s*$/i.test(beforeOnLine);
+    const negatedReferenceMarker = /\b(?:not|never|unrelated(?:\s+to)?)\s*(?:(?:address|resolve|fix|relate|related|close|deliver|implement|reference|referencing|refer|referring|apply|cover|touch|see)(?:\s+(?:to|about))?\s*)?\(\s*(?:refs?|references)\s*:?\s*$/i.test(beforeOnLine);
+    const negatedBefore = /\b(?:unrelated(?:\s+to)?|does\s+not|doesn't|do\s+not|did(?:n't| not)|won(?:'t| not)|would(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|not)\b/i.test(beforeOnLine);
+    if (negatedReferenceMarker || (negatedBefore && !explicitReferenceMarker)
       || /^\s*(?:(?:but|and)\s+)?(?:(?:is|was|does|do|did|will|would)\s+)?(?:not|isn't|wasn't|doesn't|don't|didn't|won't|wouldn't)\s+(?:address|resolve|fix|relate|close|deliver|implement|reference|apply|cover|touch)\b/i.test(afterOnLine)) return false;
   }
   return true;
@@ -1072,7 +1077,10 @@ function hasUnsupportedResultModality(text) {
 function hasPositiveSuccessResult(text) {
   const value = String(text);
   if (hasUnsupportedResultModality(value)) return false;
-  if (/\b(?:no|not|never|without|pending|tbd|todo|unknown|unverified|unconfirmed|unchecked|unvalidated|impossible|unattainable|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|blocked|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.test(value)) return false;
+  // Explicit absence of errors can be a positive observation; other negative and zero states
+  // (such as zero tests or missing proof) remain disqualifying.
+  const outcomeText = value.replace(/\b(?:zero|no|without)\s+errors\b/gi, 'clean outcome');
+  if (/\b(?:no|not|never|without|pending|tbd|todo|unknown|unverified|unconfirmed|unchecked|unvalidated|impossible|unattainable|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|blocked|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.test(outcomeText)) return false;
   return /\b(?:pass(?:ed|es)?|success(?:ful(?:ly)?)?|succeed(?:ed|s)?|verified|observed|rendered|matched|confirmed|shows?|returns?)\b/i.test(value);
 }
 
@@ -1095,10 +1103,11 @@ function issueUrlReferences(text) {
   return refs;
 }
 
-function issueNumberReferences(text) {
-  return [...new Set([
-    ...String(text).matchAll(/#(\d+)\b/g),
-  ].map((match) => Number(match[1])))];
+function issueNumberReferences(text, typedPRRefs = []) {
+  const matches = [...String(text).matchAll(/#(\d+)\b/g)];
+  return [...new Set(matches
+    .filter((match) => !typedPRRefs.some((ref) => match.index >= ref.start && match.index < ref.end))
+    .map((match) => Number(match[1])))];
 }
 
 function hasExternalDurablePointer(text, issueNumber, repo = null) {
@@ -1113,7 +1122,8 @@ function validateIssuePointers(repo, issueNumber, text, deps, request = deps.gh)
   if (issueUrlReferences(text).some((ref) => ref.host === 'github.com' && ref.repo !== repo.toLowerCase())) {
     return { ok: false, reason: 'external-repository' };
   }
-  const numbers = new Set(issueNumberReferences(text));
+  const typedPRRefs = pullRequestReferences(text, repo).filter((ref) => ref.typed);
+  const numbers = new Set(issueNumberReferences(text, typedPRRefs));
   for (const ref of issueUrlReferences(text)) {
     if (ref.host === 'github.com' && ref.repo === repo.toLowerCase()) numbers.add(ref.number);
   }
@@ -1128,13 +1138,26 @@ function validateIssuePointers(repo, issueNumber, text, deps, request = deps.gh)
   return { ok: true };
 }
 
-function pullRequestReferences(text) {
+function pullRequestReferences(text, defaultRepo = null) {
   const refs = [];
   const re = /https?:\/\/([^/\s]+)\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)\b/gi;
   let match;
   while ((match = re.exec(String(text)))) {
     const host = match[1].toLowerCase();
     refs.push({ host: host === 'www.github.com' ? 'github.com' : host, repo: match[2].toLowerCase(), number: match[3] });
+  }
+  if (defaultRepo) {
+    const typed = /\b(?:PR|pull\s+request)\s+#(\d+)\b/gi;
+    while ((match = typed.exec(String(text)))) {
+      refs.push({
+        host: 'github.com',
+        repo: defaultRepo.toLowerCase(),
+        number: match[1],
+        typed: true,
+        start: match.index,
+        end: typed.lastIndex,
+      });
+    }
   }
   return refs;
 }
@@ -2652,7 +2675,7 @@ function cmdReport(args, flags, deps) {
 
     const prEvidenceComments = evidenceComments.filter((comment) => /(?:Log · verified|Success check:|^Done:)/im.test(comment.body));
     for (const c of prEvidenceComments) {
-      for (const ref of pullRequestReferences(c.body)) {
+      for (const ref of pullRequestReferences(c.body, repo)) {
         if (ref.host !== 'github.com') {
           badEvidence.push({ issue: issue.number, pr: `${ref.host}/${ref.repo}#${ref.number}`, reason: 'references an unsupported PR host' });
           continue;
