@@ -147,6 +147,20 @@ function processSucceeded(result) {
   return Boolean(result && result.status === 0 && !result.error && !result.signal);
 }
 
+function safeProcessFailureCode(result) {
+  if (!result) return 'process-no-result';
+  if (result.error) {
+    const allowedCodes = new Set(['E2BIG', 'EACCES', 'EAGAIN', 'EBADF', 'ECHILD', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'EINTR', 'EINVAL', 'EIO', 'EISDIR', 'EMFILE', 'EMLINK', 'ENAMETOOLONG', 'ENETDOWN', 'ENETUNREACH', 'ENFILE', 'ENOENT', 'ENOEXEC', 'ENOMEM', 'ENOSPC', 'ENOTDIR', 'ENOTEMPTY', 'ENOTSOCK', 'ENOTSUP', 'EPERM', 'EPIPE', 'EROFS', 'ETIMEDOUT', 'EEXIST']);
+    const code = result.error.code;
+    return `process-error-${allowedCodes.has(code) ? code : 'unknown'}`;
+  }
+  if (result.signal) {
+    const signals = new Set(['SIGABRT', 'SIGALRM', 'SIGBUS', 'SIGCHLD', 'SIGCONT', 'SIGFPE', 'SIGHUP', 'SIGILL', 'SIGINT', 'SIGKILL', 'SIGPIPE', 'SIGQUIT', 'SIGSEGV', 'SIGSTOP', 'SIGTERM', 'SIGTRAP', 'SIGTSTP', 'SIGTTIN', 'SIGTTOU', 'SIGUSR1', 'SIGUSR2', 'SIGXCPU', 'SIGXFSZ', 'SIGVTALRM', 'SIGPROF', 'SIGWINCH', 'SIGIO', 'SIGSYS']);
+    return `process-signal-${signals.has(result.signal) ? result.signal : 'unknown'}`;
+  }
+  return `process-exit-${Number.isInteger(result.status) && result.status >= 0 && result.status <= 255 ? result.status : 'unknown'}`;
+}
+
 function processFailureReason(result) {
   if (!result) return 'no result';
   if (result.error) return result.error.code || result.error.message || String(result.error);
@@ -159,7 +173,7 @@ function readJsonValue(result, label) {
   try {
     return { ok: true, value: JSON.parse(result.stdout || '') };
   } catch (error) {
-    return { ok: false, reason: `${label}: malformed JSON (${error.message})` };
+    return { ok: false, code: 'malformed-json', reason: `${label}: malformed JSON (${error.message})` };
   }
 }
 
@@ -202,43 +216,43 @@ function readIssueSearch(result, label, { closed = false, repo } = {}) {
   const parsed = readJsonValue(result, label);
   if (!parsed.ok) return parsed;
   if (!Array.isArray(parsed.value) || parsed.value.length === 0) {
-    return { ok: false, reason: `${label}: expected slurped search envelopes` };
+    return { ok: false, code: 'malformed-envelope', reason: `${label}: expected slurped search envelopes` };
   }
   const pages = parsed.value;
   if (pages.some((page) => !isRecord(page))) {
-    return { ok: false, reason: `${label}: expected slurped search envelopes` };
+    return { ok: false, code: 'malformed-envelope', reason: `${label}: expected slurped search envelopes` };
   }
   if (pages.some((page) => typeof page.incomplete_results !== 'boolean')) {
-    return { ok: false, reason: `${label}: malformed incomplete-results flag` };
+    return { ok: false, code: 'malformed-envelope', reason: `${label}: malformed incomplete-results flag` };
   }
   if (pages.some((page) => page.incomplete_results)) {
-    return { ok: false, reason: `${label}: GitHub search marked the result incomplete` };
+    return { ok: false, code: 'incomplete', reason: `${label}: GitHub search marked the result incomplete` };
   }
   if (pages.some((page) => !Array.isArray(page.items)
     || !isNonNegativeInteger(page.total_count))) {
-    return { ok: false, reason: `${label}: malformed search envelope` };
+    return { ok: false, code: 'malformed-envelope', reason: `${label}: malformed search envelope` };
   }
   const expectedCount = pages[0]?.total_count ?? 0;
   if (pages.some((page) => page.total_count !== expectedCount)) {
-    return { ok: false, reason: `${label}: search page totals disagree` };
+    return { ok: false, code: 'malformed-envelope', reason: `${label}: search page totals disagree` };
   }
   if (expectedCount > 1000) {
-    return { ok: false, reason: `${label}: search result exceeds GitHub's 1000-result ceiling` };
+    return { ok: false, code: 'over1000', reason: `${label}: search result exceeds GitHub's 1000-result ceiling` };
   }
   const items = pages.flatMap((page) => page.items);
   if (expectedCount !== items.length) {
-    return { ok: false, reason: `${label}: search result is truncated (${items.length} of ${expectedCount} items)` };
+    return { ok: false, code: 'truncated', reason: `${label}: search result is truncated (${items.length} of ${expectedCount} items)` };
   }
   const invalid = items.findIndex((item) => !isIssueListItem(item, { closed, repo })
     || (item.pull_request !== undefined && item.pull_request !== null));
-  if (invalid !== -1) return { ok: false, reason: `${label}: malformed issue-only item at index ${invalid}` };
+  if (invalid !== -1) return { ok: false, code: 'invalid-item', reason: `${label}: malformed issue-only item at index ${invalid}` };
   const seenNumbers = new Set();
   const duplicate = items.findIndex((item) => {
     if (seenNumbers.has(item.number)) return true;
     seenNumbers.add(item.number);
     return false;
   });
-  if (duplicate !== -1) return { ok: false, reason: `${label}: duplicate issue number at index ${duplicate}` };
+  if (duplicate !== -1) return { ok: false, code: 'duplicate', reason: `${label}: duplicate issue number at index ${duplicate}` };
   return { ok: true, value: items };
 }
 
@@ -370,6 +384,27 @@ function hasCanonicalIssueIdentity(item, repo, number) {
       return false;
     }
   });
+}
+
+function canonicalCreatedIssueUrl(output, repo) {
+  const value = String(output ?? '').trim();
+  if (!value || /\s/.test(value)) return null;
+  const rawMatch = value.match(/^https:\/\/github\.com\/([^/?#\s]+)\/([^/?#\s]+)\/issues\/([1-9]\d*)$/i);
+  if (!rawMatch) return null;
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== 'github.com'
+    || url.username || url.password || url.port || url.search || url.hash) return null;
+  const number = Number(rawMatch[3]);
+  if (!Number.isSafeInteger(number)) return null;
+  const [owner, name] = repo.split('/');
+  if (rawMatch[1].toLowerCase() !== owner.toLowerCase() || rawMatch[2].toLowerCase() !== name.toLowerCase()) return null;
+  if (!hasCanonicalIssueIdentity({ number, html_url: value }, repo, number)) return null;
+  return { number, url: value };
 }
 
 function readIssueFor(repo, number, result, label) {
@@ -1416,36 +1451,37 @@ function backlogStatusLine(n, budget) {
   return { diff, status };
 }
 
-// Fetches the exact same open-issue count `report` computes. Returns null on a `gh` failure.
+// Fetches the exact same open-issue count `report` computes. Failures have finite safe codes;
+// never expose process stderr or parser messages because they can contain response data.
 function fetchOpenBacklogCount(deps, repo, settings) {
   const args = issueSearchArgs(repo, 'open');
   const r = deps.gh(args);
   const parsed = readIssueSearch(r, 'open backlog', { repo });
-  if (!parsed.ok) return null;
-  return budgetCountedIssues(parsed.value, settings).length;
+  if (!parsed.ok) return { ok: false, reason: processSucceeded(r) ? (parsed.code || 'malformed-envelope') : safeProcessFailureCode(r) };
+  return { ok: true, count: budgetCountedIssues(parsed.value, settings).length };
 }
 
 function printBacklogLine(deps, repo, settings) {
-  const n = fetchOpenBacklogCount(deps, repo, settings);
-  if (n === null) {
+  const result = fetchOpenBacklogCount(deps, repo, settings);
+  if (!result.ok) {
     print(deps.stdout, msg('the backlog line could not be computed', 'the open-issue count could not be fetched', 'run `issue.mjs report` to retry'));
     return false;
   }
-  const { status } = backlogStatusLine(n, settings.openIssueBudget);
-  print(deps.stdout, `Backlog: ${n} open · budget ${settings.openIssueBudget} (${status})`);
+  const { status } = backlogStatusLine(result.count, settings.openIssueBudget);
+  print(deps.stdout, `Backlog: ${result.count} open · budget ${settings.openIssueBudget} (${status})`);
   return true;
 }
 
 // The backlog count after a mutation is informational. A mutation that applied returns OK even
 // when the count cannot be read; only `report` enforces the strict audit.
 function mutationAuditResult(deps, repo, settings) {
-  const n = fetchOpenBacklogCount(deps, repo, settings);
-  if (n === null) {
-    print(deps.stdout, 'Warning: backlog count unavailable; the mutation succeeded, do not retry it. Run `issue.mjs report` for the audited count.');
+  const result = fetchOpenBacklogCount(deps, repo, settings);
+  if (!result.ok) {
+    print(deps.stdout, `Warning: backlog count unavailable (${result.reason}); the mutation succeeded, do not retry it. Run issue.mjs report for the audited count.`);
     return EXIT_CODES.OK;
   }
-  const { status } = backlogStatusLine(n, settings.openIssueBudget);
-  print(deps.stdout, `Backlog: ${n} open · budget ${settings.openIssueBudget} (${status})`);
+  const { status } = backlogStatusLine(result.count, settings.openIssueBudget);
+  print(deps.stdout, `Backlog: ${result.count} open · budget ${settings.openIssueBudget} (${status})`);
   return EXIT_CODES.OK;
 }
 
@@ -1690,8 +1726,14 @@ function cmdNew(args, flags, deps) {
     print(deps.stdout, `Reconciliation key: ${submissionKey} (retry only with --reconcile-key ${submissionKey}; it will search before creating)`);
     return created.code;
   }
+  const createdIssue = canonicalCreatedIssueUrl(created.result.stdout, repo);
+  if (!createdIssue) {
+    print(deps.stdout, 'The mutation outcome is ambiguous; do not retry until the issue is re-read and reconciled.');
+    print(deps.stdout, 'Reconciliation key: ' + submissionKey + ' (retry only with --reconcile-key ' + submissionKey + '; it will search before creating)');
+    return EXIT_CODES.MUTATION_RECONCILE_REQUIRED;
+  }
   try { deps.fs.unlinkSync(createBodyPath); } catch { /* best effort cleanup */ }
-  print(deps.stdout, created.result.stdout.trim());
+  print(deps.stdout, createdIssue.url);
   return mutationAuditResult(deps, repo, settings);
 }
 

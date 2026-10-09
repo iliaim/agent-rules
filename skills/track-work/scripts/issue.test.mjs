@@ -204,7 +204,7 @@ test('new: does not double the title prefix regardless of case', async () => {
       noDuplicates, zeroBacklog,
       [(a) => isCmd(a, 'issue', 'create'), (a) => {
         assert.equal(a[a.indexOf('--title') + 1], 'verify: Odds table check');
-        return { status: 0, stdout: 'https://x/1\n', stderr: '' };
+        return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
       }],
     ]),
   });
@@ -257,7 +257,7 @@ test('new --dry-run: following the printed draft rerun preserves no GitHub mutat
 
 test('new: lint warns when Acceptance criteria is empty/placeholder', async () => {
   const { deps, repoDir, stdout } = makeDeps({
-    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]),
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
   });
   const body = GOOD_BUG_BODY.replace(/## Acceptance criteria\n[\s\S]*?\n\n## Verification/, '## Acceptance criteria\n<fill this in>\n\n## Verification');
   const bodyPath = writeFixture(repoDir, 'body.md', body);
@@ -268,7 +268,7 @@ test('new: lint warns when Acceptance criteria is empty/placeholder', async () =
 
 test('new: lint warns when a real line sits alongside a leftover placeholder line in the same section', async () => {
   const { deps, repoDir, stdout } = makeDeps({
-    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]),
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
   });
   const body = GOOD_BUG_BODY.replace(
     '## Impact\nEvery visitor to the odds page for the main event sees no odds right now.',
@@ -284,7 +284,7 @@ test('new: a --body-file copied from a template has its front matter stripped be
   let posted = null;
   const create = [(a) => isCmd(a, 'issue', 'create'), (a) => {
     posted = fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8');
-    return { status: 0, stdout: 'https://x/1\n', stderr: '' };
+    return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
   }];
   const { deps, repoDir } = makeDeps({ gh: routerGh([noDuplicates, zeroBacklog, create]) });
   const bodyPath = writeFixture(repoDir, 'body.md', '---\nname: Bug\nlabels: ["type:bug"]\n---\n\n' + GOOD_BUG_BODY);
@@ -296,7 +296,7 @@ test('new: a --body-file copied from a template has its front matter stripped be
 
 test('new: angle brackets inside code are content, not a leftover placeholder', async () => {
   const { deps, repoDir, stdout } = makeDeps({
-    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]),
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
   });
   const body = GOOD_BUG_BODY.replace(
     '- [ ] AC1: The odds table shows real numbers again',
@@ -309,7 +309,7 @@ test('new: angle brackets inside code are content, not a leftover placeholder', 
 
 test('new: lint warns on an unnumbered acceptance-criteria checkbox', async () => {
   const { deps, repoDir, stdout } = makeDeps({
-    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]),
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
   });
   const body = GOOD_BUG_BODY.replace('- [ ] AC1: The odds table shows real numbers again', '- [ ] fix the odds table');
   const bodyPath = writeFixture(repoDir, 'body.md', body);
@@ -319,7 +319,7 @@ test('new: lint warns on an unnumbered acceptance-criteria checkbox', async () =
 });
 
 test('new: lint warns when a bug has no regression criterion, and not when it has one', async () => {
-  const createOk = [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://x/1\n', stderr: '' }];
+  const createOk = [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }];
   const missing = makeDeps({ gh: routerGh([noDuplicates, zeroBacklog, createOk]) });
   const body = GOOD_BUG_BODY.replace('- [ ] AC2: A regression test catches this before the next deploy', '- [ ] AC2: The odds refresh within 30 minutes');
   const bodyPath = writeFixture(missing.repoDir, 'body.md', body);
@@ -334,7 +334,7 @@ test('new: lint warns when a bug has no regression criterion, and not when it ha
 
 test('new: lint warns when Verification is vague', async () => {
   const { deps, repoDir, stdout } = makeDeps({
-    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]),
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
   });
   const body = GOOD_BUG_BODY.replace(/## Verification\n[\s\S]*?\n\n## Out of scope/, '## Verification\ntest it\n\n## Out of scope');
   const bodyPath = writeFixture(repoDir, 'body.md', body);
@@ -345,7 +345,7 @@ test('new: lint warns when Verification is vague', async () => {
 
 test('new: lint warns for --priority P0 with an empty Impact', async () => {
   const { deps, repoDir, stdout } = makeDeps({
-    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]),
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
   });
   const body = GOOD_BUG_BODY.replace(/## Impact\n[\s\S]*?\n\n## Evidence/, '## Impact\n<who or what is affected>\n\n## Evidence');
   const bodyPath = writeFixture(repoDir, 'body.md', body);
@@ -356,7 +356,7 @@ test('new: lint warns for --priority P0 with an empty Impact', async () => {
 
 test('new: lint warns when a verify issue has no date in Check when, and suggests both a date and a named event', async () => {
   const { deps, repoDir, stdout } = makeDeps({
-    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]),
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
   });
   const body = '## What to confirm\nThe odds fix holds up.\n\n## Check when\nafter the next event\n\n## How to check\nOpen the odds page and compare against the book.\n';
   const bodyPath = writeFixture(repoDir, 'body.md', body);
@@ -369,7 +369,7 @@ test('new: lint warns when a verify issue has no date in Check when, and suggest
 
 test('new: required headings come from the repo\'s own template when one exists', async () => {
   const { deps, repoDir, stdout } = makeDeps({
-    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]),
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
   });
   const templateDir = join(repoDir, '.github', 'ISSUE_TEMPLATE');
   fs.mkdirSync(templateDir, { recursive: true });
@@ -401,7 +401,7 @@ test('new: passes --parent, --blocked-by and the priority label through to gh is
         assert.equal(a[a.indexOf('--parent') + 1], '10');
         assert.equal(a[a.indexOf('--blocked-by') + 1], '11,12');
         assert.equal(a[a.indexOf('--label') + 1], 'type:bug,priority:P1');
-        return { status: 0, stdout: 'https://x/1\n', stderr: '' };
+        return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
       }],
     ]),
   });
@@ -420,7 +420,7 @@ test('new: appends a Possible duplicates line to the filed body when candidates 
         // The temp body file is deleted right after a successful create (fix 12), so read it
         // here, inside the router, before that cleanup runs.
         finalBody = fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8');
-        return { status: 0, stdout: 'https://x/1\n', stderr: '' };
+        return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
       }],
     ]),
   });
@@ -457,7 +457,7 @@ test('new: deletes the temp create-body file after a successful create', async (
       noDuplicates, zeroBacklog,
       [(a) => isCmd(a, 'issue', 'create'), (a) => {
         createdBodyPath = a[a.indexOf('--body-file') + 1];
-        return { status: 0, stdout: 'https://x/1\n', stderr: '' };
+        return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
       }],
     ]),
   });
@@ -466,6 +466,58 @@ test('new: deletes the temp create-body file after a successful create', async (
   assert.equal(code, EXIT_CODES.OK);
   assert.ok(createdBodyPath, 'expected --body-file to have been passed to gh issue create');
   assert.ok(!fs.existsSync(createdBodyPath), 'the temp create-body file should be deleted after a successful create');
+});
+
+test('new: successful create requires one canonical issue URL and reconciles invalid output', async (t) => {
+  const invalidOutputs = [
+    ['empty output', ''],
+    ['multiple URLs', 'https://github.com/acme/widgets/issues/1\nhttps://github.com/acme/widgets/issues/2\n'],
+    ['pull request URL', 'https://github.com/acme/widgets/pull/1\n'],
+    ['foreign repository', 'https://github.com/other/repo/issues/1\n'],
+    ['alternate host', 'https://example.com/acme/widgets/issues/1\n'],
+    ['explicit port', 'https://github.com:443/acme/widgets/issues/1\n'],
+    ['API host', 'https://api.github.com/repos/acme/widgets/issues/1\n'],
+    ['HTTP protocol', 'http://github.com/acme/widgets/issues/1\n'],
+    ['query string', 'https://github.com/acme/widgets/issues/1?x=1\n'],
+    ['fragment', 'https://github.com/acme/widgets/issues/1#details\n'],
+    ['zero issue number', 'https://github.com/acme/widgets/issues/0\n'],
+    ['dot segment changes repository', 'https://github.com/foreign/../acme/widgets/issues/123\n'],
+    ['dot segment changes issue path', 'https://github.com/acme/widgets/./issues/123\n'],
+  ];
+  for (const [name, output] of invalidOutputs) {
+    await t.test(name, async () => {
+      const { deps, repoDir, stdout } = makeDeps({
+        gh: routerGh([
+          noDuplicates,
+          zeroBacklog,
+          [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: output, stderr: '' }],
+        ]),
+      });
+      const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+      const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+      assert.equal(code, EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+      assert.match(stdout.text(), /ambiguous; do not retry/);
+      const reconciliation = stdout.text().match(/Reconciliation key: ([0-9a-f-]{36}) \(retry only with --reconcile-key ([0-9a-f-]{36}); it will search before creating\)/);
+      assert.ok(reconciliation, 'invalid output must retain the reconciliation key');
+      assert.equal(reconciliation[1], reconciliation[2]);
+      assert.doesNotMatch(stdout.text(), /https?:\/\//);
+      assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 1);
+      assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen')).length, 0,
+        'invalid create output must not trigger the post-mutation count audit');
+    });
+  }
+});
+
+test('new: accepts one canonical positive issue URL from a successful create', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), {
+      status: 0, stdout: 'https://github.com/acme/widgets/issues/42\n', stderr: '',
+    }]]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /^https:\/\/github\.com\/acme\/widgets\/issues\/42$/m);
 });
 
 test('new: a failed mutation requires reconciliation and prints a targeted hint', async () => {
@@ -726,7 +778,7 @@ test('claim: posts a fresh claim when there is no active claim', async () => {
 
 test('claim: an active claim with the same identity is treated as ours and posts no new comment', async () => {
   const { deps, stdout } = claimDeps({
-    comments: [{ body: 'Log · claimed: feature-x · widgets', created_at: '2026-09-25T11:59:00Z', html_url: 'https://x/1' }],
+    comments: [{ body: 'Log · claimed: feature-x · widgets', created_at: '2026-09-25T11:59:00Z', html_url: 'https://github.com/acme/widgets/issues/1' }],
   });
   let commentPosted = false;
   const baseGh = deps.gh;
@@ -742,7 +794,7 @@ test('claim: an active claim with the same identity is treated as ours and posts
 
 test('claim: a token-bearing claim still parses as the active identity', async () => {
   const { deps, stdout } = claimDeps({
-    comments: [{ body: 'Log · claimed: feature-x · widgets\nClaim token: 11111111-1111-4111-8111-111111111111', created_at: '2026-09-25T11:59:00Z', html_url: 'https://x/1' }],
+    comments: [{ body: 'Log · claimed: feature-x · widgets\nClaim token: 11111111-1111-4111-8111-111111111111', created_at: '2026-09-25T11:59:00Z', html_url: 'https://github.com/acme/widgets/issues/1' }],
   });
   const code = await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps);
   assert.equal(code, EXIT_CODES.OK);
@@ -752,7 +804,7 @@ test('claim: a token-bearing claim still parses as the active identity', async (
 test('claim: distinct checkouts with the same branch and basename do not collide', async () => {
   const { deps, stderr } = claimDeps({
     git: claimGitMock({ toplevel: '/other/widgets' }),
-    comments: [{ body: 'Log · claimed: feature-x · widgets · checkout-legacy', created_at: '2026-09-25T11:59:00Z', html_url: 'https://x/1' }],
+    comments: [{ body: 'Log · claimed: feature-x · widgets · checkout-legacy', created_at: '2026-09-25T11:59:00Z', html_url: 'https://github.com/acme/widgets/issues/1' }],
   });
   const code = await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps);
   assert.equal(code, EXIT_CODES.CLAIM_LOST);
@@ -761,7 +813,7 @@ test('claim: distinct checkouts with the same branch and basename do not collide
 
 test('claim: exits 4 when a fresh (not stale) claim by someone else is active, without telling the owner to arbitrate', async () => {
   const { deps, stderr } = claimDeps({
-    comments: [{ body: 'Log · claimed: other-branch · other-repo', created_at: '2026-09-25T11:59:00Z', html_url: 'https://x/1' }],
+    comments: [{ body: 'Log · claimed: other-branch · other-repo', created_at: '2026-09-25T11:59:00Z', html_url: 'https://github.com/acme/widgets/issues/1' }],
   });
   const code = await run(['claim', '5', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.CLAIM_LOST);
@@ -774,7 +826,7 @@ test('claim: exits 4 when a fresh (not stale) claim by someone else is active, w
 test('claim: takes over a claim that has been quiet for staleClaimDays or more', async () => {
   const oldTs = '2026-09-20T12:00:00Z'; // 5 days before the fixed `now` of 2026-09-25T12:00:00Z
   const { deps, stdout } = claimDeps({
-    comments: [{ body: 'Log · claimed: other-branch · other-repo', created_at: oldTs, html_url: 'https://x/1' }],
+    comments: [{ body: 'Log · claimed: other-branch · other-repo', created_at: oldTs, html_url: 'https://github.com/acme/widgets/issues/1' }],
   });
   let postedBody;
   const baseGh = deps.gh;
@@ -792,7 +844,7 @@ test('claim: takes over a claim that has been quiet for staleClaimDays or more',
 // and no commit on the claimant's branch.
 function idleClaimDeps({ claimedAt, commits }) {
   const { deps, stdout, stderr } = claimDeps({
-    comments: [{ body: 'Log · claimed: feature-y · widgets · checkout-1', created_at: claimedAt, html_url: 'https://x/1' }],
+    comments: [{ body: 'Log · claimed: feature-y · widgets · checkout-1', created_at: claimedAt, html_url: 'https://github.com/acme/widgets/issues/1' }],
   });
   let postedBody;
   const calls = [];
@@ -889,7 +941,7 @@ test('claim --dry-run: prints the would-be comment and never posts it', async ()
 
 test('settings: staleClaimDays from .github/track-work.json changes the claim staleness threshold', async () => {
   const { deps, stdout, repoDir } = claimDeps({
-    comments: [{ body: 'Log · claimed: other-branch · other-repo', created_at: '2026-09-24T12:00:00Z', html_url: 'https://x/1' }],
+    comments: [{ body: 'Log · claimed: other-branch · other-repo', created_at: '2026-09-24T12:00:00Z', html_url: 'https://github.com/acme/widgets/issues/1' }],
   });
   fs.mkdirSync(join(repoDir, '.github'), { recursive: true });
   fs.writeFileSync(join(repoDir, '.github', 'track-work.json'), JSON.stringify({
@@ -905,7 +957,7 @@ test('settings: staleClaimDays from .github/track-work.json changes the claim st
 // =============================================================================
 
 test('log: a handoff missing "uncommitted" warns for that word only', async () => {
-  const { deps, stdout } = makeDeps({ gh: routerGh([emptyComments, [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]) });
+  const { deps, stdout } = makeDeps({ gh: routerGh([emptyComments, [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]) });
   const code = await run(['log', '5', 'handoff', 'I stopped after the fix; next agent should verify it', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
   const text = stdout.text();
@@ -915,7 +967,7 @@ test('log: a handoff missing "uncommitted" warns for that word only', async () =
 });
 
 test('log: a verified line naming an AC with no URL warns', async () => {
-  const { deps, stdout } = makeDeps({ gh: routerGh([emptyComments, [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]) });
+  const { deps, stdout } = makeDeps({ gh: routerGh([emptyComments, [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]) });
   const text = 'AC1: confirmed working\nAC2: confirmed at https://example.com/proof';
   const code = await run(['log', '5', 'verified', text, '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
@@ -926,7 +978,7 @@ test('log: a verified line naming an AC with no URL warns', async () => {
 });
 
 test('log: a passing AC with only a URL warns about missing observation context', async () => {
-  const { deps, stdout } = makeDeps({ gh: routerGh([emptyComments, [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/1\n', stderr: '' }]]) });
+  const { deps, stdout } = makeDeps({ gh: routerGh([emptyComments, [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]) });
   const code = await run(['log', '5', 'verified', 'AC1 ✔ https://example.com/proof', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.match(stdout.text(), /has no observation context/);
@@ -1013,7 +1065,7 @@ test('close --done: refuses closure when an AC lacks verified evidence', async (
 test('close --done: a failed-sounding observation warns but does not block closure', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ regression failed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ regression failed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
   });
   assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.match(stdout.text(), /Warning: evidence wording reads as unfinished.*AC1 ✔ regression failed/);
@@ -1036,7 +1088,7 @@ test('close --done: a blocked-sounding observation warns, while a missing AC sti
 test('close --done: an Answer line pointing at the owner decision accepts unproven ACs, with a warning', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: `Answer: see TODO list in #99\n\n${CLOSE_BODY}`,
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
   });
   assert.equal(await run(['close', '7', '--done', 'shipped per the owner decision', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.match(stdout.text(), /Warning: AC2 have no verified evidence; accepted on the owner decision in Answer: see TODO list in #99/);
@@ -1075,7 +1127,7 @@ test('close --done: refuses an already-closed issue without issuing writes', asy
 test('close --done: an "AC2 partly" verified line is a recorded gap, not evidence', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 partly: passing run https://x/2, no failing run found', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 partly: passing run https://x/2, no failing run found', created_at: '2026-09-25T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
@@ -1086,7 +1138,7 @@ test('close --done: an "AC2 partly" verified line is a recorded gap, not evidenc
 test('close --done: a passing AC with only a URL — warns, does not block', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
   });
   assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.match(stdout.text(), /evidence wording reads as unfinished.*AC1 ✔/);
@@ -1096,7 +1148,7 @@ test('close --done: a passing AC with only a URL — warns, does not block', asy
 test('close --done: arbitrary words with a URL lack observation context — warns, does not block', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ foo bar https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ foo bar https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
   });
   assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.match(stdout.text(), /evidence wording reads as unfinished.*AC1 ✔/);
@@ -1106,7 +1158,7 @@ test('close --done: arbitrary words with a URL lack observation context — warn
 test('close --done: placeholder evidence context lacks observation context — warns, does not block', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ passed TBD https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ passed TBD https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
   });
   assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.match(stdout.text(), /evidence wording reads as unfinished.*AC1 ✔/);
@@ -1136,7 +1188,7 @@ test('close --done: malformed acceptance criteria cannot pass vacuously', async 
 test('close --done: mixed acceptance criteria cannot omit an unnumbered checkbox', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n- [ ] this second criterion is not numbered\n',
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
@@ -1343,7 +1395,7 @@ test('close --done --deferred-to: rejects placeholder command tokens', async () 
 test('close --done --success: appends a Success check line and never prints "see verified"', async () => {
   const { deps } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
   });
   let postedBody;
   const baseGh = deps.gh;
@@ -1360,7 +1412,7 @@ test('close --done --success: appends a Success check line and never prints "see
 test('close --done --success: rejects a self-referential issue pointer', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed the odds check passing in #7', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
@@ -1371,7 +1423,7 @@ test('close --done --success: rejects a self-referential issue pointer', async (
 test('close --done --success: rejects a self-referential GitHub issue URL', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--success', `observed the odds check passing in https://github.com/${REPO}/issues/7`, '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
@@ -1387,7 +1439,7 @@ test('close --done --success: rejects GitHub issue URL aliases that point back t
   ]) {
     const { deps, stdout } = closeDeps({
       issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
     });
     const code = await run(['close', '7', '--done', 'shipped the fix', '--success', `observed the odds check passing in ${pointer}`, '--repo', REPO], deps);
     assert.equal(code, EXIT_CODES.INCOMPLETE, pointer);
@@ -1401,7 +1453,7 @@ test('close --done --success: rejects GitHub issue URL aliases that point back t
 test('close --done --success: rejects a missing issue pointer', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
   });
   const baseGh = deps.gh;
   deps.gh = (args, opts) => {
@@ -1419,7 +1471,7 @@ test('close --done --success: rejects a missing issue pointer', async () => {
 test('close --done: rejects an unmerged PR cited by verified evidence before writing closure', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12`, created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12`, created_at: '2026-09-25T12:00:00Z' }],
   });
   const baseGh = deps.gh;
   deps.gh = (args, opts) => {
@@ -1456,7 +1508,7 @@ test('close --done: PR references resolve to the exact issue repository and numb
   for (const [body, accepted] of cases) await t.test(body, async () => {
     const { deps, stdout } = closeDeps({
       issueBody: CLOSE_BODY,
-      comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12` }],
+      comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12` }],
     });
     const baseGh = deps.gh;
     deps.gh = (args, opts) => {
@@ -1481,7 +1533,7 @@ test('close --done: the editorial backlog title reference survives its unrelated
     const { deps, stdout } = closeDeps({
       issueNumber: 11557,
       issueBody: CLOSE_BODY,
-      comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12`, created_at: '2026-09-25T12:00:00Z' }],
+      comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12`, created_at: '2026-09-25T12:00:00Z' }],
     });
     const baseGh = deps.gh;
     deps.gh = (args, opts) => {
@@ -1502,7 +1554,7 @@ test('close --done: explicit negative PR references still fail even with a posit
   for (const body of ['Not #7', 'Does not address #7', 'Unrelated to #7', 'Not Refs #7', 'Not (Refs #7)', 'Never (Refs #7)', 'Unrelated to (Refs #7)', 'Does not refer to #7', 'not referencing #7 (Refs #7)', 'Not referencing this issue (Refs #7)', 'Not related to this issue (Refs #7)']) await t.test(body, async () => {
     const { deps, stdout } = closeDeps({
       issueBody: CLOSE_BODY,
-      comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12`, created_at: '2026-09-25T12:00:00Z' }],
+      comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12`, created_at: '2026-09-25T12:00:00Z' }],
     });
     const baseGh = deps.gh;
     deps.gh = (args, opts) => {
@@ -1520,7 +1572,7 @@ test('close --done --success: typed PR number pointers use merged PR validation,
   for (const pointer of ['PR #12217', 'pull request #12217']) await t.test(pointer, async () => {
     const { deps, stdout } = closeDeps({
       issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
     });
     const baseGh = deps.gh;
     let sawPullLookup = false;
@@ -1543,7 +1595,7 @@ test('close --done --success: typed PR number pointers use merged PR validation,
 test('close --done --success: a bare issue reference is retained beside a typed PR reference with the same number', async () => {
   const { deps } = closeDeps({
     issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
   });
   const baseGh = deps.gh;
   let sawIssueLookup = false;
@@ -1565,7 +1617,7 @@ test('close --done --success: a bare issue reference is retained beside a typed 
 test('close --done --success: unqualified #N remains an issue pointer', async () => {
   const { deps } = closeDeps({
     issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
   });
   const baseGh = deps.gh;
   let sawIssueLookup = false;
@@ -1585,7 +1637,7 @@ test('close --done --success: typed PR pointers still require merged PRs that re
   for (const [mergedAt, body] of [[null, 'Refs #7'], ['2026-09-25T11:00:00Z', 'Refs #8']]) await t.test((mergedAt || 'unmerged') + ' ' + body, async () => {
     const { deps } = closeDeps({
       issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
     });
     const baseGh = deps.gh;
     deps.gh = (args, opts) => isCmd(args, 'api') && args[1] === 'repos/' + REPO + '/pulls/12217'
@@ -1600,7 +1652,7 @@ test('close --done --success: accepts zero or no errors as a positive observed o
   for (const phrase of ['zero errors', 'no errors', 'without errors']) await t.test(phrase, async () => {
     const { deps, stdout } = closeDeps({
       issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
     });
     const success = `observed the production check complete with ${phrase} https://example.com/proof`;
     const code = await run(['close', '7', '--done', 'shipped the fix', '--success', success, '--repo', REPO], deps);
@@ -1612,7 +1664,7 @@ test('close --done --success: zero tests and missing proof remain non-passing', 
   for (const phrase of ['observed zero tests passed https://example.com/proof', 'observed the check passed without required proof https://example.com/proof']) await t.test(phrase, async () => {
     const { deps } = closeDeps({
       issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
     });
     assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', phrase, '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
     assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
@@ -1622,7 +1674,7 @@ test('close --done --success: zero tests and missing proof remain non-passing', 
 test('close --done --success: refuses a free-text success assertion without a pointer', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--success', 'ran the odds check in prod', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
@@ -1632,7 +1684,7 @@ test('close --done --success: refuses a free-text success assertion without a po
 test('close --done --success: rejects an invalid URL pointer', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--success', 'prod check https://%zz', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
@@ -1642,7 +1694,7 @@ test('close --done --success: rejects an invalid URL pointer', async () => {
 test('close --done --success: requires a durable pointer without a Success criteria section', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--success', 'the check passed', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
@@ -1652,7 +1704,7 @@ test('close --done --success: requires a durable pointer without a Success crite
 test('close --done --success: requires observation context as well as a pointer', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--success', 'https://x/success', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
@@ -1743,7 +1795,7 @@ test('close --done: Verify issues reject negated or embedded result words', asyn
 
 test('close --done without --success warns when the issue has a Success criteria section', async () => {
   const bodyWithSuccess = '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n';
-  const { deps, stdout } = closeDeps({ issueBody: bodyWithSuccess, comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }] });
+  const { deps, stdout } = closeDeps({ issueBody: bodyWithSuccess, comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }] });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /Success criteria not addressed/);
@@ -1769,14 +1821,14 @@ test('close --done --deferred-to suppresses the Success criteria warning', async
 // A well-formed --dry-run must print the plan and make no write call, for every close mode and for log.
 const WRITE_CALL = (a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close') || isCmd(a, 'issue', 'edit');
 for (const [name, argv] of [
-  ['log verified', ['log', '7', 'verified', 'AC1 ✔ https://x/1']],
+  ['log verified', ['log', '7', 'verified', 'AC1 ✔ https://github.com/acme/widgets/issues/1']],
   ['close --done', ['close', '7', '--done', 'shipped the fix']],
   ['close --not-planned', ['close', '7', '--not-planned', '--why', 'superseded by #9']],
   ['close --duplicate-of', ['close', '7', '--duplicate-of', '42']],
 ]) {
   test(`${name} --dry-run: prints the plan and makes no write call`, async () => {
     const comments = name === 'close --done'
-      ? [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }]
+      ? [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }]
       : [];
     const { deps, stdout } = closeDeps({ issueBody: CLOSE_BODY, comments });
     const writes = [];
@@ -2344,9 +2396,77 @@ test('new and close succeed with a warning when the post-mutation backlog recoun
   });
   const code = await run(['close', '9', '--duplicate-of', '1', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
-  assert.match(stdout.text(), /Warning: backlog count unavailable; the mutation succeeded, do not retry it/);
+  assert.match(stdout.text(), /Warning: backlog count unavailable \(invalid-item\); the mutation succeeded, do not retry it/);
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
 });
+
+function closeWithBacklogFailure(searchFailure) {
+  const { deps, stdout, stderr } = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, okJson({ state: 'open', title: 'work', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/9/timeline` })],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/1`, okJson({ state: 'open', title: 'canonical issue', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/1/timeline` })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
+    [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/duplicate\n', stderr: '' }],
+    [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), searchFailure],
+  ]) });
+  return { deps, stdout, stderr };
+}
+
+test('new: bounded post-create count failure preserves success and does not create twice', async () => {
+  const { deps, repoDir, stdout, stderr } = makeDeps({ gh: routerGh([
+    noDuplicates,
+    [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/123\n', stderr: '' }],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'),
+      { status: 0, stdout: '{"secret":"SECRET malformed payload', stderr: 'SECRET stderr' }],
+  ]) });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps), EXIT_CODES.OK);
+  assert.match(stdout.text(), /Warning: backlog count unavailable \(malformed-json\); the mutation succeeded, do not retry it/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 1);
+  assert.doesNotMatch(stdout.text() + stderr.text(), /SECRET/);
+});
+
+test('new --dry-run keeps the backlog-line fallback generic when its count fails', async () => {
+  const { deps, repoDir, stdout, stderr } = makeDeps({ gh: routerGh([
+    noDuplicates,
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'),
+      { status: 0, stdout: '{"secret":"SECRET malformed payload', stderr: 'SECRET stderr' }],
+  ]) });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--dry-run'], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /the backlog line could not be computed/);
+  assert.doesNotMatch(stdout.text(), /malformed-json|SECRET/);
+  assert.doesNotMatch(stderr.text(), /SECRET/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
+});
+
+for (const [name, failure, reason] of [
+  ['missing process result', null, 'process-no-result'],
+  ['nonzero status', { status: 17, stdout: '', stderr: 'SECRET transport text' }, 'process-exit-17'],
+  ['signal', { status: null, signal: 'SIGTERM', stdout: '', stderr: 'SECRET signal text' }, 'process-signal-SIGTERM'],
+  ['spawn error', { status: null, error: { code: 'ENOENT', message: 'SECRET spawn text' }, stdout: '', stderr: 'SECRET spawn text' }, 'process-error-ENOENT'],
+  ['malformed JSON', { status: 0, stdout: '{"secret":"SECRET parser text', stderr: '' }, 'malformed-json'],
+  ['malformed envelope', searchEnvelope([{}]), 'malformed-envelope'],
+  ['invalid item', searchEnvelope([{ incomplete_results: false, total_count: 1, items: [{ number: 1 }] }]), 'invalid-item'],
+  ['duplicate item', validSearchEnvelope([
+    completeSearchIssue({ number: 4, title: 'same' }), completeSearchIssue({ number: 4, title: 'same' }),
+  ]), 'duplicate'],
+  ['truncated result', searchEnvelope([{ incomplete_results: false, total_count: 1, items: [] }]), 'truncated'],
+  ['incomplete result', searchEnvelope([{ incomplete_results: true, total_count: 0, items: [] }]), 'incomplete'],
+  ['1000 result ceiling', searchEnvelope([{ incomplete_results: false, total_count: 1001, items: [] }]), 'over1000'],
+  ['unrecognized process error code', { status: null, error: { code: 'SECRET_INJECTION', message: 'SECRET spawn text' }, stdout: '', stderr: '' }, 'process-error-unknown'],
+  ['unrecognized signal', { status: null, signal: 'SECRET_SIGNAL', stdout: '', stderr: '' }, 'process-signal-unknown'],
+  ['out-of-range process status', { status: 4096, stdout: '', stderr: '' }, 'process-exit-unknown'],
+]) {
+  test(`post-mutation backlog recount reports bounded ${name} code without retrying`, async () => {
+    const { deps, stdout, stderr } = closeWithBacklogFailure(failure);
+    assert.equal(await run(['close', '9', '--duplicate-of', '1', '--repo', REPO], deps), EXIT_CODES.OK);
+    assert.ok(stdout.text().includes(`Warning: backlog count unavailable (${reason}); the mutation succeeded, do not retry it`));
+    assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
+    assert.doesNotMatch(stdout.text() + stderr.text(), /SECRET/);
+  });
+}
 
 // openIssueBudgetCounts: the budget counts only the listed lanes (Alerts > Waiting > Decisions > Now).
 const LANE_ISSUES = [
@@ -3006,7 +3126,7 @@ test('report: malformed issue, comment, and PR JSON are incomplete', async (t) =
 });
 
 test('close --done --success: rejects a failed or inconclusive success observation', async () => {
-  const { deps, stdout } = closeDeps({ issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n\n## Success criteria\nThe live page passes.\n', comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://x/1' }] });
+  const { deps, stdout } = closeDeps({ issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n\n## Success criteria\nThe live page passes.\n', comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://github.com/acme/widgets/issues/1' }] });
   for (const success of ['failed to load #99', 'no page loaded #99', 'failure observed #99', 'blocked by auth https://x/check', 'conditional pass https://x/check', 'passed conditionally https://x/check', 'passed with a caveat https://x/check', 'passed only when auth was bypassed https://x/check', 'passed as long as auth was bypassed https://x/check', 'pass dependent on auth bypass https://x/check', 'production page passes when authenticated https://x/check', 'unverified production pass #99', 'unconfirmed production pass #99', 'unchecked production pass #99', 'pass is impossible #99', "didn't pass #99", "won't pass #99", "couldn't pass #99", "don't pass #99", "hasn't passed #99", "haven't passed #99", 'if the production page passes https://x/check', 'the production page should pass https://x/check', 'the production page will pass https://x/check', 'the production page could pass https://x/check', 'maybe the production page passes https://x/check']) {
     const code = await run(['close', '7', '--done', 'shipped the fix', '--success', success, '--repo', REPO], deps);
     assert.equal(code, EXIT_CODES.INCOMPLETE, success);
@@ -3024,7 +3144,7 @@ test('close --done: epic requires a concrete Success criteria section', async ()
 test('close: refuses to reuse verification from before an issue reopen', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nLog · verified: AC2 ✔ regression passed https://x/2', created_at: '2026-09-20T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nLog · verified: AC2 ✔ regression passed https://x/2', created_at: '2026-09-20T12:00:00Z' }],
     events: [{ event: 'reopened', created_at: '2026-09-24T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
@@ -3037,7 +3157,7 @@ test('close: does not reconcile a closure marker from before the latest reopen',
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
     issueState: 'closed',
-    comments: [{ body: `Done: shipped the fix\nEvidence: prior proof https://x/1\nClosure key: ${closureKey}`, created_at: '2026-09-20T12:00:00Z' }],
+    comments: [{ body: `Done: shipped the fix\nEvidence: prior proof https://github.com/acme/widgets/issues/1\nClosure key: ${closureKey}`, created_at: '2026-09-20T12:00:00Z' }],
     events: [{ event: 'reopened', created_at: '2026-09-24T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
@@ -3059,7 +3179,7 @@ test('close: rejects an issue detail with an unknown state', async () => {
 test('close: reports a dedicated reconcile result after a partial write', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nLog · verified: AC2 ✔ regression passed https://x/2' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nLog · verified: AC2 ✔ regression passed https://x/2' }],
     closeResult: { status: 1, stdout: '', stderr: 'temporary failure' },
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
@@ -3071,7 +3191,7 @@ test('close: reconciles done and not-planned closures after the final close appl
   for (const mode of ['done', 'not-planned']) {
     const comments = mode === 'done'
       ? [
-        { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/1' },
+        { body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://github.com/acme/widgets/issues/1' },
         { body: 'Log · verified: AC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/2' },
       ]
       : [];
@@ -3110,7 +3230,7 @@ test('close: reconciles done and not-planned closures after the final close appl
 
 test('close: retry after a partial write does not duplicate the closure comment', async () => {
   const comments = [
-    { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/1' },
+    { body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://github.com/acme/widgets/issues/1' },
     { body: 'Log · verified: AC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/2' },
   ];
   let closeAttempts = 0;
@@ -3197,7 +3317,7 @@ test('close: a newer different closure mode cannot satisfy an older retry', asyn
 test('close: changed success evidence is not treated as the same closure retry', async () => {
   const { deps } = closeDeps({
     issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n\n## Success criteria\nThe live page passes.\n',
-    comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://x/1' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://github.com/acme/widgets/issues/1' }],
   });
   const commentCalls = [];
   const baseGh = deps.gh;
@@ -3307,7 +3427,7 @@ test('status-zero partial records fail closed at each evidence boundary', async 
     const { deps } = makeDeps({ gh: routerGh([
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'Bug: test issue', labels: [{ name: 'type:bug' }], body: CLOSE_BODY, events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` })],
       [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
-      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }])],
     ]) });
     assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   });
@@ -3342,7 +3462,7 @@ test('status-zero partial records fail closed at each evidence boundary', async 
     const { deps } = makeDeps({ gh: routerGh([
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'Bug: test issue', labels: [], body: CLOSE_BODY, events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` })],
       [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
-      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: '' }])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z', html_url: '' }])],
     ]) });
     assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   });
@@ -4016,7 +4136,7 @@ test('issue18 linkage: same-line relationship clauses retain explicit target exc
     ['Does not close #7', false],
   ]) await t.test(body, async () => {
     const { deps } = closeDeps({ issueBody: CLOSE_BODY, comments: [{
-      body: `Log · verified: AC1 ✔ scenario passed https://x/1
+      body: `Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1
 AC2 ✔ regression passed https://github.com/${REPO}/pull/12`,
     }] });
     const gh = deps.gh;
@@ -4086,7 +4206,7 @@ test('issue18 Verify: instruction modality and fails across close, reconciliatio
   for (const [body, accepted, options = {}] of cases) for (const mode of ['close', 'reconcile', 'report']) await t.test(`${mode}: ${cases.findIndex((c) => c[0] === body)}`, async () => {
     const done = 'shipped';
     const parentBody = options.success ? `${CLOSE_BODY}\n## Success criteria\nThe odds page loads correctly.\n` : CLOSE_BODY;
-    const verified = options.success ? [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-23T10:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` }] : [];
+    const verified = options.success ? [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-23T10:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` }] : [];
     const key = createHash('sha256').update(`${REPO}\0${7}\0done:${done}\0success:\0deferred:99`).digest('hex').slice(0, 16);
     const closure = { body: `Done: ${done}
 Evidence: ${options.success ? 'observed proof https://x/proof' : 'none recorded'}
