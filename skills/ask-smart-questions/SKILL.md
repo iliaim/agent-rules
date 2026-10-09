@@ -7,14 +7,14 @@ description: Research whether to ask, then frame one necessary user-owned decisi
 
 ## Principle
 
-Most urges to ask are signals to investigate. Research first. When the remaining gap genuinely belongs to the user, ask one question they can answer confidently without reconstructing the task or understanding implementation details.
+Most urges to ask are signals to investigate. Research first. When the remaining gap genuinely belongs to the user, ask one question they can answer confidently from the text in front of them: write for a busy CEO who remembers none of this work and knows none of its terms.
 
 ## Decide whether to ask
 
 Before writing a question:
 
 1. **Research it.** Inspect the relevant files, code, documentation, logs, history, tool output, and established conventions. Run a safe check when it can answer the question. Do not ask the user for discoverable facts.
-2. **Decide it.** If evidence identifies a clearly best option, or the choice is cheap and reversible and the user has not reserved it for themselves, make the decision and report it. Do not turn routine judgment into user work. A low-impact preference the user explicitly wants to choose remains user-owned; ask it compactly.
+2. **Decide it.** If evidence identifies a clearly best option, or the choice is cheap and reversible and the user has not reserved it for themselves, make the decision and report it. Do not turn routine judgment into user work. Keeping things as they are while work continues is such a choice, even in an area the user reserved: report it, and ask once a concrete action that needs them is ready. A low-impact preference the user explicitly wants to choose remains user-owned; ask it compactly.
 3. **Ask it.** Ask only when the answer depends on the user's intent, priorities, risk tolerance, product or business judgment, or information unavailable elsewhere, or when a wrong guess would be expensive, destructive, or difficult to reverse.
 
 Do one final research pass before asking. Narrow the gap to the smallest atomic decision or input that blocks the most progress.
@@ -42,18 +42,18 @@ A native input tool may map required labels to its fields when the full content 
 visible; otherwise use plain chat. Follow the current tool schema and preserve a custom-answer route.
 Do not make an information request into artificial choices.
 
-Product-generated permission dialogs whose wording the agent cannot control are outside this contract. Any explanatory text the agent authors before them remains inside it.
+Product-generated permission dialogs whose wording the agent cannot control are outside this contract. Everything else the agent writes for the user (titles, labels, context or status notes, text before such dialogs) is inside it; a link may add detail, but the text must stand without it.
 
 ## Request unavailable information
 
 For an information question, use this concise labelled form:
 
 ```text
-Background: [Where you looked and why the fact is unavailable.]
+Background: [What it is, why this fact matters, why only the user has it, and what happens if they do nothing.]
 
 Objective: [What the supplied fact enables.]
 
-Information needed: [The one exact fact and its expected format.]
+Information needed: [The one exact fact and its expected format, with one example reply, and that `I don't know` is an acceptable answer when plausible.]
 
 [One direct question requesting that fact.]
 ```
@@ -82,20 +82,17 @@ If the exact target is not known, do not ask for authorization yet. Ask an infor
 Do not send the question until every applicable check passes:
 
 - The answer cannot be researched or safely decided without the user.
-- The question contains enough background and the overall objective.
+- `Background` says what the thing is, what is at stake, why only the user can decide or answer, and what happens if they do nothing; `Objective` names a business result, not a process step.
 - A full plain-chat decision brief explicitly labels `Background`, `Objective`, and a declarative `Decision`.
 - An information request explicitly labels `Background`, `Objective`, and `Information needed`, including the expected format.
 - It asks one atomic question and blocks the most dependent work; no option or impact silently decides a downstream question.
 - Decision options are viable, complete, and selectable outcomes.
-- Each decision option states concrete benefits, drawbacks, and impact.
-- There is one canonical recommended option or the explicit statement `No option is recommended` with a deciding criterion.
-- When evidence clearly ranks one option, that option is recommended even though the user retains the final decision.
+- Each decision option states concrete benefits, drawbacks, and impact as the user would notice them, not as internal steps such as reviews or proofs.
+- When evidence clearly ranks one option, it is the one recommended option, even though the user decides, with a stated reason that supports it; otherwise the question states `No option is recommended` and names the concrete dimension separating the options, not merely `your preference`.
 - Every label, order, badge, description, and explanation identifies that same recommended option.
-- The recommended option explicitly states why it is recommended, and that reason supports it.
 - A confirmation names the exact target and identifier; otherwise it asks for that information first.
-- A no-recommendation criterion names the concrete dimension separating the options rather than merely saying `your preference`.
 - Unless evidence supports deciding and reporting, the response contains exactly one interrogative sentence and question mark, on the final line.
-- The wording is concise, organised, plain English, and defines unavoidable jargon.
+- The wording is concise, organised plain English that assumes no memory or insider knowledge: issue numbers, IDs, code names and paths appear only as lookup aids beside a plain description; anything the user must recall from outside the immediately preceding exchange is restated with its date and content; unavoidable technical terms are defined briefly.
 - The user can give a custom answer when the listed choices do not fit.
 
 ## Disclose decisions made without asking
@@ -106,7 +103,7 @@ Do not phrase the disclosure as a question.
 
 ## Invocation reliability
 
-The description includes observable situations, but an agent's urge to ask is internal and may not trigger skill discovery reliably. The shared Claude/Codex engineering rules therefore delegate every agent-authored question to this skill and require its pre-send validation. Keep the detailed contract here as the single source of truth; do not duplicate it in global rules.
+An urge to ask may not trigger skill discovery, so the shared Claude/Codex engineering rules route every agent-authored question here and require its pre-send validation. Keep the contract here; do not duplicate it in global rules.
 
 ## Evaluation
 

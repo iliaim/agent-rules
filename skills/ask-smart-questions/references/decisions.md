@@ -1,7 +1,6 @@
 # Decision briefs
 
-Read before composing a decision question. Sections: model and recommendation; full form;
-compact-form eligibility; native interface adaptation. The entrypoint owns the ask threshold, atomic
+Read before composing a decision question. The entrypoint owns the ask threshold, atomic
 focus and mandatory pre-send gate.
 
 ## Model a decision once
@@ -17,9 +16,9 @@ recommended_option: one option identifier, or none
 recommendation_reason: evidence-based reason, or the deciding criterion when none is preferred
 ```
 
-Build options as complete outcomes, not overlapping fragments. When choices are cumulative, name each complete package: for example, "guidance only" versus "guidance and evaluations," not "guidance" versus "evaluations as well."
+Build options as complete outcomes, not overlapping fragments, each named identically everywhere it appears. When choices are cumulative, name each complete package: for example, "guidance only" versus "guidance and evaluations," not "guidance" versus "evaluations as well."
 
-Keep every option scoped to the current decision. Do not turn downstream decisions into bundled packages or invent their values. An impact may explain what the current choice will determine next, but it must not silently choose that later format, policy, duration, or implementation.
+Keep every option scoped to the current decision: an impact may say what the choice determines next, but must not choose it.
 
 Include two to four real options. Include defer, do nothing, or a custom alternative only when it is genuinely viable. Never invent an option to reach a preferred count or force a false binary.
 
@@ -27,7 +26,7 @@ For every option, state in concrete plain English:
 
 - **Benefits:** what the user gains.
 - **Drawbacks:** what it costs or gives up.
-- **Impact:** what changes now or later, including meaningful risk, effort, time, compatibility, or reversibility.
+- **Impact:** what changes now or later, including meaningful risk, effort, time, compatibility, or reversibility; for a hold or wait, what ends it and whether the user will be asked again.
 
 Choose one recommended option only when stated priorities, verified constraints, established policy, or strong repository evidence supports it. When viable options trade different values and no evidence ranks those values, recommend none; a generic "safer default" or personal intuition is not sufficient evidence. Explain what criterion should decide the choice. Never manufacture certainty.
 
@@ -38,9 +37,9 @@ User ownership of the final choice does not justify withholding useful advice. W
 Use this form most of the time:
 
 ```text
-Background: [What was found, what led here, and why it matters.]
+Background: [What it is and where it stands, what is at stake, why only the user can decide, and what happens if they do nothing.]
 
-Objective: [What this decision must achieve.]
+Objective: [The business result this decision must achieve.]
 
 Decision: [The one choice the user needs to make, stated declaratively without a question mark.]
 
@@ -57,8 +56,6 @@ Decision: [The one choice the user needs to make, stated declaratively without a
 
 [One direct question asking the user to choose or provide another preference.]
 ```
-
-In plain chat, treat the labelled `Background`, `Objective`, and `Decision` fields, the complete options, and the final direct question as required—not as optional styling. State `Decision` as a declarative phrase; reserve the only interrogative sentence and question mark for the closing line. A native tool may map the same content into its own fields instead of reproducing the labels verbatim.
 
 Put the recommendation and its reason inside the recommended option. State `Why I recommend it` explicitly rather than leaving the reason implicit in the benefits. Do not add a second recommendation section.
 
@@ -102,4 +99,4 @@ Use the native structured question tool when it can represent the decision witho
 - Preserve a free-form route such as the tool's `Other` response when available.
 - Use plain chat when the native tool cannot faithfully express the real options or the user must supply open-ended information.
 
-Repeating the same recommendation across interface fields is acceptable when the tool requires it. Independently choosing or wording a second recommendation is not.
+State each fact once across the message and the interface's own fields. Repeat the recommendation marker only where the tool requires it; never choose or word a second recommendation.
