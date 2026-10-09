@@ -963,16 +963,16 @@ test('log: retry after an accepted ambiguous write does not duplicate the log en
 // close
 // =============================================================================
 
-function closeDeps({ issueBody, comments, deferredIssue, issueState = 'open', issueTitle = 'Bug: test issue', issueLabels = [], events, commentResult, closeResult } = {}) {
+function closeDeps({ issueBody, comments, deferredIssue, issueNumber = 7, issueState = 'open', issueTitle = 'Bug: test issue', issueLabels = [], events, commentResult, closeResult } = {}) {
   const verify = {
     ...(deferredIssue || {
     number: 99,
     state: 'open',
     title: 'Verify: post-deploy check',
-    body: '## What to confirm\nAC1 and AC2 for #7\n\n## Check when\n2026-10-01\n\n## How to check\nCheck revision `3e584da` and record pass, fail or inconclusive.\n',
-    parent: { number: 7, html_url: `https://github.com/${REPO}/issues/7`, url: `https://api.github.com/repos/${REPO}/issues/7` },
+    body: '## What to confirm\nAC1 and AC2 for #' + issueNumber + '\n\n## Check when\n2026-10-01\n\n## How to check\nCheck revision `3e584da` and record pass, fail or inconclusive.\n',
+    parent: { number: issueNumber, html_url: `https://github.com/${REPO}/issues/${issueNumber}`, url: `https://api.github.com/repos/${REPO}/issues/${issueNumber}` },
     }),
-    parent: deferredIssue?.parent || { number: 7, html_url: `https://github.com/${REPO}/issues/7`, url: `https://api.github.com/repos/${REPO}/issues/7` },
+    parent: deferredIssue?.parent || { number: issueNumber, html_url: `https://github.com/${REPO}/issues/${issueNumber}`, url: `https://api.github.com/repos/${REPO}/issues/${issueNumber}` },
     labels: deferredIssue?.labels || [],
   };
   comments = (comments || []).map((comment, index) => ({
@@ -984,8 +984,8 @@ function closeDeps({ issueBody, comments, deferredIssue, issueState = 'open', is
   }));
   return makeDeps({
     gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: issueState, title: issueTitle, labels: issueLabels, body: issueBody, ...(issueState === 'closed' ? { closed_at: '2026-09-25T12:00:00Z' } : {}), events_url: `https://api.github.com/repos/${REPO}/issues/7/events`, timeline_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` })],
-      [(a) => isCmd(a, 'api') && a[1].includes('/issues/7/timeline'), okJson(events || [])],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/${issueNumber}`, okJson({ state: issueState, title: issueTitle, labels: issueLabels, body: issueBody, ...(issueState === 'closed' ? { closed_at: '2026-09-25T12:00:00Z' } : {}), events_url: `https://api.github.com/repos/${REPO}/issues/${issueNumber}/events`, timeline_url: `https://api.github.com/repos/${REPO}/issues/${issueNumber}/timeline` })],
+      [(a) => isCmd(a, 'api') && a[1].includes(`/issues/${issueNumber}/timeline`), okJson(events || [])],
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99`, okJson(verify)],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson(comments)],
       [(a) => isCmd(a, 'issue', 'comment'), commentResult || { status: 0, stdout: 'https://x/c\n', stderr: '' }],
@@ -1473,6 +1473,149 @@ test('close --done: PR references resolve to the exact issue repository and numb
       assert.equal(writes.length, 0);
       assert.match(stdout.text(), /not valid closure evidence/);
     }
+  });
+});
+
+test('close --done: the editorial backlog title reference survives its unrelated title negation', async (t) => {
+  for (const body of ['', 'Refs #11557']) await t.test(body || 'title reference only', async () => {
+    const { deps, stdout } = closeDeps({
+      issueNumber: 11557,
+      issueBody: CLOSE_BODY,
+      comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12`, created_at: '2026-09-25T12:00:00Z' }],
+    });
+    const baseGh = deps.gh;
+    deps.gh = (args, opts) => {
+      if (isCmd(args, 'api') && args[1] === `repos/${REPO}/pulls/12`) {
+        return okPrJson(12, {
+          title: 'Sync editorial-backlog issues from lane-receipt-sweep, not GitHub Actions (Refs #11557)',
+          body,
+          merged_at: '2026-09-25T11:00:00Z',
+        });
+      }
+      return baseGh(args, opts);
+    };
+    assert.equal(await run(['close', '11557', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  });
+});
+
+test('close --done: explicit negative PR references still fail even with a positive reference elsewhere', async (t) => {
+  for (const body of ['Not #7', 'Does not address #7', 'Unrelated to #7', 'Not Refs #7', 'Not (Refs #7)', 'Never (Refs #7)', 'Unrelated to (Refs #7)', 'Does not refer to #7', 'not referencing #7 (Refs #7)', 'Not referencing this issue (Refs #7)', 'Not related to this issue (Refs #7)']) await t.test(body, async () => {
+    const { deps, stdout } = closeDeps({
+      issueBody: CLOSE_BODY,
+      comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12`, created_at: '2026-09-25T12:00:00Z' }],
+    });
+    const baseGh = deps.gh;
+    deps.gh = (args, opts) => {
+      if (isCmd(args, 'api') && args[1] === `repos/${REPO}/pulls/12`) {
+        return okPrJson(12, { title: 'Deliver the fix', body: `${body}\nRefs #7`, merged_at: '2026-09-25T11:00:00Z' });
+      }
+      return baseGh(args, opts);
+    };
+    assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE, stdout.text());
+    assert.equal(baseGh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
+  });
+});
+
+test('close --done --success: typed PR number pointers use merged PR validation, not issue lookup', async (t) => {
+  for (const pointer of ['PR #12217', 'pull request #12217']) await t.test(pointer, async () => {
+    const { deps, stdout } = closeDeps({
+      issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
+      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+    });
+    const baseGh = deps.gh;
+    let sawPullLookup = false;
+    deps.gh = (args, opts) => {
+      if (isCmd(args, 'api') && args[1] === `repos/${REPO}/pulls/12217`) {
+        sawPullLookup = true;
+        return okPrJson(12217, { title: 'Deliver the fix', body: 'Refs #7', merged_at: '2026-09-25T11:00:00Z' });
+      }
+      if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/12217`) {
+        return okJson({ number: 12217, state: 'closed', title: 'Issue 12217', body: '', labels: [] });
+      }
+      return baseGh(args, opts);
+    };
+    assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', `observed production check passed in ${pointer}`, '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+    assert.equal(sawPullLookup, true);
+    assert.equal(baseGh.calls.some((a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/12217`), false);
+  });
+});
+
+test('close --done --success: a bare issue reference is retained beside a typed PR reference with the same number', async () => {
+  const { deps } = closeDeps({
+    issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const baseGh = deps.gh;
+  let sawIssueLookup = false;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/12217`) {
+      sawIssueLookup = true;
+      return { status: 1, stdout: '', stderr: 'Not Found' };
+    }
+    if (isCmd(args, 'api') && args[1] === `repos/${REPO}/pulls/12217`) {
+      return okPrJson(12217, { title: 'Deliver the fix', body: 'Refs #7', merged_at: '2026-09-25T11:00:00Z' });
+    }
+    return baseGh(args, opts);
+  };
+  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed PR #12217 and issue #12217', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.equal(sawIssueLookup, true);
+  assert.equal(baseGh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
+});
+
+test('close --done --success: unqualified #N remains an issue pointer', async () => {
+  const { deps } = closeDeps({
+    issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const baseGh = deps.gh;
+  let sawIssueLookup = false;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'api') && args[1] === 'repos/' + REPO + '/issues/12217') {
+      sawIssueLookup = true;
+      return okJson({ number: 12217, state: 'closed', title: 'Issue 12217', body: '', labels: [] });
+    }
+    return baseGh(args, opts);
+  };
+  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed check passed in #12217', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.equal(sawIssueLookup, true);
+  assert.equal(baseGh.calls.some((a) => isCmd(a, 'api') && a[1] === 'repos/' + REPO + '/pulls/12217'), false);
+});
+
+test('close --done --success: typed PR pointers still require merged PRs that reference this issue', async (t) => {
+  for (const [mergedAt, body] of [[null, 'Refs #7'], ['2026-09-25T11:00:00Z', 'Refs #8']]) await t.test((mergedAt || 'unmerged') + ' ' + body, async () => {
+    const { deps } = closeDeps({
+      issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
+      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+    });
+    const baseGh = deps.gh;
+    deps.gh = (args, opts) => isCmd(args, 'api') && args[1] === 'repos/' + REPO + '/pulls/12217'
+      ? okPrJson(12217, { title: 'Deliver the fix', body, merged_at: mergedAt })
+      : baseGh(args, opts);
+    assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed production check passed in PR #12217', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+    assert.equal(baseGh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
+  });
+});
+
+test('close --done --success: accepts zero or no errors as a positive observed outcome', async (t) => {
+  for (const phrase of ['zero errors', 'no errors', 'without errors']) await t.test(phrase, async () => {
+    const { deps, stdout } = closeDeps({
+      issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
+      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+    });
+    const success = `observed the production check complete with ${phrase} https://example.com/proof`;
+    const code = await run(['close', '7', '--done', 'shipped the fix', '--success', success, '--repo', REPO], deps);
+    assert.equal(code, EXIT_CODES.OK, stdout.text());
+  });
+});
+
+test('close --done --success: zero tests and missing proof remain non-passing', async (t) => {
+  for (const phrase of ['observed zero tests passed https://example.com/proof', 'observed the check passed without required proof https://example.com/proof']) await t.test(phrase, async () => {
+    const { deps } = closeDeps({
+      issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
+      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+    });
+    assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', phrase, '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+    assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
   });
 });
 
