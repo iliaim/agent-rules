@@ -148,11 +148,22 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
 
 ## Working an issue
 
-- **Claim before you start:** `claim N` (use `--as "<session name>"` when several agents share a
-  branch). Exit 4 means another agent holds the claim; do not continue. Re-claiming your own issue
+- **Claim before you start:** `claim N` (use `--as "<session name>"` for a readable display name and
+  `--owner-file <file>` to distinguish chats sharing a checkout). Exit 4 means another agent holds the claim; do not continue. Re-claiming your own issue
   is fine; `handoff` ends a claim. Claims are bounded concurrency checks, not locks. Read
   [Helper audits and reconciliation](helper-audits.md) for stale takeover, post-write
   confirmation and recovery; unproven ownership requires a re-read before further work.
+  The owner file is a JSON object with non-empty string fields `provider`, `nativeId`, `host`,
+  `cwd` (an absolute POSIX or Windows path), and optional `projectId`; supply the native identity
+  explicitly. Optional `version` must be the number `1`; other versions and extra fields are rejected.
+  The comment
+  records these exact fields with `version: 1` on one `Claim owner:` line, which can be reused as
+  an owner file without removing its version.
+  Matching tuples can resume without another comment; different tuples cannot reuse a fresh claim
+  merely by matching its display name. Legacy claims remain readable, but adopting one with native
+  metadata requires explicit ownership reconciliation and a `log N handoff` release, or the existing
+  documented stale/idle takeover. Invalid or conflicting owner records require reconciliation and
+  handoff before any claim write. No provider cache is read.
 - **Log milestones only** with `log N <event> "<text>"`:
   - `finding` — something that changes the understanding (and update the description to match);
   - `handoff` — you are stopping: where you stopped, what's next, any uncommitted changes;
