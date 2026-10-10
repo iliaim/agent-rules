@@ -4584,3 +4584,32 @@ test('claim owner: indented or spaced malformed marker cannot fall back to legac
     }
   }
 });
+
+
+test('verifier F001: internal whitespace in owner marker refuses legacy admission', async (t) => {
+  for (const separator of ['  ', '\t']) {
+    for (const suppliedOwner of [false, true]) {
+      await t.test(`separator=${JSON.stringify(separator)}, suppliedOwner=${suppliedOwner}`, async () => {
+        const ctx = claimDeps({ comments: [{ body: `Log · claimed: shared display\nClaim${separator}owner: {bad`, created_at: '2026-09-01T00:00:00Z' }] });
+        const args = suppliedOwner ? ownerArgs(ctx) : ['claim', '5', '--repo', REPO, '--as', 'shared display'];
+        assert.equal(await run(args, ctx.deps), EXIT_CODES.CLAIM_LOST);
+        assert.match(ctx.stderr.text(), /invalid or conflicting Claim owner/);
+        assert.equal(postedClaims(ctx).length, 0);
+      });
+    }
+  }
+});
+
+test('verifier F002: alternate checkbox bullets cannot hide unproved criteria', async (t) => {
+  for (const marker of ['-  ', '-\t', '* ', '+ ', '1. ', '1) ', '-', '*\t', '+  ', '2.\t', '2)  ']) {
+    await t.test(JSON.stringify(marker), async () => {
+      const ctx = closeDeps({
+        issueBody: `## Acceptance criteria\n- [ ] AC1: fixed\n${marker}[ ] AC2: unproved\n`,
+        comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://example.com/one', created_at: '2026-09-25T12:00:00Z' }],
+      });
+      assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], ctx.deps), EXIT_CODES.INCOMPLETE);
+      assert.match(ctx.stdout.text(), /malformed acceptance criteria/);
+      assert.equal(ctx.deps.gh.calls.filter((a) => isCmd(a, 'issue')).length, 0);
+    });
+  }
+});

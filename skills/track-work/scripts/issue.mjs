@@ -1034,7 +1034,7 @@ function parseAcceptanceCriteria(body) {
   for (const rawLine of content.split('\n')) {
     const line = rawLine.trim();
     if (!line) continue;
-    if (!line.startsWith('- [')) break;
+    if (!/^(?:[-*+]|\d+[.)])\s*\[/.test(line)) break;
     const m = line.match(/^- \[[ xX]\] AC(\d+):\s*(.+)$/);
     if (!m || !m[2].trim()) {
       malformed.push(line);
@@ -1542,7 +1542,7 @@ function validClaimOwner(value, versioned = false) {
 }
 
 function claimOwnerFromBody(body) {
-  const lines = String(body || '').split('\n').filter((line) => /^\s*Claim owner\s*:/i.test(line));
+  const lines = String(body || '').split('\n').filter((line) => /^\s*Claim\s+owner\s*:/i.test(line));
   if (!lines.length) return { owner: null, ownerStatus: 'legacy' };
   if (lines.length !== 1 || !lines[0].startsWith('Claim owner: ')) return { owner: null, ownerStatus: 'invalid' };
   try {
