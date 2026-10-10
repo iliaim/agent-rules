@@ -69,6 +69,12 @@ and identity checks fail closed. Treat these signals as stopping/reconciliation 
 - Exit 7/8: claim ownership is unproven, or a mutation may have applied; read the recovery
   guide and reconcile before repeating a mutation or continuing unproven ownership.
 
+Owner metadata supplied through `claim --owner-file` is a correlation lead, not current native
+route, liveness, authorization or provider ownership proof. `report --json` exposes observed
+`activeClaims` with the display identity, exact owner record and `ownerStatus` (`valid`, `legacy` or
+`invalid`); interpret it within `coverage.quietClaims`. Incomplete coverage cannot establish the full
+owner population. Read the issue guide for the schema and legacy reconciliation path.
+
 ## Preserve the completion contract
 
 A merge alone does not establish production or business success. Required proof must be observed

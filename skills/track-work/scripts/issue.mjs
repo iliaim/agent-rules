@@ -4,7 +4,7 @@
 // Usage:
 //   node issue.mjs new <kind> "<title>" [--parent N] [--blocked-by N,M] [--priority P0|P1]
 //                     [--body-file F] [--dry-run] [--repo O/R]
-//   node issue.mjs claim <N> [--as "<identity>"] [--dry-run] [--repo O/R]
+//   node issue.mjs claim <N> [--as "<identity>"] [--owner-file F] [--dry-run] [--repo O/R]
 //   node issue.mjs log <N> <finding|handoff|verified|blocked> "<text>" [--dry-run] [--repo O/R]
 //   node issue.mjs close <N> --done "<text>" [--success "<text>"] [--deferred-to M] [--dry-run] [--repo O/R]
 //   node issue.mjs close <N> --not-planned --why "<text>" [--dry-run] [--repo O/R]
@@ -28,7 +28,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import * as nodeFs from 'node:fs';
 import * as os from 'node:os';
-import { join, dirname, basename, parse as parsePath } from 'node:path';
+import { join, dirname, basename, parse as parsePath, posix, win32 } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 // --- Constants ---
@@ -89,7 +89,7 @@ const CLOSED_STATE_REASONS = new Set([null, 'completed', 'not planned', 'duplica
 const VALUE_FLAGS = new Set([
   '--parent', '--blocked-by', '--priority', '--body-file', '--repo',
   '--done', '--deferred-to', '--why', '--duplicate-of', '--as', '--success', '--reconcile-key',
-  '--since',
+  '--since', '--owner-file',
 ]);
 const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned']);
 const DAY = 86400000;
@@ -328,8 +328,7 @@ function isIssueListItem(item, { closed = false, repo = null } = {}) {
     && isTimestamp(item.updated_at)
     && (!closed || (hasOwn(item, 'state_reason')
       && CLOSED_STATE_REASONS.has(item.state_reason)
-      && isTimestamp(item.closed_at)
-      && (item.state_reason !== 'completed' || isHttpUrl(item.timeline_url))));
+      && isTimestamp(item.closed_at)));
 }
 
 function isIssueDetail(item) {
@@ -1035,6 +1034,7 @@ function parseAcceptanceCriteria(body) {
   for (const rawLine of content.split('\n')) {
     const line = rawLine.trim();
     if (!line) continue;
+    if (!line.startsWith('- [')) break;
     const m = line.match(/^- \[[ xX]\] AC(\d+):\s*(.+)$/);
     if (!m || !m[2].trim()) {
       malformed.push(line);
@@ -1056,16 +1056,23 @@ function evidenceContextWords(line) {
     .filter((word) => word.length > 1 && !STOPWORDS.has(word.toLowerCase()));
 }
 
-function hasEvidenceContext(line) {
+function evidenceContextProblem(line) {
   const words = evidenceContextWords(line).filter((word) => !EVIDENCE_PLACEHOLDER_WORDS.has(word.toLowerCase()));
-  return words.length >= 2 && words.some((word) => EVIDENCE_SIGNAL_WORDS.has(word.toLowerCase()));
+  if (words.length < 2) return 'fewer than two descriptive context words';
+  if (!words.some((word) => EVIDENCE_SIGNAL_WORDS.has(word.toLowerCase()))) return 'no recognized observation or result word; use observed, checked or passed';
+  return null;
 }
 
-function hasPositiveEvidenceContext(line) {
+function hasEvidenceContext(line) {
+  return evidenceContextProblem(line) === null;
+}
+
+function positiveEvidenceProblem(line) {
   // Test subjects and separately stated scope limits are not failed observations.
   // Keep proof gaps fatal even alongside a pass or inside an evidence-limit sentence.
   const text = String(line).replace(/https?:\/\/\S+/gi, ' ');
-  if (/\b(?:required|acceptance)\b[^.;]*\b(?:missing|unobserved|unverified|no|not|without)\b|\b(?:no|not|without)\b[^.;]*\b(?:required|acceptance)\s+(?:proof|evidence)\b/i.test(text)) return false;
+  const proofGap = text.match(/\b(?:required|acceptance)\b[^.;]*\b(?:missing|unobserved|unverified|no|not|without)\b|\b(?:no|not|without)\b[^.;]*\b(?:required|acceptance)\s+(?:proof|evidence)\b/i);
+  if (proofGap) return `required proof gap matched "${proofGap[0]}"`;
   const incomplete = /\b(?:fail(?:ed|ure|ing|s)?|inconclusive|missing|error|broken|blocked|unobserved|unverified|unconfirmed|unchecked|pending|unknown)\b/i;
   const negatedObservation = /\b(?:no|not|without)\s+(?:(?!(?:and|but|with)\b)[\w/-]+\s+)*(?:pass(?:ed|es)?|checked|observed|verified|confirmed|loaded|rendered|matched|proof|evidence|verification|success|data|samples|traffic|results?)\b/i;
   const scoped = text
@@ -1075,7 +1082,8 @@ function hasPositiveEvidenceContext(line) {
       && !/\b(?:required|acceptance|AC\d+)\b/i.test(clause)
       && !incomplete.test(clause) && !negatedObservation.test(clause)))
     .join('; ');
-  if (hasUnsupportedResultModality(scoped)) return false;
+  const modality = unsupportedResultModalityMatch(scoped);
+  if (modality) return `conditional or future wording matched "${modality[0]}"`;
   const result = scoped
     // Explicit successful recovery/refusal subjects and before/after pairs
     // describe a passing check, rather than a failed candidate observation.
@@ -1085,12 +1093,15 @@ function hasPositiveEvidenceContext(line) {
     .replace(/\b(?:missing|blocked|broken|error|failure)[\w\s,/-]*?\b(?:tests?|fixtures?|cases|suite)\b\s+(?:passed|checked)\b/gi, 'refusal tests passed')
     .replace(/\bfailure(?=[-/]state\b|\/symlink\b)/gi, 'scenario')
     .replace(/\b(?:actual|historical|earlier)\s+failures\s+(?:retained|recorded)\b/gi, 'historical observations retained');
-  return hasEvidenceContext(result)
-    && !/\b(?:didn't|doesn't|don't|isn't|aren't|wasn't|weren't|couldn't|shouldn't|hasn't|haven't|cannot|can't|unable)\b/i.test(result)
-    && !incomplete.test(result)
-    // Negation must qualify the observation or its proof, rather than a behavior
-    // such as "without rebuild" or "no longer force review".
-    && !negatedObservation.test(result);
+  const contextProblem = evidenceContextProblem(result);
+  if (contextProblem) return contextProblem;
+  const negative = result.match(/\b(?:didn't|doesn't|don't|isn't|aren't|wasn't|weren't|couldn't|shouldn't|hasn't|haven't|cannot|can't|unable)\b/i)
+    || result.match(incomplete) || result.match(negatedObservation);
+  return negative ? `unfinished or negative wording matched "${negative[0]}"` : null;
+}
+
+function hasPositiveEvidenceContext(line) {
+  return positiveEvidenceProblem(line) === null;
 }
 
 function deferredTargetText(text) {
@@ -1103,20 +1114,30 @@ function deferredTargetText(text) {
   });
 }
 
-function hasUnsupportedResultModality(text) {
-  return /\b(?:if|when|unless|should|shall|will|would|could|may|might|maybe|possibly|expect(?:ed)?|hopefully|later|eventually|conditional(?:ly)?|caveat(?:ed)?|assuming)\b/i.test(String(text))
-    || /\b(?:provided(?:\s+that)?|subject\s+to|except\s+for|with\s+(?:a\s+)?caveat|as\s+long\s+as|dependent\s+on|depending\s+on)\b/i.test(String(text))
-    || /\bonly\s+(?:if|when|after|once|with|under|unless)\b/i.test(String(text));
+function unsupportedResultModalityMatch(text) {
+  return /\b(?:if|when|unless|should|shall|will|would|could|may|might|maybe|possibly|expect(?:ed)?|hopefully|later|eventually|conditional(?:ly)?|caveat(?:ed)?|assuming)\b/i.exec(String(text))
+    || /\b(?:provided(?:\s+that)?|subject\s+to|except\s+for|with\s+(?:a\s+)?caveat|as\s+long\s+as|dependent\s+on|depending\s+on)\b/i.exec(String(text))
+    || /\bonly\s+(?:if|when|after|once|with|under|unless)\b/i.exec(String(text));
 }
 
-function hasPositiveSuccessResult(text) {
+function hasUnsupportedResultModality(text) {
+  return !!unsupportedResultModalityMatch(text);
+}
+
+function positiveSuccessProblem(text) {
   const value = String(text);
-  if (hasUnsupportedResultModality(value)) return false;
+  const modality = unsupportedResultModalityMatch(value);
+  if (modality) return `conditional or future wording matched "${modality[0]}"`;
   // Explicit absence of errors can be a positive observation; other negative and zero states
   // (such as zero tests or missing proof) remain disqualifying.
   const outcomeText = value.replace(/\b(?:zero|no|without)\s+errors\b/gi, 'clean outcome');
-  if (/\b(?:no|not|never|without|pending|tbd|todo|unknown|unverified|unconfirmed|unchecked|unvalidated|impossible|unattainable|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|blocked|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.test(outcomeText)) return false;
-  return /\b(?:pass(?:ed|es)?|success(?:ful(?:ly)?)?|succeed(?:ed|s)?|verified|observed|rendered|matched|confirmed|shows?|returns?)\b/i.test(value);
+  const negative = /\b(?:no|not|never|without|pending|tbd|todo|unknown|unverified|unconfirmed|unchecked|unvalidated|impossible|unattainable|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|blocked|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.exec(outcomeText);
+  if (negative) return `negative or unfinished wording matched "${negative[0]}"`;
+  return /\b(?:pass(?:ed|es)?|success(?:ful(?:ly)?)?|succeed(?:ed|s)?|verified|observed|rendered|matched|confirmed|shows?|returns?)\b/i.test(value) ? null : 'no explicit positive result word; state passed, observed or confirmed';
+}
+
+function hasPositiveSuccessResult(text) {
+  return positiveSuccessProblem(text) === null;
 }
 
 function hasDurableEvidenceUrl(line) {
@@ -1233,23 +1254,29 @@ function verifyClosureEvidence(comments, issueNumber, repo, callGh, { requirePas
   return { status: 'ok' };
 }
 
-function latestReopenTime(issue, deps, request = deps.gh, repo = null) {
-  let timelineIsBound = isHttpUrl(issue.timeline_url);
-  if (timelineIsBound && repo) {
+function canonicalTimelineUrl(issue, repo) {
+  if (!repo || !hasCanonicalIssueIdentity(issue, repo, issue.number)) return null;
+  const canonical = `https://api.github.com/repos/${repo}/issues/${issue.number}/timeline`;
+  if (hasOwn(issue, 'timeline_url')) {
     try {
-      const timeline = new URL(issue.timeline_url);
-      timelineIsBound = timeline.protocol === 'https:'
-        && timeline.hostname === 'api.github.com'
-        && timeline.pathname.toLowerCase() === `/repos/${repo}/issues/${issue.number}/timeline`.toLowerCase();
+      const supplied = new URL(issue.timeline_url);
+      if (supplied.protocol !== 'https:' || supplied.hostname !== 'api.github.com'
+        || supplied.username || supplied.password || supplied.port || supplied.search || supplied.hash
+        || supplied.pathname.toLowerCase() !== new URL(canonical).pathname.toLowerCase()) return null;
     } catch {
-      timelineIsBound = false;
+      return null;
     }
   }
-  if (!timelineIsBound) {
-    print(deps.stderr, msg('issue lookup omitted the timeline URL', 'reopen history cannot be checked safely', 'retry with a complete GitHub issue response'));
+  return canonical;
+}
+
+function latestReopenTime(issue, deps, request = deps.gh, repo = null) {
+  const timelineUrl = canonicalTimelineUrl(issue, repo);
+  if (!timelineUrl) {
+    print(deps.stderr, msg('issue timeline identity is invalid', 'reopen history cannot be checked safely', 'repair the GitHub issue identity and retry'));
     return { ok: false };
   }
-  const args = ['api', issue.timeline_url, '--paginate', '--slurp'];
+  const args = ['api', timelineUrl, '--paginate', '--slurp'];
   const result = request(args);
   if (!processSucceeded(result)) {
     reportGhFailure(deps, args, result);
@@ -1500,6 +1527,36 @@ function computeIdentity(flags, deps) {
   return `${branch} · ${basename(top)} · checkout-${checkoutKey}`;
 }
 
+// Caller-supplied correlation metadata; no provider lookup or liveness inference.
+function validClaimOwner(value, versioned = false) {
+  const required = ['provider', 'nativeId', 'host', 'cwd'];
+  const allowed = [...required, 'projectId', 'version'];
+  const validText = (text) => typeof text === 'string' && text.trim().length > 0
+    && text === text.trim() && !/[\u0000-\u001f\u007f]/.test(text);
+  return isRecord(value)
+    && Object.keys(value).every((key) => allowed.includes(key))
+    && required.every((key) => validText(value[key]))
+    && (!hasOwn(value, 'projectId') || validText(value.projectId))
+    && ((!versioned && !hasOwn(value, 'version')) || value.version === 1)
+    && (posix.isAbsolute(value.cwd) || win32.isAbsolute(value.cwd));
+}
+
+function claimOwnerFromBody(body) {
+  const lines = String(body || '').split('\n').filter((line) => /^\s*Claim owner\s*:/i.test(line));
+  if (!lines.length) return { owner: null, ownerStatus: 'legacy' };
+  if (lines.length !== 1 || !lines[0].startsWith('Claim owner: ')) return { owner: null, ownerStatus: 'invalid' };
+  try {
+    const owner = JSON.parse(lines[0].slice('Claim owner: '.length));
+    if (validClaimOwner(owner, true)) return { owner, ownerStatus: 'valid' };
+  } catch { /* Invalid metadata must not acquire legacy same-display privileges. */ }
+  return { owner: null, ownerStatus: 'invalid' };
+}
+
+function sameClaimOwner(left, right) {
+  return !!left && !!right && ['provider', 'nativeId', 'host', 'cwd', 'projectId']
+    .every((key) => left[key] === right[key]);
+}
+
 function claimIdentityFromBody(body) {
   const m = (body || '').match(/^Log · claimed: ([^\n]+)(?:\n|$)/);
   if (!m) return null;
@@ -1539,7 +1596,7 @@ function activeClaimStatus(comments) {
   const earliest = claims[0];
   const lastCommentAt = comments.reduce((max, c) => Math.max(max, new Date(c.created_at).getTime()), 0);
   const latest = claims[claims.length - 1];
-  return { identity: claimIdentityFromBody(latest.body), earliest, latest, lastCommentAt };
+  return { identity: claimIdentityFromBody(latest.body), earliest, latest, lastCommentAt, ...claimOwnerFromBody(latest.body) };
 }
 
 // --- Command line reconstruction (for the `new` draft's "Re-run" line) ---
@@ -1762,6 +1819,20 @@ function cmdClaim(args, flags, deps) {
     return EXIT_CODES.USAGE_ERROR;
   }
 
+  let owner = null;
+  if (flags['owner-file'] !== undefined) {
+    try {
+      const supplied = JSON.parse(deps.fs.readFileSync(flags['owner-file'], 'utf8'));
+      if (!validClaimOwner(supplied)) throw new Error('invalid owner schema');
+      owner = { version: 1, ...supplied };
+    } catch {
+      printUsage(deps, '--owner-file is not a valid owner record',
+        'owner metadata requires provider, nativeId, host and absolute cwd, with optional projectId and version: 1',
+        'supply a readable JSON file with those non-empty string fields and optional version: 1');
+      return EXIT_CODES.USAGE_ERROR;
+    }
+  }
+
   const repo = repoOrFail(flags, deps);
   if (!repo) return EXIT_CODES.GH_FAILURE;
   const settings = loadSettingsForRepo(flags, repo, deps);
@@ -1782,7 +1853,15 @@ function cmdClaim(args, flags, deps) {
   let body = `Log · claimed: ${identity}\nClaim token: ${claimToken}`;
 
   if (active) {
-    if (active.identity === identity) {
+    if (active.ownerStatus === 'invalid') {
+      print(deps.stderr, msg(`#${n} has an invalid or conflicting Claim owner record`,
+        'ownership cannot be established from malformed metadata',
+        're-read the claim, reconcile ownership explicitly and record a handoff before claiming'));
+      return EXIT_CODES.CLAIM_LOST;
+    }
+    const sameOwner = owner ? sameClaimOwner(owner, active.owner)
+      : active.ownerStatus === 'legacy' && active.identity === identity;
+    if (sameOwner) {
       print(deps.stdout, `#${n} is already claimed by you — carrying on.`);
       return EXIT_CODES.OK;
     }
@@ -1795,7 +1874,7 @@ function cmdClaim(args, flags, deps) {
         print(deps.stderr, msg(
           `#${n} was already claimed by ${active.identity} at ${active.earliest.created_at}`,
           'two agents working the same issue waste effort and can conflict',
-          `pick another issue, or wait until the claim is idle 6 hours (no comment or commit) or ${settings.staleClaimDays} days quiet and re-run claim`
+          `pick another issue, reconcile ownership and record a handoff, or wait until the claim is idle 6 hours (no comment or commit) or ${settings.staleClaimDays} days quiet and re-run claim`
         ));
         return EXIT_CODES.CLAIM_LOST;
       }
@@ -1817,6 +1896,8 @@ function cmdClaim(args, flags, deps) {
       body = `Log · claimed: ${identity} (took over a claim quiet since ${quietSince})\nClaim token: ${claimToken}`;
     }
   }
+
+  if (owner) body += `\nClaim owner: ${JSON.stringify(owner)}`;
 
   const commentArgs = ['issue', 'comment', String(n), '--repo', repo, '--body', body];
   if (flags['dry-run']) {
@@ -1842,7 +1923,9 @@ function cmdClaim(args, flags, deps) {
     print(deps.stdout, 'Claim succeeded, but the final read is not yet authoritative; do not retry the claim. Re-read the issue after GitHub consistency catches up.');
     return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
   }
-  if (winner.identity !== identity || !ownClaim) {
+  const winnerMatches = owner ? sameClaimOwner(owner, winner.owner)
+    : winner.ownerStatus === 'legacy' && winner.identity === identity;
+  if (!winnerMatches || !ownClaim) {
     print(deps.stderr, msg(`claim for #${n} lost the final ownership check`, 'another claim was recorded after the write', 'continue only after re-reading the issue and confirming ownership'));
     return EXIT_CODES.CLAIM_LOST;
   }
@@ -1871,9 +1954,9 @@ function lintLogText(event, text) {
           'a URL alone does not establish that the criterion passed',
           'use `AC1 ✔ scenario/result/context <url>` or record the gap as partly/✘'));
       } else if (/AC\d+\s*✔/.test(line) && !hasEvidenceContext(line)) {
-        warnings.push(msg(`"${line.trim()}" has no observation context`,
+        warnings.push(msg(`"${line.trim()}" has no observation context (${evidenceContextProblem(line)})`,
           'a marker and URL alone do not say what was observed',
-          'add at least two descriptive words for the scenario, result or context before the URL'));
+          'add at least two descriptive words and a recognized result such as observed or passed, before or after the URL'));
       }
     }
   } else if (event === 'blocked') {
@@ -2111,8 +2194,8 @@ function cmdClose(args, flags, deps) {
   }
   const issue = { ...parsedIssue.value, number: n };
   const closureKey = deterministicClosureKey(repo, n, flags);
-  if (!isHttpUrl(issue.timeline_url)) {
-    print(deps.stderr, msg('issue lookup omitted the timeline URL', 'reopen history cannot be checked safely', 'retry with a complete GitHub issue response'));
+  if (!canonicalTimelineUrl(issue, repo)) {
+    print(deps.stderr, msg('issue timeline identity is invalid', 'reopen history cannot be checked safely', 'repair the GitHub issue identity and retry'));
     return EXIT_CODES.INCOMPLETE;
   }
   if (issue.state !== 'open') {
@@ -2259,7 +2342,7 @@ function cmdClose(args, flags, deps) {
       if (!validatePullRequestPointers(repo, n, comment.body, deps)) return EXIT_CODES.INCOMPLETE;
     }
     for (const warning of wordingWarnings) {
-      print(deps.stdout, `Warning: evidence wording reads as unfinished — accepted on its pass marker and link, reword it if it is wrong: ${warning}`);
+      print(deps.stdout, `Warning: evidence wording reads as unfinished — accepted on its pass marker and link (${positiveEvidenceProblem(warning)}): ${warning}`);
     }
 
     // A stated owner decision (an `Answer:` line pointing at the owner's comment or a decision
@@ -2309,14 +2392,14 @@ function cmdClose(args, flags, deps) {
     }
     if (flags.success && !hasEvidenceContext(flags.success)) {
       print(deps.stdout, msg('Success check has no observation context',
-        'a pointer alone does not record what was checked or observed',
+        evidenceContextProblem(flags.success),
         'describe the check and result, then include its URL or linked issue in --success'));
       return EXIT_CODES.INCOMPLETE;
     }
     if (flags.success && !hasPositiveSuccessResult(flags.success)) {
       print(deps.stdout, msg(
         'Success check is not a positive result',
-        'failed or inconclusive observations cannot satisfy a completed success criterion',
+        positiveSuccessProblem(flags.success),
         'record a passing or positively observed result, or defer the criterion to a Verify issue'
       ));
       return EXIT_CODES.INCOMPLETE;
@@ -2752,6 +2835,7 @@ function cmdReport(args, flags, deps) {
   let quietCandidates = [];
   let quietExamined = 0;
   const quietClaims = [];
+  const activeClaims = [];
   const quietCallsStart = calls;
   const quietSearchArgs = quietClaimSearchArgs(repo);
   const quietSearchResult = callGh(quietSearchArgs);
@@ -2780,6 +2864,7 @@ function cmdReport(args, flags, deps) {
     quietExamined++;
     const active = activeClaimStatus(commentsParsed.value);
     if (!active) continue;
+    activeClaims.push({ number: issue.number, identity: active.identity, owner: active.owner, ownerStatus: active.ownerStatus });
     const ageDays = Math.floor((nowMs - active.lastCommentAt) / DAY);
     if (ageDays >= settings.staleClaimDays) quietClaims.push({ number: issue.number, ageDays });
   }
@@ -2837,6 +2922,7 @@ function cmdReport(args, flags, deps) {
     closedWithMissingEvidence: acGaps,
     evidenceThatDoesNotBelong: badEvidence,
     claimedButQuiet: quietClaims,
+    activeClaims,
     coverage,
     repairableFindings,
     legacyTrackers: legacyFound,
@@ -2945,7 +3031,7 @@ function printHelp(deps) {
     '',
     'Commands:',
     '  new <kind> "<title>" [--parent N] [--blocked-by N,M] [--priority P0|P1] [--body-file F] [--reconcile-key K] [--dry-run] [--repo O/R]',
-    '  claim <N> [--as "<identity>"] [--dry-run] [--repo O/R]',
+    '  claim <N> [--as "<identity>"] [--owner-file F] [--dry-run] [--repo O/R]',
     '  log <N> <finding|handoff|verified|blocked> "<text>" [--dry-run] [--repo O/R]',
     '  close <N> --done "<text>" [--success "<text>"] [--deferred-to M] [--dry-run] [--repo O/R]',
     '  close <N> --not-planned --why "<text>" [--dry-run] [--repo O/R]',
