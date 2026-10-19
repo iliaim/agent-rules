@@ -85,7 +85,7 @@ const DEFAULT_SETTINGS = { openIssueBudget: 100, automationTitlePrefixes: [], st
 // Lanes `openIssueBudgetCounts` may name. Same rules as the FightCard scripts/backlog-health.mjs.
 const BUDGET_LANES = ['now', 'waiting', 'decisions', 'alerts'];
 const PINNED_BACKLOG_TITLE = 'Backlog health';
-const CLOSED_STATE_REASONS = new Set([null, 'completed', 'not planned', 'duplicate']);
+const CLOSED_STATE_REASONS = new Set([null, 'completed', 'not_planned', 'duplicate']);
 const VALUE_FLAGS = new Set([
   '--parent', '--blocked-by', '--priority', '--body-file', '--repo',
   '--done', '--deferred-to', '--why', '--duplicate-of', '--as', '--success', '--reconcile-key',
