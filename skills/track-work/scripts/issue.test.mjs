@@ -2593,7 +2593,7 @@ test('report: excludes a closed issue whose updated_at is recent but closed_at i
   assert.match(stdout.text(), /Closed as done \(last 7d\) with missing or incomplete acceptance evidence: 0/);
 });
 
-test('report: admits duplicate closure reasons without treating them as completed work', async () => {
+test('report: admits duplicate and not_planned closure reasons without treating them as completed work', async () => {
   const { deps, stdout, calls } = reportDeps({
     closed: [
       {
@@ -2605,14 +2605,20 @@ test('report: admits duplicate closure reasons without treating them as complete
         number: 21, title: 'Duplicate report', labels: [{ name: 'type:bug' }],
         state_reason: 'duplicate', body: '## Acceptance criteria\n- [ ] AC1: Original obligation\n',
       },
+      {
+        number: 22, title: 'Declined work', labels: [{ name: 'type:bug' }],
+        state_reason: 'not_planned', body: '## Acceptance criteria\n- [ ] AC1: Declined obligation\n',
+      },
     ],
   });
   assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.OK);
   const data = JSON.parse(stdout.text());
+  assert.ok(data.coverage.closedAsDone.eligible > 0);
   assert.deepEqual(data.coverage.closedAsDone, { eligible: 1, examined: 1, callsUsed: 3, complete: true });
   assert.deepEqual(data.closedWithMissingEvidence, []);
   assert.equal(calls.some((a) => a[1] === `repos/${REPO}/issues/20/comments`), true);
   assert.equal(calls.some((a) => a[1] === `repos/${REPO}/issues/21/comments`), false);
+  assert.equal(calls.some((a) => a[1] === `repos/${REPO}/issues/22/comments`), false);
 });
 
 test('report: unknown closed state reasons fail closed instead of disappearing from the audit', async () => {
