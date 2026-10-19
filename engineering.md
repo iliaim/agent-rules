@@ -85,3 +85,15 @@ A task is done only when:
 * The diff has been reviewed for unrelated changes, secrets, and accidental churn.
 * No unrelated changes were introduced.
 * Any remaining risks or follow-ups are documented.
+
+## FightCard worker hosts
+
+For FightCard worker dispatch, cross-host access, and restart recovery, use the [shared worker-host reference](https://github.com/iliaim/fightcardai/blob/main/.agents/skills/orchestrate-agents/references/worker-hosts.md) from current main or its copy in a fresh worktree at current main. Shared procedures stay in the repository.
+
+From a stale checkout, read current main using the existing authenticated GitHub CLI:
+
+```sh
+gh api 'repos/iliaim/fightcardai/contents/.agents/skills/orchestrate-agents/references/worker-hosts.md?ref=main' -H 'Accept: application/vnd.github.raw'
+```
+
+Read installed values on the target host: Mac mini `/Volumes/MacSSD/FightCard/tmp/drain/state/host.md`; VPS `/home/fcauto/orchestration/host.md`; MacBook `/Users/fightcard/orchestration/state/host.md`. These profiles supply host-specific accounts, paths and controls.
