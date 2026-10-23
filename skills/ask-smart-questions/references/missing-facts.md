@@ -1,4 +1,4 @@
-# Question
+# Question: missing fact
 
 Use when one fact needed for the user's objective cannot be found from accessible evidence. The [entrypoint](../SKILL.md) owns research, necessity, authority, atomicity, interface choice, and shared validation.
 

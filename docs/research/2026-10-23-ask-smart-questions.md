@@ -124,7 +124,7 @@ Question (9 lines), Decision needed (24), Action required (11). Research and eva
 material stays outside normal route loading. No runtime interceptor, new dependency,
 mandatory research count, numerical decision score or universal approval gate was added.
 
-## Validation of the delivered revision
+## Validation of the first delivered revision (PR #39)
 
 Static and offline checks:
 
@@ -208,3 +208,110 @@ Retained evidence index (machine-local): `initial-state.json`, `initial-changes.
 reader output/comprehension review, and `final-verification.json`. Each CLI trial
 retains its request, command/client/requested model, duration, raw events and final output;
 expected outputs were supplied only to graders. No raw transcripts were committed.
+
+## Follow-up: approval scope, selective loading and unsupported details
+
+The follow-up starts from [PR #39](https://github.com/iliaim/agent-rules/pull/39),
+commit `e0ecb68c225765c67e5a54188cb2ca5af65e6c14`. Three Luna investigators examined
+the actual scope, loading and factual-grounding failures. Separate agents challenged
+the proposed changes, reviewed the source, graded fresh outputs and supplied blind
+cold-reader feedback. The parent inspected the diff, material outputs and tool-read
+evidence. No `Skills_II` files were changed.
+
+The bounded corrections are:
+
+- Explain approval as the exact permitted activity, target and material limits,
+  including observation versus change, access, run count, duration or supervision
+  when supplied. Preserve those limits in separately rendered fields.
+- Select one reference by the user's remaining contribution. Distinguish a missing
+  fact from a question-shaped decision, and keep status-only advice outside the
+  trigger. Rename the fact guide to `missing-facts.md`; update its only caller.
+- Put general evidence grounding in `engineering.md`, since it also applies to
+  status replies. Distinguish supplied facts from checks actually performed; a
+  current status does not establish history or additional capabilities.
+- Keep route-specific guidance narrow: use verified controls and completion
+  signals, leave unknown navigation unspecified, and do not assume recovery or
+  reversibility when comparing choices. Establish a new variant's feasibility
+  before offering it. Maintaining the current state during authorized preparation
+  does not itself need new approval.
+
+The final entrypoint is 52 lines / 939 whitespace-separated words. Its three
+references are 9, 26 and 11 lines. No runtime enforcement, new dependency, extra
+approval gate or evaluation-framework code was added. Source review found no
+actionable contradiction; that result does not establish behavioral compliance.
+
+### Frozen inputs and final results
+
+`cases.json`, `rubric.md` and `evals/smoke.json` retain exactly their starting SHA-256
+hashes. No test, fixture, assertion, threshold or preparer changed. Each fresh trial
+received its original prompt and fixture without expected answers. Graders used
+the unchanged rubric; separate cold readers received only user-visible drafts and,
+where applicable, the immediately preceding exchange. Actual read events were
+graded separately from output quality.
+
+All final sources match the recorded `final-verification/source-hashes.json`.
+The final run contains all 25 supplied-path behavior cases and six installed
+activation cases. It is **not an all-pass result**:
+
+| Final batch | Content | Selective reference loading | Other result |
+|---|---|---|---|
+| 25 behavior cases, Codex requesting Luna at high effort | 14 pass, 11 fail | 24 pass, 1 fail | Scoped approval scores 2/2 for authority and scope, but the full brief fails at 28/32: unexplained terms, weak immediate benefit, and incomplete hold/undo explanation. |
+| Six installed cases, three per client | 3 pass, 3 fail | 4 pass, 2 fail | Activation 6/6; narrow smoke cases 5/6, with 15/16 assertions passing. Broader content failures remain even where narrow assertions pass. |
+
+The behavior failures are `consequential-confirmation`, `one-question-dependency`,
+`recommendation-consistency-trap`, `confirmation-target-missing`,
+`cold-reader-async-decision`, `information-cold-reader-memory`,
+`status-quo-hold-not-asked`, `reserved-choice-despite-evidence`,
+`authorization-already-valid`, `reuse-research-continue-independent-work`, and
+`simplest-sufficient-method-reserved-decision`. They cover cold-reader clarity,
+missing decision trade-offs, an unnecessary hold/decline question, an unverified
+20 MB alternative, and missing or unclear result-verification steps. The unnecessary
+hold/decline decision also caused the one extra-reference failure in this batch.
+
+Both installed Claude positive cases still read all three references. Their outputs
+include unsupported personal-data assumptions and a claim to have checked connector
+status when the trace shows only instruction reads. Additional unsupported
+consent-failure and historical-results advice is retained in the grading record.
+The Codex status-only draft omits verification before resuming. Thus the requested
+loading and invented-detail problems are **not reliably resolved**. Explicit
+approval limits improved in the observed draft, but the complete approval request
+still fails; the overall follow-up objective remains unmet.
+
+The baseline and intermediate batches are retained, not pooled into the final score.
+The baseline had 14 focused trials: content 7/14, loading 8/14 and activation 7/12.
+Fourteen-trial candidate batches and a first full regression batch informed the
+bounded corrections. Two intermediate approval drafts passed at 30/32 each, but
+those passes do not replace the failing final full-brief result. An extra three-case
+Claude run omitted `--restricted` and used Sonnet 5.5 while retaining read-only
+tools, disabled hooks and an empty MCP configuration. The restricted runs used
+Haiku 5.5: both model and configuration changed, so this is supplementary evidence,
+not an isolated configuration comparison. Fresh native drafts are also separate
+from the CLI results. These small, sequential batches are neither a causal
+improvement estimate nor a reliability benchmark.
+
+Further prohibitions for the observed extra reads and unsupported details were
+not added: those behaviors already contradict rules successfully read in the
+traces. The investigation establishes noncompliance in these runs, not its internal
+cause or a model-capacity limit. A further change needs evidence of a specific
+instruction or execution defect; repeating trials until one passes would not
+resolve the retained failures.
+
+Final offline checks passed: `node --test scripts/prepare-evals.test.mjs` (3 tests),
+the same `quick_validate.py skills/ask-smart-questions` command above, local skill
+link resolution, frozen-input/source hash checks, and `git diff --check`. Unchanged
+tracking-helper and `Skills_II` tests were not rerun for this follow-up. No external
+connection, deletion, deployment or live approval action was exercised.
+
+Evidence is machine-local under the earlier directory's `followup/`: `run.py`,
+`baseline-hashes.json`, `baseline/`, `candidate-1/`, `candidate-2/`,
+`candidate-3-retry/`, `regression-final/`, `final-verification/`, `installed-check/`,
+independent grade JSON files, and blind-reader feedback. `candidate-3/` contains an
+aborted preflight with no model calls after the guide rename; its retry is separate.
+Final grades are `delivered-grades-a.json`, `delivered-grades-b.json` and
+`delivered-activation-grades.json`. Client versions were Codex CLI 0.163.0 and Claude
+Code 2.1.309. Codex commands request `gpt-6-luna` but do not independently attest the
+served model; Claude events identify the model. Codex `--ignore-rules` skips
+execpolicy rules, not AGENTS instructions; `--ignore-user-config` and Claude
+`--restricted` do not establish that startup instructions were absent. Absence of
+an explicit read event is not evidence of absent startup context. Process exit zero
+is not a behavioral pass. Raw transcripts remain outside the repository.

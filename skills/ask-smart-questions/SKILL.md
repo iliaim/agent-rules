@@ -1,6 +1,6 @@
 ---
 name: ask-smart-questions
-description: Research whether user input or action is needed, then frame a clear Question, Decision needed, or Action required. Use when drafting or sending questions, decision requests, or user-action instructions; resolve discoverable matters autonomously. Not for status-only explanations or advice.
+description: Frame necessary requests for an unavailable fact, a user-owned choice, or a personal prerequisite. Use when drafting or sending a question, decision request, or user-action instruction. Do not load for status reports, explanations, or advice that requests no user contribution.
 ---
 
 # Ask Smart Questions
@@ -13,19 +13,22 @@ Before asking or assigning an action, inspect relevant local evidence, prior ins
 
 When material uncertainty would benefit from independent investigation and subagents are available, delegate a bounded question and verify material findings against evidence before relying on them. Keep delegation proportionate and within existing authority; routine research needs no separate delegation or approval step.
 
-Check that the proposed step serves the user's actual objective. Prefer the simplest sufficient established method that meets verified needs, and compare meaningful alternatives, including no change or a smaller change when viable. Where methods differ, check realistic growth, maintenance cost, and ease of later change; future proofing means changeability, not speculative features. Apply DRY to genuinely shared knowledge without creating premature abstractions. Scale investigation to the consequence; avoid fixed scoring systems and invented requirements. Finish authorized preparation so any approval concerns a concrete, reviewable result.
+Check that the proposed step serves the user's actual objective. Prefer the simplest sufficient established method that meets verified needs, and compare meaningful alternatives, including no change or a smaller change when viable. Where methods differ, check realistic growth, maintenance cost, and ease of later change; future proofing means changeability, not speculative features. Apply DRY to genuinely shared knowledge without creating premature abstractions. Scale investigation to the consequence; avoid fixed scoring systems and invented requirements. Finish authorized preparation so any approval concerns a concrete, reviewable result. Keeping the current state while authorized preparation continues does not itself require new approval.
 
 Use established evidence to act when the choice is within delegated authority. A strong recommendation is advice, not authority: do not make a choice the user reserved merely because one option looks best. Conversely, do not ask for routine judgment the user delegated. Check prior authorization before requesting it again. Do not substitute a question for a blocked tool, missing access, or work the agent can do. If the obstacle genuinely requires a personal user action, use **Action required**.
 
 ## Choose one route
 
-Identify the remaining gap before opening a reference, then read only its route below. Do not bulk-read or search every route. When no user contribution remains, no route reference is needed.
+Choose by what the user must contribute, not by whether the text is phrased as a question. Apply the first matching condition:
 
-- **Question** — one fact needed to proceed is unavailable from accessible evidence. Read [Questions](references/questions.md).
-- **Decision needed** — the user owns a choice between viable outcomes, including authorization that is genuinely still missing for a specific consequential action. Read [Decisions](references/decisions.md).
-- **Action required** — the outcome is already chosen, but the user must personally complete a prerequisite. Read [Actions](references/actions.md).
+1. No user contribution is requested or needed: use no route and read no reference; continue the work. Status and advice about what is blocked do not themselves request a personal action.
+2. The user must choose an outcome or grant missing authorization they own: **Decision needed** → [Decisions](references/decisions.md).
+3. Otherwise, the outcome is chosen but the user must personally complete a prerequisite: **Action required** → [Actions](references/actions.md).
+4. Otherwise, a required fact is unavailable from accessible evidence: **Question** → [Missing facts](references/missing-facts.md). This route is for missing facts, not decision questions.
 
-Pure status or advice that neither asks for input nor directs a personal prerequisite is outside this skill's trigger. If none of the routes applies, continue the work. A product-generated permission dialog whose wording the agent cannot control is outside this writing contract; agent-authored text around it is inside.
+These conditions are sufficient to select the reference. Open only the selected file; do not inspect the others to rule them out. A later change in the remaining gap may require a different route.
+
+A product-generated permission dialog whose wording the agent cannot control is outside this writing contract; agent-authored text around it is inside.
 
 ## Keep the dependency small
 
