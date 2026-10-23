@@ -2,9 +2,9 @@
 
 ## Choices
 
-State the trigger, current progress, objective, and single decision. Offer distinct, complete outcomes whose feasibility is established. Investigate unverified variants before presenting them as choices. Include defer, no change, or a smaller sufficient outcome when viable, without an option quota or hidden downstream choice.
+State the trigger, current progress, objective, and single decision. Build the choice list from distinct, complete outcomes whose feasibility is established. Unverified variants belong in further investigation, not the selectable list. Keep permitted outcomes that miss the goal selectable, with that drawback explained; a recommendation does not make alternatives forbidden. Include defer, no change, or a smaller sufficient outcome when viable, without an option quota or hidden downstream choice.
 
-For material choices, compare concrete benefits, drawbacks, and noticeable effects such as risk, effort, timing, compatibility, or reversibility. Distinguish facts from assumptions; keep unsupported consequences unknown. A caveat does not establish a capability, recovery path, or reversibility. Name outcomes consistently.
+For each material choice, explain its practical gain and sacrifice toward the objective, including known risk, effort, timing, compatibility, or reversibility. Ground claimed capabilities and consequences in supplied or inspected evidence. Label potential benefits as conditional where stated; keep unknowns unknown. A caveat does not establish a capability or rescue an absolute claim elsewhere. Name outcomes consistently.
 
 Explicitly recommend the outcome supported by user priorities, verified constraints, policy, or strong task evidence and explain why, even for a user-reserved choice. A neutral list or implicit preference is insufficient when evidence ranks options. Otherwise recommend none and name the concrete deciding criterion, including an unknown user priority when relevant.
 

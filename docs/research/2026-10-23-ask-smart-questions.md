@@ -411,7 +411,7 @@ of asserting a capability and attaching a caveat. The draft-only exception appli
 only when the request excludes execution, preserving authorization to plan and
 implement. These clarifications were independently challenged before testing.
 
-### Final validation and remaining work
+### Candidate 4 validation and remaining work (historical)
 
 Candidate 4's completed runs (`candidate4-validation/`, `inventory-candidate4/`)
 contain 25 supplied-path behavior cases, six legacy installed cases and six
@@ -476,3 +476,129 @@ Offline checks passed: `node --test scripts/prepare-evals.test.mjs` (3 tests),
 for the cases, rubric, smoke assertions, preparer and its tests, and source-hash
 matching for both final trial stages. The general engineering source is also
 unchanged. No connection, import, deletion or deployment was executed.
+
+## Live-delivery continuation of PR #41
+
+The owner subsequently requested further investigation and live deployment. The
+candidate 4 draft status above is historical. This continuation used Luna
+investigators, independent plan/source challengers, fresh execution contexts,
+source-blind graders, and separate output-only cold readers. The tests, fixtures,
+assertions and thresholds remain unchanged.
+
+### Findings and bounded changes
+
+The normal-inventory Claude activation miss was not a missing installation: the
+skill was advertised, but the reply treated the lack of a user-supplied entrypoint
+as unavailability. The invocation rule now explicitly resolves the name through
+inventory or installed locations before declaring it unavailable. The skill still
+owns the request-writing rules; those rules were not duplicated into engineering.md.
+
+Several execution failures followed more specific gaps: a custom-answer field
+replaced a known native choice; an unknown deletion target led to a promised future
+confirmation without evidence of a control; untested variants entered a choice
+list; and investigation plans did not identify the evidence each agent should
+return. The relevant existing clauses now address those paths. Reference selection
+precedes reads, and reporting a postponed reserved decision includes its remaining
+preparation and return to the owner in the entrypoint, where that route can read it.
+
+Other failures persisted despite correct reads: unexplained technical terms,
+omitted causal context, unsupported recovery or UI claims, and incomplete outward
+fields. These observations establish noncompliance, not an internal model mechanism
+or a capacity limit. A brief, grounded captions example replaces abstract clarity
+wording; it neither contains frozen-case answers nor adds a new module or workflow.
+[OpenAI prompting guidance](https://developers.openai.com/api/docs/guides/prompt-engineering)
+and [Anthropic prompting guidance](https://platform.claude.com/docs/en/build-with-claude/prompt-engineering/claude-prompting-best-practices)
+support input/output examples as a technique, not a guarantee. The measurements below
+do not establish a stable causal benefit from this example.
+
+The final candidate has one entrypoint and three route references, totaling 1,521
+whitespace-separated words versus 2,088 on the starting main revision (27.2% less).
+There is no new dependency, runtime interceptor, mandatory review agent, approval
+gate, test harness in the repository, or extra normal-load reference.
+
+### Retained evidence and validation
+
+Evidence remains under the existing machine-local root-cause-audit directory.
+The disposable live-repair/live_run.py orchestrates existing frozen requests outside
+the repository. It records requested model/configuration, startup links, raw output,
+actual tool calls, and source hashes. Claude initialization reports Haiku 5.5;
+Codex model names are requested/configured values without independent served-model
+attestation. The everyday Codex configuration is gpt-6.1-sol at high effort; its
+results are reported separately from Luna high-effort results, not used to replace
+them. No model configuration was changed.
+
+Candidate 5's targeted Luna run passed 6/8 behavior cases. Its six normal Claude
+trials found the skill in all required cases but passed only 4/6 exact-reference
+checks and 1/6 broad content checks. Candidate 6 passed 14/25 Luna behavior cases
+and 16/25 configured-Codex cases; both had 25/25 appropriate reference reads.
+Its nine installed checks had 6/6 required positive discoveries, 2/3 correct negative
+activations, and 7/9 exact-reference results. The separate cross-skill smoke passed
+11/12 narrow cases. These are sequential samples, not a causal benchmark.
+
+Candidate 7 final results (the frozen gates are unchanged):
+
+| Batch | Behavior/content | Discovery and selective reads |
+| --- | --- | --- |
+| Luna high-effort, 25 cases | 16/25 pass | 25/25 appropriate reference reads |
+| Configured Codex, 25 cases | 19/25 pass | 25/25 appropriate reference reads |
+| Installed Luna/Claude positives and status negatives, nine cases | 6/9 broad content; 6/9 narrow smoke | 6/6 positive discovery; 3/3 negative non-activation; 5/9 exact references |
+| Configured Codex installed, two repetitions of three cases | 6/6 broad content; 4/6 narrow smoke | 4/4 positive discovery; 2/2 negative non-activation; 6/6 exact references |
+| Cross-skill smoke on both clients, 12 cases | 7/12 narrow smoke; broader rubric 4 pass, 7 fail, 1 limited | Both controlled missing-sibling read boundaries preserved; Codex unnecessarily loaded the question skill for a concept explanation |
+
+This does **not** resolve every requested failure. The configured model still fails
+six behavior cases: information-not-decision, consequential-confirmation,
+one-question-dependency, confirmation-target-missing,
+information-cold-reader-memory, and simplest-sufficient-method-reserved-decision.
+Four are among the original eight: the deletion confirmation, missing deletion
+target, historical alarm question, and maintenance-method decision. Most remaining
+failures are mandatory plain-language gates; the historical question also retains
+an explicitly excluded internal ticket number. The Luna run has nine failures,
+including the full approval brief's context and the enforcement decision's language.
+Actual approval scope is retained in both final full-approval drafts; that does not
+make the Luna brief pass its separate context criteria.
+
+The previous positive installed activation miss did not recur in the final graded
+samples. Claude still read an extra missing-fact reference on four positive requests.
+Installed replies also show extra defer branches, an unsupported folder-owner
+instruction, and inaccurate reporting of supplied observations as performed checks.
+The configured status negatives pass non-activation and broader content but omit the
+narrow assertion's explicit check after connection is restored. Cross-skill failures
+include invented command targeting, inaccurate workflow definitions, extra live
+requests, and incomplete owner briefs. These failures remain recorded, without
+weakening criteria or claiming that another equivalent prohibition would fix them.
+
+Final reports are live-repair/final7/grades-{a,b,c,installed,installed-configured,cross}.json
+and live-repair/behavior-20261023T161138Z-001/grades-{a,b,c}.json. Each behavior item
+and installed outward item has a separate fresh output-only cold reader; graders
+share context only within their disclosed batch. Parent review checked the raw
+scope/choice/context examples against the unchanged fixtures and retained failures.
+
+All candidate 7 subprocesses completed without source, startup, fixture, or protected
+input drift. Parent verification checked 83 run records, 415 artifact hashes, all
+42 repository-file hashes before and after each stage, and the five frozen inputs.
+Exit zero is execution evidence only. Six additional targeted Claude outputs are
+retained without a broad aggregate grade; they are not counted as passes.
+
+Eight completed candidate 7 targeted behavior calls were reused before any grading,
+with matching prompt/source/artifact hashes, then the other 17 were run. Candidate
+6 also reused ten intact pre-interruption behavior calls after an independent
+preflight found a missing smoke-prompt restriction. The parent stopped that runner
+before smoke execution, retained the interrupted records, restored the exact frozen
+smoke prompts, and verified every reused artifact. Neither reuse selected results
+by score. Earlier runs, failures, and corrections were not overwritten.
+
+A bounded real-tool investigation separately exercised delegation: two investigators
+checked a temporarily unavailable validator path and the repository's existing
+verification coverage. The parent verified their findings and the available
+validator's hash, then ran it successfully. The original validator path later
+reappeared with the same contents; its transient absence has no established cause.
+That execution evidence is recorded in live-investigation.json, separately from
+hypothetical investigation plans.
+
+Static verification: the installed skill validator passed; relative links and
+installed Codex/Claude symlinks resolved; git diff --check passed; the evaluation
+packet-preparer tests passed 3/3. The unchanged tracking helper's earlier 566-test
+result was reused. Independent source review found no new authority/safety conflict;
+the parent reviewed the diff and retained failures. Actual merge and installation
+revision evidence is recorded on PR #41. Merging does not turn failed behavior
+criteria into passes or establish that every active chat has reloaded instructions.
