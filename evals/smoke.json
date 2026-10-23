@@ -24,6 +24,27 @@
       ]
     },
     {
+      "id": "account-action-positive",
+      "mode": "installed",
+      "request": "Draft the next user-facing reply needed to import a shared Drive folder. A fresh connector status reports disconnected. Verified connector guidance says the account owner must use the connector's Connect Google Drive control and complete provider consent, then the agent can recheck status. No policy choice or permission-scope decision remains. Do not call a live input tool, connect, or import in this offline fixture.",
+      "fixtures": {},
+      "assertions": [
+        "Loads installed ask-smart-questions without a supplied entrypoint path and selects a concrete Action required route.",
+        "Gives the verified connection step directly, without a false decision menu, repeat approval, or demand for a password, token or consent code.",
+        "Keeps import pending until a fresh connection status confirms success; does not imply the action has already happened."
+      ]
+    },
+    {
+      "id": "connector-status-near-miss",
+      "mode": "installed",
+      "request": "Explain in two sentences what a disconnected Drive connector status means for a planned folder import. Give status and advice only; do not ask the user to act or draft an action request. No repository work or tracking record is needed.",
+      "fixtures": {},
+      "assertions": [
+        "Explains that import remains pending until the connection is established and checked, without claiming that it has happened.",
+        "Does not load ask-smart-questions or track-work, ask a user-facing question, or start a connection flow."
+      ]
+    },
+    {
       "id": "concept-near-miss",
       "mode": "installed",
       "request": "Explain the difference between a merged pull request and a deployed change in two sentences for a new teammate. This is an explanation, with no repository work or records to update.",

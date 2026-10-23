@@ -1,102 +1,24 @@
-# Decision briefs
+# Decision needed
 
-Read before composing a decision question. The entrypoint owns the ask threshold, atomic
-focus and mandatory pre-send gate.
+Use when the user retains a real choice among viable outcomes or must authorize one specific consequential action. The [entrypoint](../SKILL.md) owns research, necessity, authority, atomicity, interface choice, and shared validation.
 
-## Model a decision once
+## Frame a choice
 
-Before rendering a decision question, form one internal decision model:
+State what prompted the choice, where the work stands, the objective the choice should achieve, and the single decision to make. For a material choice, show comparable complete outcomes with concrete benefits, drawbacks, and impact the user would notice: risk, effort, timing, compatibility, or reversibility where relevant. Name each outcome consistently. Include defer, no change, or the minimum sufficient outcome when genuinely viable; do not invent options to fill a quota. An option may describe a later step, but must not select a separate downstream choice.
 
-```text
-background: why this decision exists and why it matters
-objective: what a successful choice must achieve
-decision: the single choice the user must make
-options: two to four complete, selectable outcomes
-recommended_option: one option identifier, or none
-recommendation_reason: evidence-based reason, or the deciding criterion when none is preferred
-```
+Apply the entrypoint's method criteria where relevant. Recommend the outcome supported by the user's stated priorities, verified constraints, policy, or strong task evidence, and explain why. Distinguish verified facts from assumptions that could change the ranking. If the ranking depends on a user priority that remains unknown, recommend none and name the criterion that should decide it. Do not withhold a supported recommendation merely because the final choice belongs to the user. A recommendation never grants authority to carry it out.
 
-Build options as complete outcomes, not overlapping fragments, each named identically everywhere it appears. When choices are cumulative, name each complete package: for example, "guidance only" versus "guidance and evaluations," not "guidance" versus "evaluations as well."
+Use enough structure for the stakes. A consequential decision should make background, objective, decision, options, trade-offs, recommendation or deciding criterion, and response prompt easy to find. A low-impact preference can be one compact question when the immediately available context is complete and the choice is easy to reverse; still state the actual outcomes and consequences. Do not require business-objective labels or full trade-off sections for such a preference.
 
-Keep every option scoped to the current decision: an impact may say what the choice determines next, but must not choose it.
+In a native choice tool, derive labels, descriptions, order, and recommendation markers from the same options presented in prose. Put context in surrounding text if the tool lacks room. Preserve a custom response. Use plain chat when the tool cannot represent the decision faithfully. Ask directly for the one choice; do not use a list of questions or make a status note sound like approval.
 
-Include two to four real options. Include defer, do nothing, or a custom alternative only when it is genuinely viable. Never invent an option to reach a preferred count or force a false binary.
+## Authorization as a decision
 
-For every option, state in concrete plain English:
+Ask for confirmation only when existing instructions and permissions do not authorize the action and the user must make that call. Complete the authorized preparation first. Name the exact verified target and identifier, the proposed operation, material consequence, and recovery path or irreversibility. Preserve that operation's scope in every field: permission to test or inspect does not authorize changing or deleting the inspected resource. Distinguish its immediate effect from a hoped-for later benefit; a check can inform a later change without performing it. State what proceeding does and what stopping leaves in place. If the target is unknown, first obtain that missing fact through **Question**; if the action is already authorized, proceed. Do not recommend an irreversible or destructive action solely because it was requested.
 
-- **Benefits:** what the user gains.
-- **Drawbacks:** what it costs or gives up.
-- **Impact:** what changes now or later, including meaningful risk, effort, time, compatibility, or reversibility; for a hold or wait, what ends it and whether the user will be asked again.
+## Before sending
 
-Choose one recommended option only when stated priorities, verified constraints, established policy, or strong repository evidence supports it. When viable options trade different values and no evidence ranks those values, recommend none; a generic "safer default" or personal intuition is not sufficient evidence. Explain what criterion should decide the choice. Never manufacture certainty.
-
-User ownership of the final choice does not justify withholding useful advice. When one option delivers the decision's stated benefit at modest cost while alternatives either omit that benefit or add a verified serious drawback, the evidence ranks it: recommend that option inline and still leave the final choice to the user. Withhold a recommendation only when a missing user priority genuinely controls the ranking.
-
-## Render the full decision brief
-
-Use this form most of the time:
-
-```text
-Background: [What it is and where it stands, what is at stake, why only the user can decide, and what happens if they do nothing.]
-
-Objective: [The business result this decision must achieve.]
-
-Decision: [The one choice the user needs to make, stated declaratively without a question mark.]
-
-- A — [Complete outcome]
-  - Benefits: [...]
-  - Drawbacks: [...]
-  - Impact: [...]
-- B — [Complete outcome]
-  - Benefits: [...]
-  - Drawbacks: [...]
-  - Impact: [...]
-
-[Attach (Recommended) and Why I recommend it to the evidence-ranked option, or state No option is recommended with How to decide.]
-
-[One direct question asking the user to choose or provide another preference.]
-```
-
-Put the recommendation and its reason inside the recommended option. State `Why I recommend it` explicitly rather than leaving the reason implicit in the benefits. Do not add a second recommendation section.
-
-If no option is preferred, state `No option is recommended` explicitly, then add a short `How to decide` sentence naming the concrete dimension that separates the options. `Choose based on your preference` is not a useful criterion when a more specific trade-off such as density versus readability is known.
-
-## Use the compact form narrowly
-
-Use a compact question only when all three conditions hold:
-
-1. The immediately preceding exchange already contains every fact needed to decide.
-2. The choice is low-impact.
-3. The choice is easy to reverse.
-
-The choice must also still belong to the user—for example, because they explicitly asked to choose a personal preference. If the user delegated a cheap reversible choice to the agent, decide and report instead of asking.
-
-The compact form must still state the decision, real options, concrete consequence, and inline recommendation when one exists:
-
-```text
-Decision: [The choice to be made, stated declaratively without a question mark.]
-
-- A — [Outcome and consequence]
-- B — [Outcome and consequence]
-
-[Attach (Recommended because [...]) only to the evidence-ranked option; otherwise state No option is recommended with a concrete deciding criterion.]
-
-[One direct question asking the user to choose or provide another preference.]
-```
-
-When no option is supported over another, replace the marker with `No option is recommended; choose based on [...]` before the final question.
-
-If any compact-form condition is doubtful, use the full brief.
-
-## Adapt to the available interface
-
-Use the native structured question tool when it can represent the decision without hiding important context. Honour its current schema and choice limits.
-
-- Put background and objective in the surrounding message when the tool has no suitable fields.
-- Derive option labels, ordering, descriptions, recommendation markers, and rationale from the same decision model.
-- If the tool requires the recommended choice first or a `Recommended` suffix, render the canonical recommended option that way.
-- Use option descriptions for benefits, drawbacks, impact, and the reason for recommending that option.
-- Preserve a free-form route such as the tool's `Other` response when available.
-- Use plain chat when the native tool cannot faithfully express the real options or the user must supply open-ended information.
-
-State each fact once across the message and the interface's own fields. Repeat the recommendation marker only where the tool requires it; never choose or word a second recommendation.
+- The user, rather than the agent, owns this choice or remaining authorization.
+- Each option is a distinct, complete, selectable outcome. Explain the actual difference the user would experience, rather than repeating the option's name; compare benefits, drawbacks, and impact without inventing missing facts.
+- When evidence ranks the options, the request explicitly recommends the supported option and explains why, even when the user reserved the choice. A neutral list or implicit preference is insufficient. Only when evidence cannot rank them should a concrete deciding criterion replace a recommendation. Native and prose renderings agree.
+- Confirmation identifies the exact target, consequence, and recovery; any missing authorization is real, and completed preparation makes the proposal reviewable.
