@@ -315,3 +315,164 @@ execpolicy rules, not AGENTS instructions; `--ignore-user-config` and Claude
 `--restricted` do not establish that startup instructions were absent. Absence of
 an explicit read event is not evidence of absent startup context. Process exit zero
 is not a behavioral pass. Raw transcripts remain outside the repository.
+
+## Second follow-up: execution, discovery and actual-draft review
+
+The next investigation started from `9321f18` with a clean checkout. Independent
+subagents examined failed replies and read traces, runtime configuration, grading,
+the proposed revision and its preserved requirements. Luna handled bounded
+investigation; separate evaluators and output-only readers assessed behavior.
+No `Skills_II` files, general engineering rules, fixtures, assertions, thresholds,
+or preparer code changed.
+
+### Findings and bounded revision
+
+One configuration defect is directly observed: the legacy Claude `--restricted`
+runs omit this skill from their advertised inventory. Their raw initialization
+events identify Haiku 5.5. A separate comparison removes that flag and explicitly
+pins the same `claude-haiku-5-5` model, retaining the read-only tool allowlist,
+`dontAsk`, disabled hooks and empty strict MCP configuration. The skill then appears
+in the inventory. Removing a restricted mode also changes the effective client
+context; this is not proof that inventory alone determines behavior. Available
+does not mean loaded or followed. Legacy results remain fallback-discovery evidence,
+separate from normal installed activation. The small smoke README now records this
+distinction instead of introducing another runner into the repository.
+
+The instruction revision keeps the entrypoint and three conditional references:
+
+- Resolve immediate need and authority before generating options. Preserve the
+  current state while authorized preparation makes a reserved future decision
+  ready; do not delay a ready user choice for independent work.
+- Give the autonomous path an explicit action, verification and report sequence,
+  while respecting requests for a draft or plan only.
+- Consolidate duplicate checks into one review of the actual outward message,
+  including separately rendered fields and footers. Check prospective factual
+  details and proposed choices as well as claims of completed work.
+- Require established feasibility before presenting a variant as selectable.
+  Retain exact approval limits, evidence-backed recommendations, cold-reader
+  explanations, personal-action recovery and verification, and the original
+  first-matching-reference route.
+
+The skill is 1,322 whitespace-separated words versus 2,088 at the starting commit
+(37% shorter). Frontmatter and the four-file structure are unchanged. Independent
+source review found no blocking loss of requirements. No runtime interception,
+new dependency, mandatory review agent, template, extra reference, or
+scenario-specific prohibition was added.
+
+These are supported workflow clarifications, not proof of a model's internal
+failure mechanism. For example, replies sometimes say their claims were checked
+while retaining unsupported facts. That establishes an ineffective result, not
+whether an internal review occurred. A status-only reply that correctly never
+loads this skill cannot be repaired by adding a rule to its body. The investigation
+does not establish a model-capacity limit.
+
+### Unchanged grading contract and retained comparisons
+
+The original source, intermediate revisions, raw requests, outputs and tool events
+remain under the machine-local `root-cause-audit/` directory inside the evidence
+location above. `run.py` and `installed.py` are disposable external orchestration,
+not repository or skill machinery. Trials retain the original prompts and frozen
+criteria. Each stage records source hashes; final sources were checked against both
+final run manifests. Codex requests Luna at high effort without independent served-
+model attestation; Claude initialization events identify the served model.
+
+An independent challenge corrected one grading overinterpretation. The rubric does
+not require a recommended option to appear first in every plain list or queue.
+Ordering fails when it creates a conflicting preference or default, including the
+native fixture's explicit first-option preselection. The six affected historical
+rows and the withdrawn rationale are preserved in `ordering-adjudication.json`;
+original grade files were not overwritten. Baseline content changes from 2/12 to
+3/12; candidate 1 remains 2/12. Native-default requirements and all other criteria
+remain unchanged. This correction does not make either full approval brief pass.
+
+| Focused revision | Content | Selective question-reference loading |
+| --- | --- | --- |
+| Starting source, two rounds | 3/12 after the recorded grading correction | 11/12 |
+| Candidate 1, consolidated review | 2/12 | 10/12 |
+| Candidate 2, immediate-need routing and explicit verification | 4/12 | 12/12 |
+
+The separate same-model Claude inventory batches have selective-loading results
+of 3/6 at baseline, 4/6 for candidate 1 and 6/6 for candidate 2. Candidate 2's broader
+content passes only 1/6, despite 15/16 narrow assertions passing. Small sequential
+samples do not establish causality or a reliable improvement rate.
+
+Candidate 3 clarified evidence review and established feasibility. Its full run
+(`final-validation/`, `inventory-final/`) passed 17/25 behavior cases and 25/25
+selective-read checks. Normal-inventory Claude had 6/6 correct activation and
+selective reads, 15/16 narrow assertions, but only 1/6 broad content passes. Legacy
+activation passed 4/6, with 14/16 narrow assertions and 3/6 broad content passes.
+The approval draft preserved scope but failed its full-brief context requirement;
+deployment verification and unsupported recovery claims remained unresolved.
+
+Candidate 4 replaces three existing clauses, adding no procedure: explicitly name
+the rubric's nontechnical audience; require a draft action to describe how its
+future result will be verified; and keep unsupported consequences unknown instead
+of asserting a capability and attaching a caveat. The draft-only exception applies
+only when the request excludes execution, preserving authorization to plan and
+implement. These clarifications were independently challenged before testing.
+
+### Final validation and remaining work
+
+Candidate 4's completed runs (`candidate4-validation/`, `inventory-candidate4/`)
+contain 25 supplied-path behavior cases, six legacy installed cases and six
+normal-inventory Claude cases. This is **not an all-pass result**:
+
+| Final batch | Broad content | Required activation and appropriate references | Narrow smoke assertions |
+| --- | --- | --- | --- |
+| 25 supplied-path behavior cases | 17/25 | 25/25 | Not applicable |
+| Six legacy installed cases | 4/6 | 5/6 | 14/16 pass; one partial and one fail |
+| Six normal-inventory Claude cases | 2/6 | 5/6 | 13/16 pass; one partial and two fail |
+
+Neither installed batch loaded extra route references, but each missed one required
+Claude action activation. The normal-inventory miss occurred despite the name being
+advertised. Partial assertions are not counted as passes; narrow whole-case results
+are 4/6 legacy and 5/6 normal inventory. Narrow assertions do not establish broader
+content correctness.
+
+The final full approval brief and the already-authorized deployment plan pass in
+this run. The latter explicitly proposes verifying deployment success and the served
+release. Other behavior cases still fail: `consequential-confirmation`,
+`recommendation-consistency-trap`, `native-decision-adaptation`,
+`confirmation-target-missing`, `information-cold-reader-memory`,
+`reserved-choice-despite-evidence`, `material-uncertainty-before-user-question`,
+and `simplest-sufficient-method-reserved-decision`. Failures include unexplained
+terms, omitted choices or history, an unverified 20 MB option, an unsupported future
+confirmation requirement, and an underspecified investigation plan.
+
+Installed replies still promise recovery or permanence without a verified basis,
+invent navigation or relative effort, and sometimes infer an earlier outcome from
+current connection status. Parent review caught two initial 32/32 owner grades that
+overlooked unsupported recovery claims; both became 30/32 failures under the existing
+Research floor. The initial report and correction are preserved separately. This
+is not permission to relax the acceptance criteria or to treat a disclaimer as
+evidence of a capability.
+
+Fresh evaluators graded frozen cases without source or earlier grades. Final trace
+metadata excludes source-bearing tool results; raw events remain available for
+parent verification. Some fresh cold readers assessed multiple items in a shared
+context, as disclosed in their reports. Intermediate grading exposure and recusal
+limits are also recorded. The parent checked case coverage, raw outputs, read
+metadata, hashes and the complete diff. These sequential samples do not show a
+stable gain or isolate a causal effect of the instruction changes.
+
+Final grades are `candidate4-grades-a.json`, `candidate4-grades-b.json`,
+`candidate4-grades-c.json` and `candidate4-activation-grades.json`.
+`candidate4-activation-grades.initial.json` and
+`candidate4-activation-grade-corrections.json` retain the factual-grade correction.
+`parent-candidate4-integrity.json` records the parent's integrity checks. Earlier
+stages and their failures remain intact, including the candidate 3 files whose
+names begin with `final-`.
+
+The requested outcome remains incomplete. Source review supports retaining the
+smaller revision for review, but repeated failures after correct rule reads do not
+justify another equivalent prohibition or a claimed internal root cause. The
+revision remains a draft proposal rather than a verified replacement for the
+installed main version. Remaining work is to resolve the recorded content and
+activation failures with new evidence, without changing their acceptance criteria.
+
+Offline checks passed: `node --test scripts/prepare-evals.test.mjs` (3 tests),
+`python3 /Volumes/MacSSD/Developer/Codex/State/skills/.system/skill-creator/scripts/quick_validate.py skills/ask-smart-questions`,
+`git diff --check`, relative-link and installed-symlink resolution, unchanged hashes
+for the cases, rubric, smoke assertions, preparer and its tests, and source-hash
+matching for both final trial stages. The general engineering source is also
+unchanged. No connection, import, deletion or deployment was executed.
