@@ -20,6 +20,12 @@ reads and tool actions observable. Save raw outputs outside the checkout, inspec
 grades against `smoke.json` assertions with excerpts or artifact pointers. Use the tracking rubric's
 manifest guidance; unknown model/timing values remain unavailable.
 
+Record the served model and advertised skill inventory when the client exposes them. Verify that
+the intended installed skill is available before interpreting an activation result. A restricted
+client mode may hide user-installed skills; keep those runs as fallback-discovery evidence, separate
+from normal installed activation. When comparing configurations, pin the same model and retain the
+same prompts, grading criteria and side-effect restrictions. Inventory presence alone is not a pass.
+
 Start with one pass of the relevant cases. For activation changes, repeat the discriminating positive
 and near-miss cases on the Codex/Claude clients actually used. Preserve client failures as unavailable,
 not passes or skill failures. No need for model calls in CI, dashboards, numeric quality targets or a

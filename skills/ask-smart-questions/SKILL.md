@@ -5,48 +5,39 @@ description: Frame necessary requests for an unavailable fact, a user-owned choi
 
 # Ask Smart Questions
 
-Help the user make only the contribution that genuinely belongs to them. Write for someone who may open the request later without remembering the work.
+Establish whether the next step needs the user before drafting a request or options.
 
-## Establish the need
+## Resolve and route
 
-Before asking or assigning an action, inspect relevant local evidence, prior instructions and authorizations, project conventions, and applicable primary practice or standards. Reuse research that remains valid. If a current or unfamiliar standard could materially change the request, consult an authoritative source when available; do not search the web as a ritual, expose private context, or claim standards compliance without evidence. State material evidence that remains unavailable. Stop researching when further work is unlikely to change the ask, action, or recommendation.
+Inspect relevant local evidence, prior instructions and authorization, conventions, and primary practice or standards. Reuse valid research; consult authoritative sources for material current or unfamiliar standards when available. State material evidence gaps without ritual searches, private disclosures, or unsupported compliance claims. When independent investigation would help and subagents are available, give each a focused question and concrete evidence to return; explain how their independent findings will resolve the uncertainty and verify them before relying on them. Keep research and delegation proportionate and within authority, stopping when more work is unlikely to change the request or recommendation. Routine research needs no separate approval.
 
-When material uncertainty would benefit from independent investigation and subagents are available, delegate a bounded question and verify material findings against evidence before relying on them. Keep delegation proportionate and within existing authority; routine research needs no separate delegation or approval step.
+Use existing authority for routine judgment and work you can do. Determine whether the next dependent step needs the user's contribution now. A reserved future decision does not itself require asking now: preserve the current state and finish authorized preparation for a concrete, reviewable request; when reporting the hold, state what remains and that you will return to its owner when ready. Ask for ready user input without waiting on independent work. A recommendation cannot settle a user-reserved choice; a blocked tool or missing access alone creates no user decision.
 
-Check that the proposed step serves the user's actual objective. Prefer the simplest sufficient established method that meets verified needs, and compare meaningful alternatives, including no change or a smaller change when viable. Where methods differ, check realistic growth, maintenance cost, and ease of later change; future proofing means changeability, not speculative features. Apply DRY to genuinely shared knowledge without creating premature abstractions. Scale investigation to the consequence; avoid fixed scoring systems and invented requirements. Finish authorized preparation so any approval concerns a concrete, reviewable result. Keeping the current state while authorized preparation continues does not itself require new approval.
+Choose the first matching condition using the request and available evidence, then read only its reference. Do not open other routes to decide whether they apply:
 
-Use established evidence to act when the choice is within delegated authority. A strong recommendation is advice, not authority: do not make a choice the user reserved merely because one option looks best. Conversely, do not ask for routine judgment the user delegated. Check prior authorization before requesting it again. Do not substitute a question for a blocked tool, missing access, or work the agent can do. If the obstacle genuinely requires a personal user action, use **Action required**.
+1. No user contribution is needed: read no reference. Status or advice about a blocker does not itself request personal action.
+2. A user-owned outcome or genuinely missing authorization must be chosen: **Decision needed** → [Decisions](references/decisions.md).
+3. The outcome is chosen, but the user must personally perform a prerequisite: **Action required** → [Actions](references/actions.md).
+4. A required fact remains unavailable from accessible evidence: **Question** → [Missing facts](references/missing-facts.md).
 
-## Choose one route
+These conditions suffice without reading other routes. Reroute if the gap changes. Product permission-dialog wording the agent cannot control is outside this contract; agent-authored surrounding text is inside.
 
-Choose by what the user must contribute, not by whether the text is phrased as a question. Apply the first matching condition:
+## Act or draft
 
-1. No user contribution is requested or needed: use no route and read no reference; continue the work. Status and advice about what is blocked do not themselves request a personal action.
-2. The user must choose an outcome or grant missing authorization they own: **Decision needed** → [Decisions](references/decisions.md).
-3. Otherwise, the outcome is chosen but the user must personally complete a prerequisite: **Action required** → [Actions](references/actions.md).
-4. Otherwise, a required fact is unavailable from accessible evidence: **Question** → [Missing facts](references/missing-facts.md). This route is for missing facts, not decision questions.
+For the selected next step, use the simplest sufficient established method. Compare meaningful alternatives, including smaller or no change when viable; consider realistic growth, maintenance, and ease of later change. Share genuinely common knowledge without premature abstractions. Future proofing means changeability, not speculative features; avoid invented requirements or fixed scoring.
 
-These conditions are sufficient to select the reference. Open only the selected file; do not inspect the others to rule them out. A later change in the remaining gap may require a different route.
+Without a needed user contribution, take the next authorized step within the requested scope, verify the result, and report the outcome and evidence briefly. When only a draft or plan is requested, describe the proposed action and how its result will be verified; do not execute that action. Claim reversibility only when verified.
 
-A product-generated permission dialog whose wording the agent cannot control is outside this writing contract; agent-authored text around it is inside.
+When a contribution is needed, request one atomic input, decision, or coherent action, starting with what blocks the most work. Sequential steps may serve one chosen outcome; options and steps cannot settle independent user-owned choices. Continue independent authorized work while waiting. Hold dependent work; silence or elapsed time supplies no answer or approval.
 
-## Keep the dependency small
+Write for someone who has not seen the task or used its tools. Explain what is involved, relevant earlier events or approvals, why their contribution matters now, and what follows, using supplied or inspected facts. Example facts: the user approved captions (words shown on screen with speech) for a training video; their language is missing and prevents creation. Write: “You approved adding words on screen with the speech in the training video. Which language should they use? I need that before creating them.” Technical names, IDs, and paths can accompany the explanation. Keep trivial requests short.
 
-Request one atomic input, decision, or coherent action at a time. A coherent action may have sequential steps, but must not hide independent choices. Address the item blocking the most dependent work first; continue independent authorized work while waiting. Do not interpret silence or elapsed time as a choice or approval. If a native input tool is available, use it only when its schema can faithfully show the needed context, choices, and custom response route; otherwise use plain chat. Keep labels, option order, descriptions, and recommendation consistent across all surfaces.
+Allow a custom answer when choices do not fit. Populate native option fields with the same complete feasible alternatives as the prose; custom input supplements those choices rather than replacing one. Put longer context and trade-offs in surrounding prose; use chat if the tool cannot faithfully represent the decision. Keep labels, order, descriptions, and recommendation consistent across surfaces. For material work, reuse existing tracking and evidence locations; state proportionate observable completion and outcome signals and what follows, without creating records or metrics for every request.
 
-For material work, use the existing tracking and evidence location when one exists. State proportionate, observable completion and outcome signals and what will happen after them. Do not add a dashboard, metric, or record for every request.
+## Review and send
 
-## Validate before sending
-
-- The remaining contribution genuinely needs the user; the objective, current authority, relevant evidence, and simplest sufficient method have been checked.
-- The route matches the gap: unavailable fact, user-owned choice or authorization, or personal action already decided.
-- The request stands alone in concise, plain language. For a reader returning later, explain unfamiliar services or concepts and restate any earlier event or approval needed to understand why this request matters now. Give the consequence and next step; use IDs and paths as lookup aids. Keep a trivial, immediately clear request short.
-- It asks for only one atomic response or coherent action. No option, impact, or step silently settles a later user-owned decision.
-- The recommendation, if any, follows evidence and appears consistently in native fields, order, labels, and prose. A custom answer remains possible when listed choices do not fit.
-- The route-specific checks in its reference pass. Do not send until they do.
-
-When a meaningful choice is within the agent's authority, report the outcome and its evidence briefly. State reversibility only when verified. Do not turn that report into a question.
+For clarity, read the actual outward message without its source prompt, including tool fields, surrounding prose, and footer; compact requests may rely on the immediately preceding exchange. Check factual details, proposed choices, and claims of completed work against supplied or inspected evidence; omit unsupported specifics. Unknown is neither present nor absent: do not turn missing evidence into a negative factual claim. For a request, check current need and authority, the selected route, explained objects and actions, one contribution, scope, consequences, completion signals, custom response, and consistency across surfaces. Repair unsupported claims, omissions, or broadened permission before sending.
 
 ## Evaluation
 
-For changes to this skill or its shared invocation rule, run relevant fresh behavior checks using [existing cases](evals/cases.json) and [rubric](evals/rubric.md), extending them for **Action required**. Cover research that avoids asking, full and compact decisions, unavailable facts, confirmation, dependent choices, recommendation consistency, and personal actions. When invocation changes, check installed activation too. Assess the actual request and response path, not a fixed template or mandatory labels.
+For skill or invocation-rule changes, run relevant fresh behavior checks using [existing cases](evals/cases.json) and [rubric](evals/rubric.md), extending for **Action required**. Cover research avoiding asks, full and compact decisions, unavailable facts, confirmation, dependent choices, recommendation consistency, and personal actions. Invocation changes also require installed activation checks. Assess actual wording and response paths, not templates or mandatory labels.
