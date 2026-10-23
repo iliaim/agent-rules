@@ -12,7 +12,7 @@ Skills:
 
 | Skill | State |
 |---|---|
-| `ask-smart-questions` | Active — research/ask threshold in the entrypoint, decision formats loaded conditionally; linked into `~/.agents/skills/` and referenced from `engineering.md` |
+| `ask-smart-questions` | Active — shared research and necessity check, with Question, Decision needed, and Action required guidance loaded conditionally; linked into `~/.agents/skills/` and referenced from `engineering.md` |
 | `track-work` | Active — issue and PR tracking with operation-specific references; linked into `~/.agents/skills/` and referenced from `engineering.md` (switched on 2026-09-26). Run its tests with `node --test skills/track-work/scripts/issue.test.mjs` |
 
 Setting up another Mac (the repo is private, so sign in with `gh auth login` first):
@@ -38,3 +38,5 @@ Rules:
 
 For discovery, authority or cross-skill changes, use the small offline [smoke suite](evals/README.md).
 Check its packet preparer with `node --test scripts/prepare-evals.test.mjs`; helper tests remain separate.
+
+See the [question, decision and action review](docs/research/2026-10-23-ask-smart-questions.md) for the shared skill's design rationale, research and measured validation limits.

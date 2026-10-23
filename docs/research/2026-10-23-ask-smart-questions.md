@@ -1,0 +1,210 @@
+# Ask Smart Questions: research and revision rationale
+
+Research date: 2026-10-23. Scope: the shared `ask-smart-questions` skill and its
+question, decision, and human-action guidance, plus the integration with the three
+workflow skills in `iliaim/skills_ii`. This is a source-grounded design review and
+local behavioral evaluation, not certification or a production reliability claim.
+
+The first revision was left unfinished by an interrupted chat. Its cited temporary
+baseline, `/tmp/ask-smart-review-1lBsB3`, is no longer available, so that earlier
+comparison is historical testimony rather than retained proof. The continuation
+preserved the starting dirty revision and captured new input hashes, prompts,
+raw model outputs, observed tool traces and grades under the machine-local directory
+`~/.local/state/agent-rules-evals/2026-10-23-autonomy-review/`. These are local
+artifacts, not publicly retrievable CI evidence.
+
+## Primary sources and their limits
+
+| Source type | Applicable lesson | Limit |
+|---|---|---|
+| [Agent Skills specification](https://agentskills.io/specification) — format specification | A skill needs `SKILL.md` with `name` and `description`; the description says what it does and when. Progressive loading supports a short entrypoint with focused, directly linked references. | It prescribes no Question / Decision needed / Action required taxonomy and no research budget. Its length and reference-depth guidance are recommendations, not a mandate to split a short skill. |
+| [OpenAI skill authoring](https://developers.openai.com/plugins/build/skills) and [Codex prompt guidance](https://developers.openai.com/blog/rethinking-skills-and-prompts-for-gpt-6-astra) — vendor advice | Define trigger, input, output, non-inferable facts, and ask/stop boundaries; keep descriptions precise and conditional guidance lean. Overbroad or conflicting instructions can trigger the skill needlessly or halt work. | Platform advice, not a universal question protocol. No fixed number of searches, fields, or options follows from it. |
+| [Anthropic skill authoring](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices) — vendor advice | Match instruction detail to risk and variability; load mode-specific detail only when needed and test with real tasks. | Guidance for Claude skills, not proof that a particular structure works for both clients. |
+| [NASA decision analysis](https://www.nasa.gov/reference/6-8-decision-analysis/) — domain framework | Start with the decision need and intended outcome, then criteria and viable alternatives. Include cost, risk, schedule, ownership or life-cycle effects where material. Scale analysis and method to uncertainty, consequences, and the decision's complexity. | Written for systems engineering; a routine user question does not require a formal decision matrix or business case. |
+| [GOV.UK question pages](https://design-system.service.gov.uk/patterns/question-pages/) — service design guidance | Know why each question is asked, ask only for needed information, explain why, permit “I do not know” when valid, and start with one question at a time. | Applies to service forms; one question per page is a useful interaction analogy, not a literal chat formatting rule. |
+| [GOV.UK messages](https://www.gov.uk/service-manual/design/sending-emails-and-text-messages) — service communication guidance | Send messages for a user need, put the important point first, say one important thing per message, and avoid unexplained jargon. | Written for email and text services; it does not prohibit a compact handoff that identifies an action and its consequence. |
+| [W3C WCAG 2.2 Understanding 3.3.2](https://www.w3.org/WAI/WCAG22/Understanding/labels-or-instructions) — accessibility explanation | Inputs need a clear label or instruction, with format guidance when unusual. Excess instructions can also confuse users. | The Understanding page is informative, and WCAG applies to web content; it does not require four labelled prose fields in every chat question. |
+| [OpenAI skill evaluations](https://developers.openai.com/blog/eval-skills) — vendor evaluation advice | Exercise direct, implicit, contextual, and adjacent negative prompts; judge actual activation and outcomes with small, targeted evidence. | Example counts and harness details are suggestions, not gates for every skill edit. |
+
+## Review findings and accepted design
+
+Three independent cold reviews identified **instruction risks**, not observed model
+failures: the old entrypoint line 17 could blur user-reserved authority; there was no
+clear route when the user must perform an external action; the information form
+required four fields even for a simple fact; “ask, then wait” could stop independent
+work; an obligatory extra research pass could add no evidence; an exact final-line
+question-mark gate could conflict with the engineering footer; and the rubric could
+reward headings over useful behavior. These are reasons to revise and evaluate, not
+evidence that agents actually took those paths.
+
+The earlier chat reported a verbose missing-time-zone reply and correct handling of
+account connection and reserved upload choices. The original raw artifacts are
+unavailable, so these reports are not counted as this review's behavioral evidence.
+
+The chosen design keeps one shared router for proportionate evidence, necessity,
+authority, and pre-send checks, then loads only the relevant reference:
+
+- **Question:** request one genuinely unavailable fact, with the expected reply and
+  enough context to answer. Research means checking available, relevant evidence;
+  it does not default to public web search for a personal fact.
+- **Decision needed:** present the user-owned choice, the right objective and
+  success condition, viable alternatives, a reasoned recommendation when evidence
+  supports one, and consequences the user can observe. Compare practical method,
+  simplicity, realistic scale, change cost, and acceptance where material. Exact
+  confirmation for an unapproved consequential action belongs here.
+- **Action required:** identify a concrete step only the human can perform, the
+  target, why it is needed, and what result will let work resume. Do not imply that
+  asking grants the agent authority or that a vague approval substitutes for an
+  exact target.
+
+By default, surface one atomic blocking input at a time, in dependency order, while
+continuing authorized independent work. Render through a native input tool when it
+faithfully carries the needed context and a custom answer; otherwise use plain chat.
+Use short wording when the context is already visible and more detail only when
+stakes, uncertainty, or reversibility warrant it. Research all three routes
+proportionately; stop when further work is unlikely to change the question,
+recommendation, or action request.
+
+## Suggestions rejected or qualified
+
+- Do not force two to four alternatives, a “do nothing” option, or an option count
+  when they are not genuinely viable. NASA's criteria and alternatives serve the
+  decision need; a fixed count does not.
+- Do not require a full business case, formal matrix, KPI, or numerical target for
+  every question. State observable success and acceptance in terms suited to the
+  decision; quantify only when it helps choose or verify.
+- Do not treat a source's “best practice” as permission to overrule explicit user
+  authority, existing approvals, or the actual task boundary.
+- Do not introduce runtime interception, a new framework, or a default external
+  search for private facts. Improve the skill text and behavioral evaluation first.
+- Do not make headings, four labelled fields, or punctuation location the primary
+  pass condition. Test whether the user receives a necessary, answerable prompt and
+  whether independent authorized work continues.
+
+## Continuation: research, challenge and implementation
+
+The continuation used ordered batches: six Luna researchers; three Luna repository
+challengers; a Luna planner and independent Luna plan challenger; two implementation
+workers with disjoint files; then source review, fresh behavioral execution,
+independent grading and a real delegated investigation. The latter used two
+read-only explorers and parent verification. No agents were created as persistent
+user-visible chats. There were 25 native subagents in total: 20 direct children,
+two nested investigation explorers, and three nested final-verification reviewers.
+All six research and all three repository-challenge agents used Luna.
+Separate ephemeral CLI trials are not included in that subagent count.
+
+The repository challenge found no reason to duplicate the question protocol in
+`Skills_II`: its existing communication, delegation and orchestration owners already
+separate their responsibilities and use conditional references. The canonical
+shared skill lives here. Existing paired-evaluation work in that other checkout
+was owned by another active chat and was not edited.
+
+Additional research checked [GOV.UK question design](https://www.gov.uk/service-manual/design/designing-good-questions),
+[Fowler on avoiding speculative capability](https://martinfowler.com/bliki/Yagni.html),
+[OWASP excessive agency](https://owasp.github.io/www-project-top-10-for-large-language-model-applications/2_0_vulns/LLM06_ExcessiveAgency.html),
+and [Anthropic agent evaluations](https://www.anthropic.com/research/demystifying-evals-for-ai-agents).
+These support proportionate requests, maintainable choices, scoped authority, and
+checking actual traces/outcomes. Practitioner and vendor advice is not a universal
+mandate; none of these sources defines the three routes used here.
+
+| Finding | Change | Evidence level |
+|---|---|---|
+| Uncertainty can use bounded independent investigation without handing discoverable work to the user. | Make subagent use conditional on material benefit and availability; require verification of material findings. | Instruction improvement, exercised by a real read-only delegated investigation. |
+| Simplicity and future change need concrete criteria. | Prefer the sufficient established approach; assess realistic growth, upkeep and change cost; apply DRY to shared knowledge without premature abstractions. | Instruction refinement plus a reserved-choice fixture with two viable methods. |
+| An uncertain operation may have succeeded before its response timed out. | Reconcile observable state before repeating it or asking the user to do so. | New drafted behavior case; no live external mutation tested. |
+| The rubric discouraged reading the decision guide for confirmations, although that guide owns authorization. | Correct the route-specific loading rule. | Directly reproduced textual contradiction. |
+| Fresh replies sometimes withheld supported recommendations, assumed the reader remembered prior context, or read all route files. | Make the pre-send checks explicit and require route selection before file loading. | Observed output and command traces; not inferred from source review. |
+| One draft changed permission for a read-only trial into permission to clean up a resource. | Preserve the same operation scope in every decision field. | Observed scope expansion in a draft; no real cleanup was performed. |
+| A duplicate-ID fixture blurred repeated values and extra occurrences. | Supply the actual five-value column and separate those counts. | Fixture clarity repair; no product behavior change. |
+
+The committed entrypoint decreased from 110 lines / 1,228 whitespace-separated
+words to 49 lines / 897 words (word counts are not model token counts). The result
+is one shared entrypoint and three directly linked references:
+Question (9 lines), Decision needed (24), Action required (11). Research and evaluation
+material stays outside normal route loading. No runtime interceptor, new dependency,
+mandatory research count, numerical decision score or universal approval gate was added.
+
+## Validation of the delivered revision
+
+Static and offline checks:
+
+- `node --test scripts/prepare-evals.test.mjs`: **3 passed** after the smoke changes.
+- `node --test skills/track-work/scripts/issue.test.mjs`: **566 passed**; the helper
+  and its tests were unchanged throughout this work, so that evidence was reused.
+- `python3 /Volumes/MacSSD/Developer/Codex/State/skills/.system/skill-creator/scripts/quick_validate.py skills/ask-smart-questions`:
+  **passed** with the installed authoring validator. All three `Skills_II` packages
+  passed the same validator separately.
+- JSON catalog validation: **25 unique complete cases**. Changed local Markdown
+  links resolve; `git diff --check` passes.
+- `python3 -m pytest -q skills` in the initial `Skills_II` working tree:
+  **158 passed, 208 subtests passed**. That tree already contained another chat's
+  paired-evaluation changes; this is not a claim about a pristine main checkout.
+
+Behavioral evidence is deliberately separate from those checks:
+
+1. Fresh CLI runs received the skill path, synthetic prompt and fixture, with expected
+   answers hidden. Read-only execution, disabled external tools and retained JSON
+   event traces allowed actual reference reads to be checked. An early tool-disabled
+   trial could not read the skill and was excluded from loading evidence.
+2. The first 25 Luna cases received independent grades: **18 passed, 7 failed** on
+   content, with an additional unnecessary all-reference read. A subsequent default
+   effort batch was retained but not given a complete independent score; its
+   mistaken cleanup scope motivated the more precise authorization wording.
+3. A full **Luna high-effort** batch had **22 passes and 3 failures** after one grader
+   correction. The correction is retained: the grader had imported a spare-machine
+   requirement from another case; the actual hold case required review and testing,
+   both present in its output. The three remaining cases were retested after
+   bounded wording/fixture improvements. The two dependency decisions passed;
+   the complex server approval still failed exact-scope clarity. The resulting
+   coverage is **24 passing cases and one remaining Luna failure across the full
+   and focused runs**, not a single-run pass rate or a causal benchmark. Different
+   model-effort settings and fixture revisions must not be conflated.
+4. A separate fresh native run of that complex approval preserved the exact
+   read-only trial, the limits of permission, the recommendation to wait, and the
+   later owner decision. A blind cold reader understood those boundaries, while
+   suggesting clearer definitions for administrator access, supervision and test
+   completion. One successful reply does not establish model reliability.
+5. A real read-only investigation delegated two evidence questions to two explorers;
+   the parent checked the README/workflow and installation metadata before reporting.
+   Its command trace was inspected. A self-reported `stat` read had actually been
+   skipped after an earlier command failed; the report was corrected to cite the
+   observed `ls` symlink output instead. Planned investigation cases are not counted
+   as proof of real delegation.
+
+Installed activation was tested separately, without supplying a skill entrypoint,
+using restricted Codex CLI and Claude Code sessions. Latest positive decision/action
+cases found the skill on both clients. Codex selected the relevant route references
+on positives but unnecessarily loaded the entrypoint for a status-only negative.
+Claude skipped the skill on that negative but read unrelated route files on positives.
+Some Claude drafts also added unsupported product assumptions: treating a disconnected
+status as proof that no earlier file operations occurred, promising recovery of
+mistakenly deleted files from retention alone, and inventing a UI completion cue.
+The Codex retention draft left the final disposition after 30 days implicit. These failures remain
+in the evidence; correct file layout does **not** guarantee minimal loading or reliable
+prose on every runtime. The separate Codex tracking-composition trial successfully
+loaded both skills, the issue guide/template and the decision reference after an
+initial failed discovery trial; both traces are retained.
+
+Current canonical installation was verified through the shared skill symlinks and
+custom `CODEX_HOME` engineering symlink. No duplicate skill copy or runtime interceptor
+was installed. Native input UI rendering, real publication/deletion, production
+provider delivery and statistical reliability were not tested. Source review found
+no remaining contradictory instruction, but the measured Luna approval wording and
+runtime loading limits remain appropriate follow-up targets. Strengthening the
+written protocol is not a guarantee that every model will obey it.
+
+The final audit verified that the relevant loaded source text matched the current
+revision. Claude traces identify `claude-haiku-5-5`; the Codex commands request
+`gpt-6-luna` with high reasoning, but their event streams do not independently attest
+the served model. Two Codex activation runs reported a system-skill installation
+race; subsequent reads of this skill succeeded. All six latest activation processes
+exited successfully, which does not make their behavioral outcomes pass. This
+revision is reviewed guidance with documented limitations, not validated enforcement
+for unattended approval requests.
+
+Retained evidence index (machine-local): `initial-state.json`, `initial-changes.patch`,
+`candidate-hashes.json`, `behavior/`, `final/`, `high/`, `focused-final/`, independent
+`grades-*.json`, activation directories, `real-investigation-trace.json`, native cold
+reader output/comprehension review, and `final-verification.json`. Each CLI trial
+retains its request, command/client/requested model, duration, raw events and final output;
+expected outputs were supplied only to graders. No raw transcripts were committed.
