@@ -552,7 +552,11 @@ information-cold-reader-memory, and simplest-sufficient-method-reserved-decision
 Four are among the original eight: the deletion confirmation, missing deletion
 target, historical alarm question, and maintenance-method decision. Most remaining
 failures are mandatory plain-language gates; the historical question also retains
-an explicitly excluded internal ticket number. The Luna run has nine failures,
+an internal ticket number excluded by the frozen evaluator expectation. That
+omission requirement was not given to the executing model: its fixture supplied
+the number, and the skill permits explained identifiers. The recorded failure is
+an editorial acceptance miss, not evidence of ignoring an explicit user instruction.
+The Luna run has nine failures,
 including the full approval brief's context and the enforcement decision's language.
 Actual approval scope is retained in both final full-approval drafts; that does not
 make the Luna brief pass its separate context criteria.
@@ -602,3 +606,64 @@ result was reused. Independent source review found no new authority/safety confl
 the parent reviewed the diff and retained failures. Actual merge and installation
 revision evidence is recorded on PR #41. Merging does not turn failed behavior
 criteria into passes or establish that every active chat has reloaded instructions.
+
+## Clarity experiment — 26 October 2026
+
+The six remaining configured-model failures were inspected against their original
+requests, outputs, read traces and grades. All six read the correct reference and
+preserved the relevant authority and dependency boundaries. Five failed the
+mandatory Language gate; the historical alarm question passed Language and failed
+the editorial omission expectation described above. The audience decision also
+received partial credit for implicit drawbacks. These findings do not establish a
+routing defect or the internal cause of the model's wording.
+
+The owner authorized applying improvements. An isolated candidate replaced the
+sentence permitting technical names with: “Describe unfamiliar objects, methods,
+and constraints by what they do or mean. Keep technical names, IDs, and paths
+alongside the explanation when they help the user understand or respond.” The
+candidate changed no routing, references, invocation rules, cases or thresholds.
+A source review found no concrete new conflict; the skill validator passed.
+
+One fixed comparison used fresh configured `gpt-6.1-sol` high-effort contexts:
+the six failure cases plus `short-missing-fact` and `authorization-already-valid`,
+once each for baseline and candidate. Five candidate-only cases covered research
+avoiding an ask, full and compact decisions, recommendation consistency, and
+personal action. All 21 runs completed with unchanged inputs and appropriate
+reference reads. The model identifiers are requested configurations, without
+independent served-model attestation. No behavior run was repeated.
+
+Each outward item then received a separate fresh Luna low-effort reader with no
+tools or source context. Only the compact comparison and already-authorized case
+included their permitted immediate exchange. The reader design was corrected
+before execution to remove the original task prompt and a proposed extra score.
+Three blinded graders assessed seven items each under the unchanged rubric.
+Their initial results were 4/8 baseline, 6/8 candidate, and 5/5 additional candidate
+coverage cases. The candidate's two recorded failures were the architecture-method
+decision and the historical alarm question. These are new samples, not replacements
+for the earlier 19/25 result.
+
+A fresh, source-blind grading audit found inconsistent mandatory Language scores
+for similar missing-target and audience wording, and deductions demanding audit
+details absent from the fixture. Both revisions retained unexplained technical
+terms. The initial count difference therefore does not establish the intended
+clarity benefit. Original grades remain intact; no failures were converted to
+passes, and no criteria were relaxed. No observed control regression or critical
+failure was recorded, but that alone does not establish improvement.
+
+The candidate was rejected under the experiment's stated delivery criterion and
+was not installed. The supported repository changes are this evidence correction
+and the experiment record. The skill and frozen evaluations remain unchanged.
+Further wording changes need a distinct, evidence-backed hypothesis; the next
+evaluation improvement is consistent adjudication of the same unclear terms and
+fixture-unknown facts, rather than treating grade-count variation as model progress.
+
+Artifacts are retained under
+`/Users/user/.local/state/agent-rules-evals/2026-10-26-clarity/`:
+`candidate.patch`, `candidate-SKILL.md`, the plan and runner, and
+`run-20261026T025419Z-001/` with raw behavior, readers, opaque mappings and grades.
+Parent verification checked all 126 behavior artifact hashes; an independent audit
+also checked all 105 reader artifacts and 21 distinct reader session IDs with no
+tool use. Reader dispatch sorted random opaque keys rather than using the recorded
+packet shuffle order. A final reader-wrapper status print failed after the complete
+summary was saved; all reader results were retained, and none was rerun. These
+limitations affect the interpretation and provenance, not the preserved case inputs.
