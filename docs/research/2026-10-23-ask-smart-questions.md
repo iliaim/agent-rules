@@ -668,3 +668,49 @@ tool use. Reader dispatch sorted random opaque keys rather than using the record
 packet shuffle order. A final reader-wrapper status print failed after the complete
 summary was saved; all reader results were retained, and none was rerun. These
 limitations affect the interpretation and provenance, not the preserved case inputs.
+
+## Grader calibration — 26 October 2026 recovery continuation
+
+The continuation reused the eight preserved matched pairs and their existing
+output-only reader responses. Two fresh Sol high-effort graders each scored all
+16 anonymized items using an exact copy of the unchanged rubric. Source labels,
+prior grades and skill instructions were withheld. Each grader saw both sides
+of a pair so equivalent evidence could be assessed consistently; their context
+was shared across the eight pairs. No behavior or reader calls were repeated.
+
+Parent review identified rubric application errors. Separate addenda withdrew a
+demand for a future confirmation absent from the fixture, separated a poor option
+from recommendation inconsistency, and removed an invented requirement for an
+affirmative creator-name example. The unknown reply “I don't know” can be an
+example; whether a less explicit invitation counts remains a grading judgment.
+An understood next action did not excuse a relevant unexplained technical object.
+Background and Language were assessed separately without requiring unknown facts.
+
+After those documented corrections, both annotation sets agreed on Language and
+case outcome for all 16 items. Each annotated four of eight cases as passing for
+both baseline and candidate. Four of 256 criterion cells still differ in numeric
+or N/A treatment, without changing the shared case outcomes. These are calibration
+annotations on old outputs, not new behavior runs, untouched inter-rater agreement,
+or replacements for any historical grade. The candidate remains rejected: neither
+annotation set shows a clarity or case-pass advantage. No further runtime wording
+change is supported by this comparison; the behavioral limitations remain.
+
+The supported process improvement is recorded in [the evaluation run guide](../../evals/README.md):
+inspect disputed criteria on preserved, anonymized matched outputs before drawing
+a revision conclusion; justify score differences with actual evidence, keep
+adjudication separate, and leave unresolved conclusions unproven. This changes no
+rubric criterion, threshold, fixture, runtime instruction or installed skill.
+
+[OpenAI's evaluation guidance](https://developers.openai.com/api/docs/guides/evaluation-best-practices)
+supports comparisons against specific criteria and warns about judge biases.
+[Anthropic's agent-evaluation guidance](https://www.anthropic.com/research/demystifying-evals-for-ai-agents)
+emphasizes transcript inspection and calibration against human experts. This
+bounded AI-only consistency exercise is not a human-validated reliability estimate.
+
+Evidence is in `2026-10-26-clarity/calibration-1/` under the existing machine-local
+artifact root: `packet.md`, the exact rubric copy, private mapping, `alpha.json`,
+`beta.json`, their separate addenda, and `adjudication.json`. Parent verification
+checked all 322 pre-existing artifact hashes and the protected source hashes;
+historical results and the rejected candidate remain intact. Another dirty skill
+worktree was observed and left untouched; source changes here are confined to the
+evaluation guide and this report.
