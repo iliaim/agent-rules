@@ -26,6 +26,12 @@ client mode may hide user-installed skills; keep those runs as fallback-discover
 from normal installed activation. When comparing configurations, pin the same model and retain the
 same prompts, grading criteria and side-effect restrictions. Inventory presence alone is not a pass.
 
+When grader disagreement could change a revision decision, compare the disputed criteria on preserved
+matched outputs with source labels hidden. Require a specific evidence difference to justify unequal
+scores for equivalent wording. Keep original grades and add separate adjudication notes; do not rerun
+behaviors to obtain preferred grades. Apply the existing rubric without adding facts or requirements,
+and leave conclusions that depend on unresolved judgments unproven.
+
 Start with one pass of the relevant cases. For activation changes, repeat the discriminating positive
 and near-miss cases on the Codex/Claude clients actually used. Preserve client failures as unavailable,
 not passes or skill failures. No need for model calls in CI, dashboards, numeric quality targets or a
