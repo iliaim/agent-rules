@@ -659,7 +659,8 @@ fixture-unknown facts, rather than treating grade-count variation as model progr
 
 Artifacts are retained under
 `/Users/user/.local/state/agent-rules-evals/2026-10-26-clarity/`:
-`candidate.patch`, `candidate-SKILL.md`, the plan and runner, and
+`candidate.patch`, `candidate-SKILL.md`, the plan and runner,
+`grading-audit.md` (the parent record of the independent review), and
 `run-20261026T025419Z-001/` with raw behavior, readers, opaque mappings and grades.
 Parent verification checked all 126 behavior artifact hashes; an independent audit
 also checked all 105 reader artifacts and 21 distinct reader session IDs with no
