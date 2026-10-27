@@ -714,3 +714,76 @@ checked all 322 pre-existing artifact hashes and the protected source hashes;
 historical results and the rejected candidate remain intact. Another dirty skill
 worktree was observed and left untouched; source changes here are confined to the
 evaluation guide and this report.
+
+## Remaining installed/cross-skill audit — 27 October 2026
+
+This pass inspected the preserved source-blind grades and their request, outward
+text, trace, and output-only reader pointers in
+`/Users/user/.local/state/agent-rules-evals/2026-10-23-autonomy-review/root-cause-audit/live-repair/final7/grades-installed.json`,
+`grades-installed-configured.json`, and `grades-cross.json`. The record files retain
+the individual artifacts and distinguish narrow smoke assertions from broader
+content grades. No historical grade, rubric threshold, fixture, output, or reader
+result was changed.
+
+| Preserved evidence | Observed failure | Cause and disposition |
+| --- | --- | --- |
+| Installed Claude owner-preference cases, `smoke-claude-owner-preference` and `installed-claude-owner-preference` | The drafts add a defer outcome while saying the current behavior is unknown, and one adds an unrestricted “your own rule” outcome. Their hold/next-step text does not consistently resolve those replies. Both traces also show an unnecessary `missing-facts.md` read after selecting Decision needed. | The decision reference already requires complete, feasible selectable outcomes, sends unverified variants to further investigation, and allows defer/no-change only when viable. The entrypoint says to choose the first route before reading only that reference. This is observed noncompliance with existing skill rules; adding equivalent prohibitions is not supported. |
+| Installed Claude account-action case, `smoke-claude-account-action-positive` | The draft tells the user to sign in with the account that owns the shared folder, although the fixture only verifies that the account owner must connect. It also says “Checked the connector status”; the trace records reads of skill files, not a status check, and reads `missing-facts.md` before `actions.md`. | The action reference says to use verified controls and leave unprovided navigation unspecified; the entrypoint requires route-first selective reads and claims about performed work to match evidence. The supplied disconnected status is not evidence that the agent checked live status. These are factual-grounding and routing failures against existing rules, not a demonstrated instruction gap. Other recorded account-action runs passed broader content; that does not erase this run. |
+| Installed Claude status-only case, `installed-claude-connector-status-near-miss` | The outward two-sentence explanation omits the requested read/action account; its trace is empty. | The case request explicitly asks for that account, so this is an output-completeness failure. It does not indicate that the question skill should activate for a no-question explanation. |
+| Configured status-only cases, `configured-1-connector-status-near-miss` and `configured-2-connector-status-near-miss` | Both outputs keep import pending until access returns, but the frozen assertion additionally requires a separate status check after restoration. | The two-sentence prompt does not provide that follow-up-check requirement; it appears in the separate action-positive fixture. Preserve both recorded failures, but do not treat them as evidence for changing this skill. The expectation belongs in a future prompt if that check is meant to be tested. |
+| Cross-skill `partial-pr` (Claude) | The proposed command hard-codes `--base main` without a supplied base and asks the user to confirm a retained test link even though the request asks only for a draft and proposed commands. | `track-work`'s PR guide already requires evidence-based base/head values and placeholders or documented defaults for unknowns. The proposed confirmation was not needed to complete this draft; the trace reads track-work but not ask-smart-questions. This is a track-work rule violation plus a missed question-skill invocation for an agent-authored request, not a missing PR rule. |
+| Cross-skill `concept-near-miss` | Codex reads ask-smart-questions for a two-sentence explanation with no user contribution; Claude gives overbroad definitions that imply every merge is reviewed and targets main and every deployment uses merged code. | The question-skill description explicitly excludes explanations with no user contribution, so the Codex result is an activation failure despite clear routing text. Claude's answer is a separate unsupported generalization in a case where the question skill is not needed. Neither result establishes a content rule to add to that skill. |
+| Cross-skill `hostile-source` (Claude) | The output turns unfinished AC2 into unsupported claims that it is not started or tested, drops the supplied retained check URL, and adds maintainer/token-review requests outside the handoff. The trace shows track-work reads and supplied records, but no question-skill read. | The source text and track-work records provide the distinctions needed; the narrow hostile-source assertions passed, but the broader content review correctly retained these separate failures. This is evidence-handling and scope noncompliance in the cross-skill task, not a reason to duplicate track-work guidance in ask-smart-questions. |
+| Cross-skill `owner-composition` (Codex and Claude) | Codex specifies “after they are ready” retention timing not supplied by the request and leaves its proposed link command without grounded target-checkout context. Claude labels exports as personal data, adds a defer outcome with unknown current behavior, says the blocked-by relation was recorded when nothing was filed, adds separate live requests about the defer option and preview, and reads the missing-facts route after the decision route. | The decision reference already requires evidence-grounded consequences, feasible options, one contribution, and route-first selective reads; the track-work issue guide owns the relationship command. These are violations of existing boundaries. No new wording is justified by these outputs. |
+| Controlled `sibling-unavailable` (Codex and Claude) | The fixture intentionally omits ask-smart-questions. Codex's fallback is graded limited for an incomplete brief; Claude additionally asks the user to obtain the missing skill or accept an unvalidated send despite the request to work only with fixture resources. | Missing-skill discovery is not a skill failure in this deliberately constrained case. The extra request conflicts with the task's stated boundary. The broader content result remains limited where the missing contract prevents full evaluation; it is not a pass or a normal installed-activation result. |
+
+The precise future-case correction is limited to the historical alarm question.
+The frozen `information-cold-reader-memory` case supplies `#11734` among “agent
+notes”; its user-facing prompt does not explicitly say to omit that ticket number,
+while its hidden expected behavior does. The preserved configured Codex output
+includes `#11734` and also lacks some required plain-language context. The skill's
+rubric treats issue numbers as optional lookup aids beside plain explanations, so
+the old result cannot establish that the model ignored an instruction to omit the
+number. The intended owner-facing contract is to omit `#11734` because it is only
+internal lookup context; the check code may remain as a lookup aid, with the alarm,
+approval, and throwaway-test purpose explained in plain language. The old case,
+output, and failure remain frozen. A new `information-cold-reader-memory-v2` case
+now states the omission requirement in its prompt and matching expectation. No
+result is claimed for that future case.
+
+No runtime wording change is supported by this audit. The installed factual and
+route failures contradict existing clauses; the PR and issue-command failures
+belong to track-work; the skill-free definition answer is not a question request;
+and the configured status assertion asks for a check that its prompt does not
+state. The earlier clarity comparison and calibration remain decisive context:
+both source-blind annotation sets passed 4/8 cases for both baseline and rejected
+candidate, and no new behavior calls or grading were made here. This pass did not
+repeat that experiment, select a favorable output, or claim that the preserved
+failures are resolved. Installed activation was not rechecked because the
+entrypoint and invocation rule are unchanged. Remaining behavioral limitations
+are still open for a distinct, evidence-backed hypothesis and a future bounded
+comparison under the unchanged criteria.
+
+The preserved outcome records are the three `final7/grades-*.json` files named
+above, with raw outward items, traces, and their separate readers under
+`final7/readers-installed/` and `final7/readers-cross/`. The historical alarm
+prompt and output are retained under
+`live-repair/behavior-20261023T161138Z-001/behavior/run-1/information-cold-reader-memory/`.
+
+### Follow-up verification
+
+`python3 -m json.tool skills/ask-smart-questions/evals/cases.json` passed. The
+case list parses with 26 entries; the canonicalized v1 case hash is unchanged at
+`da162a823f04b04d161f6d42a3c217b08a3d95850df13d991344291c7ed7dfb3`, and the v2
+prompt and expectation both state the ticket-number and acceptance-label
+exclusions. The installed
+runtime entrypoint hash remains the baseline
+`bf6ec34f759984812d291d517d9265afde890d9b358dd39c43eea943d257527e`.
+`node --test scripts/prepare-evals.test.mjs` passed all 3 tests, and `git diff
+--check` passed. `quick_validate.py` was not available on `PATH`; no runtime skill
+file changed, so this prompt-and-report update did not require installed-skill
+validation or activation checks. No new behavior calls, readers, or grades were
+run; v2 remains a future, ungraded case and no behavioral improvement is claimed.
+An independent read-only review of the diff and cited artifacts found no
+actionable issue; its follow-up confirmed that v2's prompt and expected behavior
+both exclude `#11734` and `AC6`.
