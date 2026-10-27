@@ -63,6 +63,7 @@ These are global defaults for every coding agent that loads this file — Codex 
 
 ## Communication
 
+* For agent-to-agent messages, follow the `agent-communication` skill's ordinary-message contract so both ends are unambiguous and the recipient has a usable reply route. Resolve the skill through the available inventory or installed locations; it owns the identity, routing, privacy and authority details. This applies to messages between agents, not ordinary user-facing prose.
 * Be honest, concise, specific, and action-oriented.
 * State what changed, why it changed, and how it was verified.
 * Include exact commands run and their outcomes when reporting verification.
