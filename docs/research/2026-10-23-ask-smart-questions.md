@@ -725,6 +725,26 @@ the individual artifacts and distinguish narrow smoke assertions from broader
 content grades. No historical grade, rubric threshold, fixture, output, or reader
 result was changed.
 
+The evidence separates several cause classes. In installed decision/action cases,
+the traces show the question skill was read and the output contradicts explicit
+route, feasibility, or evidence clauses; this establishes noncompliance, not the
+model's internal reason. Command-target and handoff defects are covered by
+track-work guidance and are cross-skill execution failures. The configured
+status-only check and the alarm-number omission are prompt/expectation alignment
+problems: their hidden expectations were not fully stated in the executing prompt.
+No historical grade or threshold was revised. The alarm case still has independent
+plain-language/background failures, so identifying its hidden omission condition
+does not turn its recorded failure into a pass. No other grader misapplication is
+established by this audit.
+
+One other-instruction interaction remains unresolved. `engineering.md` requires a
+top-level `Done`/`Next`/`Then` footer when work is pending, and these blocks appear
+in several drafts that also add current-user requests around an artifact meant only
+to be drafted. The preserved outputs show co-occurrence, not causation; no matched
+comparison isolated that footer. I therefore leave the shared footer rule unchanged
+and do not attribute the extra requests to it. Whether the footer contributes to
+those requests remains an open hypothesis for any future bounded comparison.
+
 | Preserved evidence | Observed failure | Cause and disposition |
 | --- | --- | --- |
 | Installed Claude owner-preference cases, `smoke-claude-owner-preference` and `installed-claude-owner-preference` | The drafts add a defer outcome while saying the current behavior is unknown, and one adds an unrestricted “your own rule” outcome. Their hold/next-step text does not consistently resolve those replies. Both traces also show an unnecessary `missing-facts.md` read after selecting Decision needed. | The decision reference already requires complete, feasible selectable outcomes, sends unverified variants to further investigation, and allows defer/no-change only when viable. The entrypoint says to choose the first route before reading only that reference. This is observed noncompliance with existing skill rules; adding equivalent prohibitions is not supported. |
