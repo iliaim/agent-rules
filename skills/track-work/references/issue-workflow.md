@@ -130,12 +130,12 @@ one `Related: #N` line.
 - **The issue description is the current work truth.** Edit it when understanding changes (root cause found,
   criterion refined) so a cold reader gets the current state from one short text. Re-read it right
   before you edit (`gh issue view N`), then `gh issue edit N --body-file <file>` — two writers editing
-  from stale copies overwrite each other. GitHub keeps every earlier version.
+  from stale copies overwrite each other. GitHub timestamps the update and keeps earlier versions.
 - **Comments are the log**, dated by GitHub, never edited afterwards.
-- **Status must not be inferred from unrelated signals.** Do not maintain a free-text `Status:` line;
-  use GitHub's native/project status field when available, with separate owner, dependency, priority
-  and verification signals. Distinguish at least implementation, deployed, verifying, complete and
-  failed when the workflow needs those states.
+- **Status must not be inferred from unrelated signals.** Use the repository's existing native/project
+  status field when available, with separate owner, dependency, priority and verification signals. Do
+  not add a status field or taxonomy. Without one, keep the optional `Working` section to concise
+  current progress and next action; do not maintain a free-text `Status:` line.
 - **No duplicate report files.** Plans, findings and summaries belong in the issue unless the result is
   reusable operational knowledge, an ADR, a runbook, or a versioned research artifact; then create the
   canonical document and link it from the issue.
@@ -148,7 +148,7 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
 
 ## Working an issue
 
-- **Claim before you start:** `claim N` (use `--as "<session name>"` for a readable display name and
+- **Claim before the first edit:** `claim N` (use `--as "<session name>"` for a readable display name and
   `--owner-file <file>` to distinguish chats sharing a checkout). Exit 4 means another agent holds the claim; do not continue. Re-claiming your own issue
   is fine; `handoff` ends a claim. Claims are bounded concurrency checks, not locks. Read
   [Helper audits and reconciliation](helper-audits.md) for stale takeover, post-write
@@ -164,12 +164,18 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
   metadata requires explicit ownership reconciliation and a `log N handoff` release, or the existing
   documented stale/idle takeover. Invalid or conflicting owner records require reconciliation and
   handoff before any claim write. No provider cache is read.
+- Before an issue-backed implementation edit, follow the entrypoint's [announcement rule](../SKILL.md#announce-before-editing).
+  Put scope, approach and next action in the optional `Working` section. The claim supplies only the
+  executor identity and timestamp fields it actually records; include any missing provider/session/host
+  details in `Working` or use the existing `--owner-file` option. Record a separate accountable owner
+  only when different from the executor.
 - **Log milestones only** with `log N <event> "<text>"`:
   - `finding` — something that changes the understanding (and update the description to match);
   - `handoff` — you are stopping: where you stopped, what's next, any uncommitted changes;
   - `verified` — one line per criterion: `AC1 ✔ scenario/result/context <link>`;
   - `blocked` — only for blockers outside GitHub (a third party, an owner action).
-  No "still working" updates: long threads make issues harder for the next agent to use.
+  No heartbeat, percentage, or unchanged "still working" updates: long threads make issues harder for
+  the next agent to use. Keep current progress and next action in `Working` when they change materially.
 - **Keep the PR's scope and issue linkage current:** follow
   [Pull requests and issues](pull-requests.md). A merged PR is an implementation fact;
   verify each applicable criterion before recording completion.

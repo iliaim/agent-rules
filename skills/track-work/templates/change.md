@@ -12,6 +12,10 @@ required: ["Objective", "Proposed change", "Success criteria", "Acceptance crite
 ## Proposed change
 <what changes for users or operators — not how to build it>
 
+## Working (omit facts already in the claim or linked work record)
+Executor: <exposed provider/session/host fields missing from the claim; name an accountable owner only if different>
+Approach / progress / next action: <one short current note; no approval, clock wait or heartbeat>
+
 ## Success criteria
 <target or explicit decision rule, evidence source, observation window and when it will be checked. A check that depends materially on production data/configuration, migrations, external services, traffic, performance or monitoring gets its own `new verify --parent <this issue>` child with a Check when, target version, pass/fail/inconclusive rule and failure route>
 
