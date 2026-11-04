@@ -3267,6 +3267,41 @@ test('close: reconciles done and not-planned closures after the final close appl
   }
 });
 
+test('close: reconciliation rejects typed issues whose acceptance criteria disappeared', async () => {
+  for (const kind of ['bug', 'change', 'task']) {
+    const comments = [
+      { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/1' },
+      { body: 'Log · verified: AC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/2' },
+    ];
+    let issueReads = 0;
+    const { deps, stdout } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === 'repos/' + REPO + '/issues/7', () => {
+        const open = issueReads++ === 0;
+        return okJson({
+          state: open ? 'open' : 'closed', title: 'Track outcome', labels: [{ name: 'type:' + kind }],
+          body: open ? CLOSE_BODY : '## Objective\nThe original acceptance contract was removed.\n',
+          closed_at: '2026-09-25T12:02:00Z',
+          events_url: 'https://api.github.com/repos/' + REPO + '/issues/7/timeline',
+        });
+      }],
+      [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+      [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+        comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:01:00Z' });
+        return { status: 0, stdout: 'https://x/closure\n', stderr: '' };
+      }],
+      [(a) => isCmd(a, 'issue', 'close'), { status: 1, stdout: '', stderr: 'connection reset' }],
+      zeroBacklog,
+    ]) });
+    const args = ['close', '7', '--done', 'shipped the fix', '--repo', REPO];
+    assert.equal(await run(args, deps), EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+    const writes = deps.gh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length;
+    assert.equal(await run(args, deps), EXIT_CODES.INCOMPLETE, kind);
+    assert.match(stdout.text(), /no parseable acceptance criteria/);
+    assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, writes);
+  }
+});
+
 test('close: retry after a partial write does not duplicate the closure comment', async () => {
   const comments = [
     { body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://github.com/acme/widgets/issues/1' },

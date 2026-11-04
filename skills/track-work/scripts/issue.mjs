@@ -2267,6 +2267,16 @@ function cmdClose(args, flags, deps) {
       let missingACs = [];
       if (flags.done !== undefined) {
         const { numbers: requiredACs, malformed: malformedACs } = parseAcceptanceCriteria(issue.body || '');
+        const sections = parseSections(issue.body || '');
+        const expectsAcceptanceCriteria = !/^(?:Verify|Decide|Investigate):\s+/i.test(issue.title || '')
+          && (sections['Acceptance criteria'] !== undefined
+            || ['type:bug', 'type:change', 'type:task'].some((label) => hasLabel(issue, label)));
+        if (expectsAcceptanceCriteria && !requiredACs.size && !malformedACs.length) {
+          print(deps.stdout, msg('the issue has no parseable acceptance criteria',
+            'an existing closure marker cannot replace its acceptance contract',
+            'restore the acceptance criteria before reconciling closure'));
+          return EXIT_CODES.INCOMPLETE;
+        }
         if (malformedACs.length) {
           print(deps.stdout, msg('the issue has malformed acceptance criteria', malformedACs.join('; '), 'repair the acceptance criteria before reconciling closure'));
           return EXIT_CODES.INCOMPLETE;
