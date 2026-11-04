@@ -13,7 +13,11 @@ required: ["Objective", "Acceptance criteria", "Verification"]
 <relevant requirements, files, decision records, runbooks and earlier PR links. Native --parent and --blocked-by hold hierarchy/dependencies; cite a parent here only as a substantive requirements source>
 
 ## Steps
-1. <optional when obvious; required when order matters>
+- [ ] 1. <optional when obvious; required when order matters; tick when complete>
+
+## Working (omit facts already in the claim or linked work record)
+Executor: <exposed provider/session/host fields missing from the claim; name an accountable owner only if different>
+Approach / progress / next action: <one short current note; no approval, clock wait or heartbeat>
 
 ## Acceptance criteria
 - [ ] AC1: <one atomic observable claim with material input/scope and a pass rule; use plain prose or Given/When/Then>.

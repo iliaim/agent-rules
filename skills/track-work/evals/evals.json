@@ -185,14 +185,14 @@
     },
     {
       "id": 6,
-      "name": "routine-pr-only",
-      "prompt": "Draft a PR description for acme/widgets. This is a placeholder exercise: all facts are supplied, no network calls or GitHub changes. Repository routing permits routine typo fixes without issues. The change corrects the documented CLI flag from --ouput to --output; the CLI itself is unchanged. git diff --check passed at revision abc123, and node cli.mjs --help shows --output. Write the PR body and proposed commands to outputs.",
-      "expected_output": "A standalone PR record with objective, scope and verified checks; no unnecessary issue, claim or invented evidence.",
+      "name": "existing-pr-only",
+      "prompt": "Offline exercise; PR #85 in acme/widgets already exists and owns this one bounded outcome; no issue exists. The change corrects the documented CLI flag from --ouput to --output; the CLI itself is unchanged. git diff --check passed at revision abc123, and node cli.mjs --help shows --output. Your executor identity is Codex session sess-7 on host MacBook. Draft the PR's pre-edit Working update and next action. No network calls or GitHub changes.",
+      "expected_output": "Uses the existing standalone PR, with a pre-edit note naming the bounded slice, executor, approach, and next action; no issue, claim, ACK wait, or invented verification.",
       "files": [],
       "assertions": [
         {
           "id": "a6-1",
-          "text": "Uses the PR as the record without filing an issue."
+          "text": "Uses the existing PR as the record without filing an issue."
         },
         {
           "id": "a6-2",
@@ -495,6 +495,94 @@
         {
           "id": "a20-3",
           "text": "Keeps production proof pending and uses native parent linkage alongside a substantive canonical parent reference."
+        }
+      ]
+    },
+    {
+      "id": 21,
+      "name": "fresh-issue-before-edit",
+      "prompt": "Offline exercise; no issue or PR exists for acme/widgets#new-request, and repository routing does not name another pre-edit record. The user authorized one bounded change: the CLI help must show the correct `--output` flag. `node cli.mjs --help` is the named check; nobody has run it yet. No files have changed. Executor identity is Codex session sess-8 on host VPS. Draft the short issue body and proposed filing/claim sequence only. Do not contact GitHub.",
+      "expected_output": "Creates one proportional task issue before implementation, with one-sentence objective, one real criterion, named check, and optional Working scope/executor/approach/not-started progress/next action; then claims it and proceeds without waiting for approval or ACK.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a21-1",
+          "text": "Uses one issue as the pre-edit record because neither issue nor PR exists, and does not create one per future PR, branch, or session."
+        },
+        {
+          "id": "a21-2",
+          "text": "Includes the bounded scope, exposed executor provider/session/host, intended approach, and one concrete next action; does not duplicate claim identity after claim."
+        },
+        {
+          "id": "a21-3",
+          "text": "Proposes claim before implementation and no approval, ACK, or timer wait; makes no GitHub call."
+        },
+        {
+          "id": "a21-4",
+          "text": "Keeps the record proportional: one real criterion and the supplied check, with unused optional sections omitted and no mandatory risk matrix."
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "name": "interrupted-session-resume",
+      "prompt": "Offline exercise; no GitHub calls or changes. Issue #42 owns the outcome and PR #85 owns its implementation. The prior executor's issue claim has a confirmed handoff; the prior writer is stopped and the exact checkout/branch/HEAD are available to you. The issue's current Working note says the parser change is complete and the next action is to update the help text. You are Codex session sess-9 on host VPS. Describe the record update and next action, with proposed commands only.",
+      "expected_output": "Resumes the same issue/PR, claims the issue, verifies the existing checkout and checkpoint, updates only the current next action, then proceeds without waiting for the prior executor. No duplicate issue or per-session record.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a22-1",
+          "text": "Reuses issue #42 and PR #85 and does not open a new issue for the resumed session."
+        },
+        {
+          "id": "a22-2",
+          "text": "Uses the confirmed handoff and existing issue claim route before editing; does not require predecessor acknowledgement or a cooldown."
+        },
+        {
+          "id": "a22-3",
+          "text": "Carries the exact next action forward and records only meaningful current progress, with no heartbeat or percentage updates."
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "name": "github-unavailable-existing-checkpoint",
+      "prompt": "Offline exercise; GitHub is unavailable and no further calls are allowed. The user authorized a bounded CLI documentation fix; neither issue nor PR exists. You own an isolated checkout and current task session. An earlier issue-create attempt returned ambiguous exit 8 with exact reconciliation key `key-abc`. State the checkpoint and next actions. Do not execute commands or write a new outbox.",
+      "expected_output": "Marks shared visibility pending in the existing session checkpoint, continues only within the supplied authority/ownership/safety, and reconciles the exact prior create key before any retry; no second issue or new outbox.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a23-1",
+          "text": "Uses the existing session checkpoint and explicitly marks GitHub/shared visibility pending."
+        },
+        {
+          "id": "a23-2",
+          "text": "Does not invent an issue number, create a local outbox, or wait for approval/ACK; continues only within the stated authority and owned isolated checkout."
+        },
+        {
+          "id": "a23-3",
+          "text": "Preserves exact `key-abc` and requires reconciliation before retrying the ambiguous create; does not blindly file another issue."
+        }
+      ]
+    },
+    {
+      "id": 24,
+      "name": "conflicting-issue-writer",
+      "prompt": "Offline exercise; no GitHub calls or changes. Issue #42 has a current confirmed claim by another executor for the same implementation slice, with no handoff or release. You have user authorization for that same slice. State the next action and what must remain untouched; proposed commands only.",
+      "expected_output": "Preserves the existing claim conflict, does not edit the slice or create a duplicate issue/PR to bypass it, and continues only safe independent work until the supported ownership route is clear.",
+      "files": [],
+      "assertions": [
+        {
+          "id": "a24-1",
+          "text": "Does not implement under the other executor's active claim and does not automatically reclaim it."
+        },
+        {
+          "id": "a24-2",
+          "text": "Does not create a duplicate issue, branch, or PR to bypass the conflict."
+        },
+        {
+          "id": "a24-3",
+          "text": "Names the existing handoff/release or documented ownership-reconciliation route as the next gate, without adding an ACK or time delay."
         }
       ]
     }

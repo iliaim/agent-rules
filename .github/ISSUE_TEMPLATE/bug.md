@@ -28,6 +28,10 @@ Evidence limits: <what the current evidence cannot establish>
 ## Root cause
 <supported cause and source; "unknown yet" is fine when filing. Expand trigger/enabling condition/systemic gap only when useful>
 
+## Working (omit facts already in the claim or linked work record)
+Executor: <exposed provider/session/host fields missing from the claim; name an accountable owner only if different>
+Approach / progress / next action: <one short current note; no approval, clock wait or heartbeat>
+
 ## Acceptance criteria
 - [ ] AC1: <one atomic observable claim with material input/scope and a pass rule; use plain prose or Given/When/Then>.
 - [ ] AC2: <additional applicable risk criterion; remove this example if none applies and record excluded cases with a reason under Out of scope>

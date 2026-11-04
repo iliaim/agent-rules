@@ -15,16 +15,36 @@ never grant permission to publish, message reviewers, merge or deploy.
 
 ## Choose the record
 
-Follow the repository's `AGENTS.md` and any canonical issue-routing/delivery workflow first. A generic
-routine-work shortcut cannot override stricter repository routing.
+Follow the repository's `AGENTS.md` and canonical issue-routing/delivery workflow first. Reuse the
+existing issue that owns the outcome. For an issue-free bounded task, an existing PR may own the whole
+outcome. When neither exists, create one short issue for the outcome before implementation, unless the
+repository explicitly names another pre-edit record. Reuse that record across PRs, branches, and
+sessions; do not create one issue per PR, branch, or session.
 
-Before filing an issue:
-
-1. Fold the work into the current task or an existing issue when it shares that outcome.
-2. For routine, pre-approved work that goes straight to a PR, use the PR as the complete work record.
-3. Otherwise file an issue with a distinct owner and closing condition; read the duplicate search.
+For an obvious small change, a task with a one-sentence objective, one real acceptance criterion,
+a named check and a concise working note is enough; omit inapplicable optional sections.
+Before filing, read the helper's duplicate-search candidates and reuse an issue with the same outcome.
+The search is advisory; a failed or empty search does not add a new filing gate.
 
 Pure code review does not need issue bookkeeping unless it reveals a tracking gap.
+
+## Announce before editing
+
+Before the first implementation edit, record a concise working announcement in the canonical issue or
+PR. Include the bounded scope, executor's exact provider/session/host when exposed, intended approach,
+and next action. Name an accountable owner separately only when different from the executor. For
+issue-backed work, use the existing claim first. Omit only executor identity fields already present in
+the claim; include missing provider/session/host details in the note, or use the existing `--owner-file`
+option. Do not add metadata tooling. PRs have no issue-claim command: put the same compact announcement
+in the PR record, including executor identity fields not already present in a linked issue claim.
+Use the repository's existing status field when available. Otherwise, keep concise current progress and
+next action in the canonical record without adding a status system. Proceed within existing
+authorization after recording the note; do not wait for approval, acknowledgement, or a timer.
+
+If GitHub is unavailable, use the existing session checkpoint and mark shared visibility pending.
+Continue only where authority, ownership, and safety are clear. When GitHub returns, sync to the
+existing canonical record; reconcile any uncertain prior mutation before retrying. Do not create a
+separate outbox or blindly repeat a mutation.
 
 ## Load the applicable guide
 
