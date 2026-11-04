@@ -1046,6 +1046,55 @@ function parseAcceptanceCriteria(body) {
   return { numbers: set, malformed };
 }
 
+function parseAcceptanceDecisions(body, requiredACs) {
+  const content = parseSections(body)['Acceptance decisions'];
+  const decisions = new Map();
+  const malformed = [];
+  if (content === undefined) return { decisions, malformed };
+  for (const rawLine of content.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = line.match(/^- AC(\d+):\s*(changed|dropped)\s*[—–-]\s*(.+)$/i);
+    if (!match) {
+      malformed.push(line);
+      continue;
+    }
+    const [, ac, disposition, decision] = match;
+    if (!requiredACs.has(ac)) {
+      malformed.push(`unknown AC${ac}`);
+      continue;
+    }
+    if (decisions.has(ac)) {
+      malformed.push(`duplicate AC${ac}`);
+      continue;
+    }
+    if (isEmptyOrPlaceholder(decision)) {
+      malformed.push(`AC${ac} has no owner decision`);
+      continue;
+    }
+    decisions.set(ac, { disposition: disposition.toLowerCase(), decision: decision.trim() });
+  }
+  return { decisions, malformed };
+}
+
+function resolveAcceptanceDecisions(body, repo, issueNumber, requiredACs, deps, request = deps.gh) {
+  const parsed = parseAcceptanceDecisions(body, requiredACs);
+  if (parsed.malformed.length) {
+    return { ok: false, reason: parsed.malformed.join('; ') };
+  }
+  if (!parsed.decisions.size) return { ok: true, decisions: parsed.decisions, answer: null };
+
+  const answer = String((String(body || '').match(/^Answer:\s*(.+)$/im) || [])[1] || '').trim();
+  if (!answer || isEmptyOrPlaceholder(answer)) {
+    return { ok: false, reason: 'an Acceptance decisions section requires an Answer pointer' };
+  }
+  const pointer = validateIssuePointers(repo, issueNumber, answer, deps, request);
+  if (!pointer.ok) {
+    return { ok: false, reason: `the Answer pointer is not resolvable (${pointer.reason})` };
+  }
+  return { ok: true, decisions: parsed.decisions, answer };
+}
+
 function evidenceContextWords(line) {
   return String(line)
     .replace(/^.*?AC\d+\s*✔/i, ' ')
@@ -2215,10 +2264,34 @@ function cmdClose(args, flags, deps) {
     const currentEpochComments = evidenceAfterEpoch(parsedComments.value, reopen.time, Date.parse(issue.closed_at));
     const latestClosure = latestClosureForFlags(currentEpochComments, flags);
     if (latestClosure && closureCommentMatches(latestClosure, flags, closureKey, repo, n)) {
-      if (flags['deferred-to'] !== undefined) {
-        const { numbers: requiredACs } = parseAcceptanceCriteria(issue.body || '');
+      let missingACs = [];
+      if (flags.done !== undefined) {
+        const { numbers: requiredACs, malformed: malformedACs } = parseAcceptanceCriteria(issue.body || '');
+        if (malformedACs.length) {
+          print(deps.stdout, msg('the issue has malformed acceptance criteria', malformedACs.join('; '), 'repair the acceptance criteria before reconciling closure'));
+          return EXIT_CODES.INCOMPLETE;
+        }
+        const decisions = resolveAcceptanceDecisions(issue.body || '', repo, n, requiredACs, deps);
+        if (!decisions.ok) {
+          print(deps.stdout, msg('the acceptance decision record is incomplete', decisions.reason,
+            'under `Acceptance decisions`, use `- ACn: changed — <decision>` or `- ACn: dropped — <decision>`, then point `Answer:` at the owner decision'));
+          return EXIT_CODES.INCOMPLETE;
+        }
         const { verifiedACs } = extractVerifiedEvidence(currentEpochComments);
-        const missingACs = [...requiredACs].filter((ac) => !verifiedACs.has(ac));
+        missingACs = [...requiredACs].filter((ac) => !verifiedACs.has(ac) && !decisions.decisions.has(ac));
+        if (missingACs.length && flags['deferred-to'] === undefined) {
+          print(deps.stdout, msg(`AC${missingACs[0]} has no verified evidence linked`,
+            `the existing closure does not dispose of every open criterion (${missingACs.map((ac) => 'AC' + ac).join(', ')})`,
+            'collect current-epoch evidence or transfer each remaining criterion to a valid Verify issue'));
+          return EXIT_CODES.INCOMPLETE;
+        }
+      }
+      if (flags['deferred-to'] !== undefined) {
+        if (flags.done === undefined) {
+          const { numbers: requiredACs } = parseAcceptanceCriteria(issue.body || '');
+          const { verifiedACs } = extractVerifiedEvidence(currentEpochComments);
+          missingACs = [...requiredACs].filter((ac) => !verifiedACs.has(ac));
+        }
         const deferredResult = deps.gh(['api', `repos/${repo}/issues/${flags['deferred-to']}`]);
         if (!processSucceeded(deferredResult)) {
           reportGhFailure(deps, ['api', `repos/${repo}/issues/${flags['deferred-to']}`], deferredResult);
@@ -2345,19 +2418,13 @@ function cmdClose(args, flags, deps) {
       print(deps.stdout, `Warning: evidence wording reads as unfinished — accepted on its pass marker and link (${positiveEvidenceProblem(warning)}): ${warning}`);
     }
 
-    // A stated owner decision (an `Answer:` line pointing at the owner's comment or a decision
-    // record) accepts the work without rewriting the acceptance criteria.
-    const ownerAnswer = isDecisionIssue ? '' : ((issue.body || '').match(/^Answer:\s*(.+)$/im)?.[1] || '').trim();
-    const ownerDecision = ownerAnswer !== '' && !isEmptyOrPlaceholder(ownerAnswer)
-      && hasExternalDurablePointer(ownerAnswer, n, repo) && validateIssuePointers(repo, n, ownerAnswer, deps).ok
-      ? ownerAnswer : null;
-    const missingACs = ownerDecision ? [] : [...requiredACs].filter((ac) => !verifiedACs.has(ac));
-    if (ownerDecision) {
-      const unproven = [...requiredACs].filter((ac) => !verifiedACs.has(ac));
-      if (unproven.length) {
-        print(deps.stdout, `Warning: ${unproven.map((ac) => 'AC' + ac).join(', ')} have no verified evidence; accepted on the owner decision in Answer: ${ownerDecision}`);
-      }
+    const acceptanceDecisions = resolveAcceptanceDecisions(issue.body || '', repo, n, requiredACs, deps);
+    if (!acceptanceDecisions.ok) {
+      print(deps.stdout, msg('the acceptance decision record is incomplete', acceptanceDecisions.reason,
+        'under `Acceptance decisions`, use `- ACn: changed — <decision>` or `- ACn: dropped — <decision>`, then point `Answer:` at the owner decision'));
+      return EXIT_CODES.INCOMPLETE;
     }
+    const missingACs = [...requiredACs].filter((ac) => !verifiedACs.has(ac) && !acceptanceDecisions.decisions.has(ac));
     if (flags['deferred-to'] !== undefined) {
       if (!missingACs.length && !hasSuccessSection) {
         print(deps.stdout, msg(
@@ -2456,9 +2523,11 @@ function cmdClose(args, flags, deps) {
     }
 
     const evidenceUrls = verifiedComments.map((c) => c.html_url);
-    if (ownerDecision && [...requiredACs].some((ac) => !verifiedACs.has(ac))) evidenceUrls.push(`owner decision ${(ownerDecision.match(/https?:\/\/\S+|#\d+\b/g) || []).join(' ')}`);
     const evidenceLine = evidenceUrls.length ? evidenceUrls.join(', ') : 'none recorded';
     let closingBody = `Done: ${flags.done}\nEvidence: ${evidenceLine}\nClosure key: ${closureKey}`;
+    for (const [ac, decision] of acceptanceDecisions.decisions) {
+      closingBody += `\nDisposition: AC${ac} ${decision.disposition} — ${decision.decision}; Answer: ${acceptanceDecisions.answer}`;
+    }
     if (flags.success) closingBody += `\nSuccess check: ${flags.success}`;
     if (flags['deferred-to'] !== undefined) closingBody += `\nVerification deferred to #${flags['deferred-to']}`;
     const latestClosure = latestClosureForFlags(evidenceComments, flags);
@@ -2681,6 +2750,7 @@ function cmdReport(args, flags, deps) {
       && (sections['Acceptance criteria'] !== undefined
         || ['type:bug', 'type:change', 'type:task'].some((label) => hasLabel(issue, label)));
     let contractGaps;
+    let acceptanceDecisions = new Map();
     if (/^Decide:\s+/i.test(issue.title || '')) {
       const answer = (issue.body || '').match(/^Answer:\s*(.+)$/im)?.[1] || '';
       const answerPointer = answer && hasExternalDurablePointer(answer, issue.number, repo)
@@ -2692,6 +2762,14 @@ function cmdReport(args, flags, deps) {
       contractGaps = ['Findings', 'Recommendation', 'Follow-ups'].filter((heading) => isEmptyOrPlaceholder(sections[heading]));
     } else {
       contractGaps = [];
+      const decisions = resolveAcceptanceDecisions(issue.body || '', repo, issue.number, requiredACs,
+        { gh: callGh }, callGh);
+      if (decisions.ok) {
+        acceptanceDecisions = decisions.decisions;
+      } else {
+        contractGaps = ['acceptance decision'];
+        if (/\((?:unavailable|invalid)\)/.test(decisions.reason)) truncated.add('closed-as-done review');
+      }
     }
     const criteriaGap = malformedACs.length
       ? ['acceptance criteria format', ...contractGaps]
@@ -2724,7 +2802,7 @@ function cmdReport(args, flags, deps) {
     }
     const missing = criteriaGap.length
       ? criteriaGap
-      : [...requiredACs].filter((ac) => !verifiedACs.has(ac));
+      : [...requiredACs].filter((ac) => !verifiedACs.has(ac) && !acceptanceDecisions.has(ac));
     const issueGap = missing.length ? { number: issue.number, missing: [...missing] } : null;
     let deferredTransferValid = false;
 
