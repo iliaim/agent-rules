@@ -1076,16 +1076,59 @@ test('close --done: a blocked-sounding observation warns, while a missing AC sti
   assert.doesNotMatch(stdout.text(), /AC1 has no verified evidence linked/);
 });
 
-test('close --done: an Answer line pointing at the owner decision accepts unproven ACs, with a warning', async () => {
+test('close --done: an Answer line alone does not accept unproven ACs', async () => {
   const { deps, stdout } = closeDeps({
-    issueBody: `Answer: see TODO list in #99\n\n${CLOSE_BODY}`,
+    issueBody: `Answer: owner decision recorded in #99\n\n${CLOSE_BODY}`,
     comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
   });
-  assert.equal(await run(['close', '7', '--done', 'shipped per the owner decision', '--repo', REPO], deps), EXIT_CODES.OK);
-  assert.match(stdout.text(), /Warning: AC2 have no verified evidence; accepted on the owner decision in Answer: see TODO list in #99/);
-  const closing = deps.gh.calls.find((a) => isCmd(a, 'issue', 'comment'));
-  assert.match(closing[closing.indexOf('--body') + 1], /\nEvidence: https:\/\/x\/c\/1, owner decision #99\n/);
-  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
+  assert.equal(await run(['close', '7', '--done', 'shipped per the owner decision', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /AC2 has no verified evidence linked/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
+});
+
+test('close --done: changed and dropped AC decisions are separate from verified evidence', async (t) => {
+  for (const disposition of ['changed', 'dropped']) {
+    await t.test(disposition, async () => {
+      const decision = disposition === 'changed'
+        ? 'owner revised the criterion to require a configurable threshold'
+        : 'owner decided this criterion is no longer required';
+      const answer = 'owner decision recorded in #99';
+      const issueBody = `Answer: ${answer}\n\n## Acceptance decisions\n- AC2: ${disposition} — ${decision}.\n\n${CLOSE_BODY}`;
+      const { deps } = closeDeps({
+        issueBody,
+        comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+      });
+      assert.equal(await run(['close', '7', '--done', 'closed with owner disposition', '--repo', REPO], deps), EXIT_CODES.OK);
+      const closing = deps.gh.calls.find((a) => isCmd(a, 'issue', 'comment'));
+      const body = closing[closing.indexOf('--body') + 1];
+      assert.match(body, /\nEvidence: https:\/\/x\/c\/1\n/);
+      assert.ok(body.includes(`Disposition: AC2 ${disposition} — ${decision}.; Answer: ${answer}`));
+      assert.doesNotMatch(body.match(/^Evidence:.*$/m)?.[0] || '', /owner decision/);
+      assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
+    });
+  }
+});
+
+test('close --done: a disposition does not excuse an untouched unproved AC', async () => {
+  const issueBody = `Answer: owner decision recorded in #99\n\n## Acceptance decisions\n- AC2: dropped — owner decided this criterion is no longer required.\n\n${CLOSE_BODY}`;
+  const { deps, stdout } = closeDeps({ issueBody, comments: [] });
+  assert.equal(await run(['close', '7', '--done', 'closed with owner disposition', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /AC1 has no verified evidence linked/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
+});
+
+test('close --done: an acceptance disposition requires a resolvable Answer pointer', async () => {
+  const issueBody = `Answer: owner decision in #12345\n\n## Acceptance decisions\n- AC2: dropped — owner decided this criterion is no longer required.\n\n${CLOSE_BODY}`;
+  const { deps, stdout } = closeDeps({
+    issueBody,
+    comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const base = deps.gh;
+  deps.gh = (args, options) => (args[1] === `repos/${REPO}/issues/12345` ? { status: 1, stdout: '', stderr: 'HTTP 404' } : base(args, options));
+  deps.gh.calls = base.calls;
+  assert.equal(await run(['close', '7', '--done', 'closed with owner disposition', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /Answer pointer is not resolvable/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
 });
 
 test('close --done: an unresolvable or placeholder Answer line does not waive the ACs', async () => {
@@ -3224,6 +3267,41 @@ test('close: reconciles done and not-planned closures after the final close appl
   }
 });
 
+test('close: reconciliation rejects typed issues whose acceptance criteria disappeared', async () => {
+  for (const kind of ['bug', 'change', 'task']) {
+    const comments = [
+      { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/1' },
+      { body: 'Log · verified: AC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/2' },
+    ];
+    let issueReads = 0;
+    const { deps, stdout } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === 'repos/' + REPO + '/issues/7', () => {
+        const open = issueReads++ === 0;
+        return okJson({
+          state: open ? 'open' : 'closed', title: 'Track outcome', labels: [{ name: 'type:' + kind }],
+          body: open ? CLOSE_BODY : '## Objective\nThe original acceptance contract was removed.\n',
+          closed_at: '2026-09-25T12:02:00Z',
+          events_url: 'https://api.github.com/repos/' + REPO + '/issues/7/timeline',
+        });
+      }],
+      [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+      [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+        comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:01:00Z' });
+        return { status: 0, stdout: 'https://x/closure\n', stderr: '' };
+      }],
+      [(a) => isCmd(a, 'issue', 'close'), { status: 1, stdout: '', stderr: 'connection reset' }],
+      zeroBacklog,
+    ]) });
+    const args = ['close', '7', '--done', 'shipped the fix', '--repo', REPO];
+    assert.equal(await run(args, deps), EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+    const writes = deps.gh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length;
+    assert.equal(await run(args, deps), EXIT_CODES.INCOMPLETE, kind);
+    assert.match(stdout.text(), /no parseable acceptance criteria/);
+    assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, writes);
+  }
+});
+
 test('close: retry after a partial write does not duplicate the closure comment', async () => {
   const comments = [
     { body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://github.com/acme/widgets/issues/1' },
@@ -3549,6 +3627,56 @@ test('report: failed PR lookup is incomplete, not clean evidence', async () => {
     [(a) => isCmd(a, 'api') && a[1].includes('/pulls/91'), { status: 1, stdout: '', stderr: 'gone' }],
   ]) });
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+});
+
+test('report: an ordinary Answer pointer alone leaves unproved acceptance open in the audit', async () => {
+  const issue = {
+    number: 47,
+    title: 'Task: owner decision',
+    labels: [{ name: 'type:task' }],
+    body: `Answer: owner decision https://example.com/decision\n\n${CLOSE_BODY}`,
+    closed_at: '2026-09-24T00:00:00Z',
+    updated_at: '2026-09-24T00:00:00Z',
+  };
+  const { deps, stdout } = reportDeps({ closed: [issue] });
+  const base = deps.gh;
+  deps.gh = (args, options) => {
+    if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/47/comments`) {
+      return okJson([
+        { body: 'Owner approved the scope', created_at: '2026-09-23T11:00:00Z', html_url: `https://github.com/${REPO}/issues/47#issuecomment-123` },
+        { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-23T12:00:00Z', html_url: `https://github.com/${REPO}/issues/47#issuecomment-124` },
+      ]);
+    }
+    return base(args, options);
+  };
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
+  assert.deepEqual(JSON.parse(stdout.text()).closedWithMissingEvidence, [{ number: 47, missing: ['2'] }]);
+});
+
+test('report: a scoped owner disposition clears only its named evidence gap', async () => {
+  const issue = {
+    number: 48,
+    title: 'Task: owner decision',
+    labels: [{ name: 'type:task' }],
+    body: `Answer: owner decision https://example.com/decision\n\n## Acceptance decisions\n- AC2: dropped — owner decided this criterion is no longer required.\n\n${CLOSE_BODY}`,
+    closed_at: '2026-09-24T00:00:00Z',
+    updated_at: '2026-09-24T00:00:00Z',
+  };
+  const { deps, stdout } = reportDeps({ closed: [issue] });
+  const base = deps.gh;
+  deps.gh = (args, options) => {
+    if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/48/comments`) {
+      return okJson([
+        { body: 'Owner approved the scope', created_at: '2026-09-23T11:00:00Z', html_url: `https://github.com/${REPO}/issues/48#issuecomment-123` },
+        { body: 'Log · verified: AC1 ✔ regression passed https://x/1', created_at: '2026-09-23T12:00:00Z', html_url: `https://github.com/${REPO}/issues/48#issuecomment-124` },
+      ]);
+    }
+    return base(args, options);
+  };
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.OK);
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.closedWithMissingEvidence, []);
+  assert.equal(data.coverage.closedAsDone.complete, true);
 });
 
 test('report: text coverage completes 31 closures and exposes their evidence gaps', async () => {

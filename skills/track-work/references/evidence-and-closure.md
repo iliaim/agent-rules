@@ -68,9 +68,14 @@ a status-zero API response alone is not proof.
 - Evidence wording is lint, not a gate. A `Log · verified: ACn ✔ ... <url>` line with a pass marker and
   a durable link counts even if its words read as unfinished ("failed", "unknown", "missing"); `close`
   prints a warning so the closer can reword. A `partly`/`✘` line or a missing link is still a gap.
-- A stated owner decision closes work without rewriting acceptance criteria: put `Answer: <link to the
-  owner's comment or decision record>` in the description. `close --done` then accepts criteria that
-  have no verified line, prints which ones, and records the pointer on the `Evidence:` line.
+- An `Answer:` link alone does not satisfy acceptance criteria. When the owner explicitly changes or
+  drops an obligation, retain its original AC and add only the affected rows under `## Acceptance decisions`:
+  `- AC2: dropped — <owner decision>` (or `changed`). Point `Answer:` at the resolvable owner comment or
+  decision record. Confirm that source actually records the owner's stated decision: pointer validation
+  alone does not establish its meaning or authority. A changed row retires the original obligation; record any replacement as a separate
+  AC requiring its own proof or valid Verify transfer before closure. Every untouched AC still needs
+  proof or a valid transfer. The helper records these rows as `Disposition:`, separately from `Evidence:`;
+  a disposition is not a passing observation. No decisions section is needed for ordinary completed work.
 - If a `Verify:` check later fails, reopen the original issue when its original contract was not met;
   file a new bug linked to it only for a distinct subsequent regression. A verification result must be
   `pass`, `fail` or `inconclusive`; no-data is not a pass. Close a `Verify:` issue with an explicit
