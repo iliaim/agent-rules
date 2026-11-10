@@ -50,3 +50,29 @@ test('owner records: exact tuple matching, legacy and invalid statuses', async (
   assert.equal(isOwnClaim({ owner: null, ownerStatus: 'legacy', identity: 'x' }, 'x', null), true);
   assert.equal(isOwnClaim({ owner: null, ownerStatus: 'invalid', identity: 'x' }, 'x', owner), false);
 });
+
+test('claimFieldsFromBody: reads Provider/Host/Session/Orchestrator lines, omits absent ones, ignores other text', async () => {
+  const { claimFieldsFromBody, activeClaimStatus } = await import('./lease.mjs');
+  assert.deepEqual(claimFieldsFromBody('Log · claimed: w\nClaim token: t'), {});
+  assert.deepEqual(
+    claimFieldsFromBody('Log · claimed: w\nClaim token: t\nClaim provider: codex\nClaim host: mini\nClaim session: s-1\nClaim orchestrator: lead'),
+    { provider: 'codex', host: 'mini', session: 's-1', orchestrator: 'lead' },
+  );
+  assert.deepEqual(claimFieldsFromBody('Claim host: mini'), { host: 'mini' });
+  assert.deepEqual(claimFieldsFromBody('Claim host:   \nClaim provider: x'), { provider: 'x' });
+  const lease = activeClaimStatus([{ id: 1, created_at: '2026-09-25T10:00:00Z', body: 'Log · claimed: w\nClaim token: t\nClaim host: mini' }]);
+  assert.deepEqual(lease.fields, { host: 'mini' });
+});
+
+test('claim fields are informational: they never change who owns a claim', async () => {
+  const { activeClaimStatus, isOwnClaim } = await import('./lease.mjs');
+  const mk = (extra) => activeClaimStatus([{ id: 1, created_at: '2026-09-25T10:00:00Z', body: `Log · claimed: worker-a\nClaim token: t${extra}` }]);
+  const plain = mk('');
+  const withFields = mk('\nClaim provider: codex\nClaim host: mini\nClaim session: s\nClaim orchestrator: lead');
+  assert.equal(isOwnClaim(plain, 'worker-a', null), true);
+  assert.equal(isOwnClaim(withFields, 'worker-a', null), true);
+  assert.equal(isOwnClaim(withFields, 'worker-b', null), false);
+  assert.equal(isOwnClaim(plain, 'worker-b', null), false);
+  const owner = { version: 1, provider: 'codex', nativeId: 'n', host: 'mini', cwd: '/w' };
+  assert.equal(isOwnClaim(withFields, 'worker-a', owner), false);
+});

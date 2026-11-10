@@ -36,6 +36,20 @@ export function claimOwnerFromBody(body) {
   return { owner: null, ownerStatus: 'invalid' };
 }
 
+// Optional informational labels on the claim comment. They are never read by isOwnClaim or any
+// takeover rule; they only tell a reader which provider/host/session/orchestrator made the claim.
+export const CLAIM_FIELD_NAMES = ['provider', 'host', 'session', 'orchestrator'];
+
+export function claimFieldsFromBody(body) {
+  const fields = {};
+  for (const name of CLAIM_FIELD_NAMES) {
+    const match = String(body || '').match(new RegExp(`^Claim ${name}: (.+)$`, 'm'));
+    const value = match?.[1].trim();
+    if (value) fields[name] = value;
+  }
+  return fields;
+}
+
 export function sameClaimOwner(left, right) {
   return !!left && !!right && ['provider', 'nativeId', 'host', 'cwd', 'projectId']
     .every((key) => left[key] === right[key]);
@@ -88,7 +102,7 @@ export function activeClaimStatus(comments) {
     }
   }
   if (active) {
-    return { ...active, ...claimOwnerFromBody(active.latest.body), lastCommentAt: active.lastActivityAt };
+    return { ...active, ...claimOwnerFromBody(active.latest.body), fields: claimFieldsFromBody(active.latest.body), lastCommentAt: active.lastActivityAt };
   }
   return null;
 }

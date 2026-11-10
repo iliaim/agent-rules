@@ -102,6 +102,8 @@ For a quiet-claim-only audit when the full report cannot complete, use `report -
 It reports only validated quiet-claim coverage and does not represent whole-backlog or closure-audit
 coverage; see [Helper audits](references/helper-audits.md).
 
+To see every active claim, use read-only `claims [--json]`; optional `--provider/--host/--session/--orchestrator` on `claim` are informational labels only. See the [issue workflow](references/issue-workflow.md).
+
 `log <n> finding` and `log <n> blocked` are for milestone findings or new blocker transitions only—never post per-URL HTTP probe loops or unchanged waits.
 
 Owner metadata supplied through `claim --owner-file` is a correlation lead, not current native

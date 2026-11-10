@@ -193,6 +193,22 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
   never anyone's own claim; it ages out through the same idle/stale takeover. Owner metadata is only a
   correlation lead; no provider cache is read. `report --json` lists `activeClaims` with each owner
   record and `ownerStatus` (`valid`, `legacy` or `invalid`).
+- **Optional claim labels:** `claim N` accepts `--provider`, `--host`, `--session` and `--orchestrator` (or
+  `TRACK_WORK_PROVIDER`, `TRACK_WORK_HOST`, `TRACK_WORK_SESSION`, `TRACK_WORK_ORCHESTRATOR`; a flag wins, and an
+  invalid environment value makes every `claim` fail until it is fixed). Each is
+  one line of at most 200 characters with no control characters or line separators, otherwise the claim is
+  refused before any GitHub call. They are recorded as `Claim provider: …`-style lines on the claim comment and
+  shown by `lease --json` (`active.fields`) and `claims`; absent fields are omitted and old claims without them
+  read the same as before. They are informational only: no claim, eligibility or takeover decision reads them.
+- **See every active claim:** `claims [--json] [--repo O/R]` is read-only and lists each active claim with issue
+  number and title, identity, claimed-at, last activity, age in hours and a state by age only: `live` (inside the
+  6h idle window), `idle` (6h or more) or `stale` (`staleClaimDays` or more). It never refuses on a quiet claim.
+  It looks at the same issues as the quiet-claim audit (open issues except the pinned report issue and
+  automation-prefixed ones). Cost: one search plus one comments call per candidate (an open issue that has ever carried a claim comment) and no
+  per-issue state or branch call. `--within-hours N` adds `updated:>=` to that one search so only issues touched in the
+  last N hours are read; `coverage.scope` says `all-open` or `updated-within-Nh`. The narrowed list does not miss a claim
+  with activity inside the window (a claim comment bumps the issue's update time; give or take clock skew and search-index lag) but cannot show older, quiet claims, and `complete` then means complete within that scope. A failed read
+  exits 6 with `coverage.complete: false` and the failing issues in `failedCandidates`, never as "no claim".
 - **Keep delivery ownership durable:** the executor is accountable unless a different delivery owner
   is needed. When it differs or transfers, use `owner N --owner NAME --next ACTION --acknowledged RECEIPT`
   to record that owner in the issue body, separately from the temporary claim.

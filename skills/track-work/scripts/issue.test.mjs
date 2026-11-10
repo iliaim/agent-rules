@@ -6743,3 +6743,243 @@ test('eligible --owner-file agrees with claim: same tuple is already-owned, a di
   const path = writeFixture(bad.repoDir, 'owner.json', '{"provider":"codex"}');
   assert.equal(await run(['eligible', '5', '--json', '--repo', REPO, '--owner-file', path], bad.deps), EXIT_CODES.USAGE_ERROR);
 });
+
+// --- claims command and optional claim fields (FightCard #17146 slice 2) ---
+
+const claimsCommentsCalls = (calls) => calls.filter((args) => args[0] === 'api' && /\/issues\/\d+\/comments$/.test(args[1]));
+
+function claimsScenario(entries) {
+  const issues = entries.map((entry) => completeSearchIssue({ number: entry.number, title: entry.title, labels: [], body: '' }));
+  const comments = new Map(entries.map((entry) => [entry.number, okJson(entry.comments)]));
+  return claimsOnlyDeps({ issues, comments });
+}
+
+test('claims --json lists every active claim with identity, claimedAt, lastActivityAt, age and state', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  const { deps, stdout, calls } = claimsScenario([
+    { number: 1, title: 'fresh work', comments: [quietClaimComment(1, 101, `Log · claimed: live-worker\nClaim token: ${token}`, '2026-09-25T11:00:00Z')] },
+    { number: 2, title: 'idle work', comments: [quietClaimComment(2, 102, `Log · claimed: idle-worker\nClaim token: ${token}`, '2026-09-25T04:00:00Z')] },
+    { number: 3, title: 'stale work', comments: [quietClaimComment(3, 103, `Log · claimed: stale-worker\nClaim token: ${token}\nClaim host: mini`, '2026-09-20T00:00:00Z')] },
+    { number: 4, title: 'unclaimed', comments: [] },
+  ]);
+  assert.equal(await run(['claims', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.claims.map((claim) => [claim.number, claim.title, claim.identity, claim.state]), [
+    [1, 'fresh work', 'live-worker', 'live'],
+    [2, 'idle work', 'idle-worker', 'idle'],
+    [3, 'stale work', 'stale-worker', 'stale'],
+  ]);
+  assert.equal(data.claims[0].claimedAt, '2026-09-25T11:00:00.000Z');
+  assert.equal(data.claims[0].lastActivityAt, '2026-09-25T11:00:00.000Z');
+  assert.equal(data.claims[0].ageHours, 1);
+  assert.equal('fields' in data.claims[0], false);
+  assert.deepEqual(data.claims[2].fields, { host: 'mini' });
+  // one search + exactly one comments call per candidate; no per-issue state or branch calls
+  assert.deepEqual(data.coverage, { scope: 'all-open', eligible: 4, examined: 4, callsUsed: 5, complete: true });
+  assert.equal(claimsCommentsCalls(calls).length, 4);
+  assert.equal(calls.some((args) => String(args[1]).includes('/commits?')), false);
+});
+
+test('claims: a released claim is not active, and a claim that was handed off is omitted', async () => {
+  const token = '22222222-2222-4222-8222-222222222222';
+  const { deps, stdout } = claimsScenario([
+    { number: 7, title: 'handed off', comments: [
+      quietClaimComment(7, 701, `Log · claimed: w\nClaim token: ${token}`, '2026-09-25T09:00:00Z'),
+      quietClaimComment(7, 702, `Log · handoff: done\nClaim token: ${token}\nClaim identity: w`, '2026-09-25T10:00:00Z'),
+    ] },
+  ]);
+  assert.equal(await run(['claims', '--json', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.deepEqual(JSON.parse(stdout.text()).claims, []);
+});
+
+test('claims never refuses: stale and quiet claims still exit 0 and the command writes nothing', async () => {
+  const { deps, stdout } = claimsScenario([
+    { number: 9, title: 'very old', comments: [quietClaimComment(9, 901, 'Log · claimed: old-label\nClaim token: 33333333-3333-4333-8333-333333333333', '2026-08-01T00:00:00Z')] },
+  ]);
+  const base = deps.ghAsync;
+  const writes = [];
+  deps.ghAsync = (args) => {
+    if (args[0] === 'issue' || args.includes('-X') || args.includes('--method')) writes.push(args);
+    return base(args);
+  };
+  assert.equal(await run(['claims', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(stdout.text(), /#9/);
+  assert.match(stdout.text(), /stale/);
+  assert.match(stdout.text(), /old-label/);
+  assert.equal(writes.length, 0);
+});
+
+test('claims: a failed comment read is reported as incomplete coverage, not as no claim', async () => {
+  const { deps, stdout } = claimsOnlyDeps({
+    issues: [quietClaimIssue(5)],
+    comments: new Map([[5, { status: 1, stdout: '', stderr: 'boom' }]]),
+  });
+  assert.equal(await run(['claims', '--json', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  const data = JSON.parse(stdout.text());
+  assert.equal(data.coverage.complete, false);
+  assert.equal(data.failedCandidates[0].number, 5);
+});
+
+test('claims rejects positional arguments', async () => {
+  const { deps } = claimsScenario([]);
+  assert.equal(await run(['claims', '5', '--repo', REPO], deps), EXIT_CODES.USAGE_ERROR);
+});
+
+const FIELD_COMMENT = (calls) => calls.map((args) => args[args.indexOf('--body') + 1]).find((body) => /^Log · claimed/.test(body || ''));
+
+test('claim: records Provider/Host/Session/Orchestrator from flags, shown by lease and claims', async () => {
+  const { deps } = claimDeps({ comments: [] });
+  const posted = [];
+  const base = deps.gh;
+  deps.gh = (args, opts) => { if (isCmd(args, 'issue', 'comment')) posted.push(args); return base(args, opts); };
+  const code = await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets',
+    '--provider', 'codex', '--host', 'mac-mini', '--session', 'sess-42', '--orchestrator', 'lead-1'], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  const body = FIELD_COMMENT(posted);
+  assert.match(body, /^Claim provider: codex$/m);
+  assert.match(body, /^Claim host: mac-mini$/m);
+  assert.match(body, /^Claim session: sess-42$/m);
+  assert.match(body, /^Claim orchestrator: lead-1$/m);
+  assert.match(body, /^Claim token: /m);
+});
+
+test('claim: fields come from TRACK_WORK_* environment, and a flag wins over the environment', async () => {
+  const { deps } = claimDeps({ comments: [] });
+  deps.env = { TRACK_WORK_PROVIDER: 'env-provider', TRACK_WORK_HOST: 'env-host' };
+  const posted = [];
+  const base = deps.gh;
+  deps.gh = (args, opts) => { if (isCmd(args, 'issue', 'comment')) posted.push(args); return base(args, opts); };
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets', '--host', 'flag-host'], deps), EXIT_CODES.OK);
+  const body = FIELD_COMMENT(posted);
+  assert.match(body, /^Claim provider: env-provider$/m);
+  assert.match(body, /^Claim host: flag-host$/m);
+  assert.doesNotMatch(body, /Claim session:|Claim orchestrator:/);
+});
+
+test('claim without fields posts exactly the old body (backward compatible)', async () => {
+  const { deps } = claimDeps({ comments: [] });
+  deps.env = {};
+  const posted = [];
+  const base = deps.gh;
+  deps.gh = (args, opts) => { if (isCmd(args, 'issue', 'comment')) posted.push(args); return base(args, opts); };
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps), EXIT_CODES.OK);
+  assert.match(FIELD_COMMENT(posted), /^Log · claimed: feature-x · widgets\nClaim token: [0-9a-f-]{36}$/);
+});
+
+test('claim: control characters and line separators in a field are rejected before any GitHub call', async () => {
+  for (const [flag, value] of [['--provider', 'a\nClaim token: forged'], ['--host', 'h x'], ['--session', 's\u0007'], ['--orchestrator', 'o\r']]) {
+    const { deps, stderr } = makeDeps({ gh: () => { throw new Error('GitHub must not be called'); } });
+    assert.equal(await run(['claim', '5', '--repo', REPO, flag, value], deps), EXIT_CODES.USAGE_ERROR, flag);
+    assert.match(stderr.text(), new RegExp(flag.slice(2)), flag);
+  }
+  const { deps, stderr } = makeDeps({ gh: () => { throw new Error('GitHub must not be called'); } });
+  deps.env = { TRACK_WORK_SESSION: 'bad\nvalue' };
+  assert.equal(await run(['claim', '5', '--repo', REPO], deps), EXIT_CODES.USAGE_ERROR);
+  assert.match(stderr.text(), /TRACK_WORK_SESSION/);
+});
+
+test('lease --json shows fields only when the claim has them', async () => {
+  const token = '44444444-4444-4444-8444-444444444444';
+  const { deps, stdout } = claimDeps({ comments: [
+    { body: `Log · claimed: w · widgets\nClaim token: ${token}\nClaim provider: codex\nClaim session: s9`, created_at: '2026-09-25T11:00:00Z' },
+  ] });
+  assert.equal(await run(['lease', '5', '--json', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.deepEqual(JSON.parse(stdout.text()).active.fields, { provider: 'codex', session: 's9' });
+});
+
+test('claim fields never feed an ownership decision', async () => {
+  const token = '55555555-5555-4555-8555-555555555555';
+  const fresh = { body: `Log · claimed: other-worker · widgets\nClaim token: ${token}\nClaim provider: codex\nClaim host: mini\nClaim session: s1\nClaim orchestrator: lead`, created_at: '2026-09-25T11:30:00Z' };
+  // 1. a different identity cannot take a fresh claim even when it presents identical fields
+  const refused = claimDeps({ comments: [fresh] });
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'me · widgets', '--provider', 'codex', '--host', 'mini', '--session', 's1', '--orchestrator', 'lead'], refused.deps), EXIT_CODES.CLAIM_LOST);
+  // 2. the same identity with different fields is still the owner
+  const same = claimDeps({ comments: [fresh] });
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'other-worker · widgets', '--provider', 'claude', '--host', 'other'], same.deps), EXIT_CODES.OK);
+  assert.match(same.stdout.text(), /already claimed by you/);
+  // 3. eligible reports the same admission regardless of fields
+  const elig = claimDeps({ comments: [fresh] });
+  assert.equal(await run(['eligible', '5', '--json', '--repo', REPO, '--as', 'other-worker · widgets'], elig.deps), EXIT_CODES.OK);
+  assert.equal(JSON.parse(elig.stdout.text()).claimStatus, 'already-owned');
+});
+
+test('claims text output strips control characters from GitHub-supplied titles and identities', async () => {
+  const { deps, stdout } = claimsScenario([
+    { number: 3, title: 'bad\u001b[31mtitle', comments: [quietClaimComment(3, 303, 'Log · claimed: who\rever\nClaim token: 66666666-6666-4666-8666-666666666666', '2026-09-25T11:00:00Z')] },
+  ]);
+  assert.equal(await run(['claims', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.doesNotMatch(stdout.text(), /\u001b|\r/);
+});
+
+test('claims: a failed search is incomplete with a failedSearch code and no claims', async () => {
+  const { deps, stdout } = claimsOnlyDeps({ searchResult: { status: 1, stdout: '', stderr: 'boom' } });
+  assert.equal(await run(['claims', '--json', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.claims, []);
+  assert.equal(data.coverage.complete, false);
+  assert.ok(data.failedSearch.code);
+});
+
+test('claim fields: length limit and blank values', async () => {
+  const run1 = async (value) => {
+    const { deps } = claimDeps({ comments: [] });
+    deps.env = {};
+    return run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets', '--host', value, '--dry-run'], deps);
+  };
+  assert.equal(await run1('h'.repeat(200)), EXIT_CODES.OK);
+  assert.equal(await run1('h'.repeat(201)), EXIT_CODES.USAGE_ERROR);
+  assert.equal(await run1('   '), EXIT_CODES.USAGE_ERROR);
+});
+
+test('claims --within-hours narrows the one search to recently updated issues and says so in coverage', async () => {
+  const token = '77777777-7777-4777-8777-777777777777';
+  const { deps, stdout, calls } = claimsScenario([
+    { number: 1, title: 'recent', comments: [quietClaimComment(1, 101, `Log · claimed: w\nClaim token: ${token}`, '2026-09-25T11:00:00Z')] },
+  ]);
+  assert.equal(await run(['claims', '--json', '--within-hours', '6', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  const search = calls.find((args) => String(args[1]).startsWith('search/issues?q='));
+  const query = decodeURIComponent(String(search[1]).match(/q=([^&]+)/)[1]);
+  assert.match(query, /state:open in:comments "Log · claimed:"/);
+  assert.match(query, / updated:>=2026-09-25T06:00:00Z$/);
+  const data = JSON.parse(stdout.text());
+  assert.equal(data.coverage.scope, 'updated-within-6h');
+  assert.equal(data.coverage.complete, true);
+  assert.equal(data.claims.length, 1);
+  assert.equal(claimsCommentsCalls(calls).length, 1);
+});
+
+test('claims without --within-hours keeps the full search and reports scope all-open', async () => {
+  const { deps, stdout, calls } = claimsScenario([]);
+  assert.equal(await run(['claims', '--json', '--repo', REPO], deps), EXIT_CODES.OK);
+  const search = calls.find((args) => String(args[1]).startsWith('search/issues?q='));
+  assert.doesNotMatch(decodeURIComponent(String(search[1])), /updated:/);
+  assert.equal(JSON.parse(stdout.text()).coverage.scope, 'all-open');
+});
+
+test('claims --within-hours rejects non-positive or non-numeric values and report --claims-only keeps its query', async () => {
+  for (const value of ['0', '-1', 'abc', '1e9']) {
+    const { deps } = claimsScenario([]);
+    assert.equal(await run(['claims', '--within-hours', value, '--repo', REPO], deps), EXIT_CODES.USAGE_ERROR, value);
+  }
+  const { deps, calls } = claimsOnlyDeps({ issues: [] });
+  await run(['report', '--claims-only', '--json', '--repo', REPO], deps);
+  assert.doesNotMatch(decodeURIComponent(String(calls.find((a) => String(a[1]).startsWith('search/issues?q='))[1])), /updated:/);
+});
+
+test('claims --within-hours: boundaries, fractional label, scope on a failed search, text warning, no gh call on usage error', async () => {
+  for (const [value, ok] of [['8760', true], ['8761', false], ['0.5', true], ['.5', false], ['5.', false]]) {
+    const { deps, calls } = claimsScenario([]);
+    const code = await run(['claims', '--within-hours', value, '--repo', REPO], deps);
+    assert.equal(code === EXIT_CODES.OK, ok, value);
+    if (!ok) { assert.equal(code, EXIT_CODES.USAGE_ERROR, value); assert.equal(calls.length, 0, value); }
+  }
+  const half = claimsScenario([]);
+  await run(['claims', '--json', '--within-hours', '0.5', '--repo', REPO], half.deps);
+  assert.equal(JSON.parse(half.stdout.text()).coverage.scope, 'updated-within-0.5h');
+  const text = claimsScenario([]);
+  await run(['claims', '--within-hours', '6', '--repo', REPO], text.deps);
+  assert.match(text.stdout.text(), /NOT listed/);
+  const failed = claimsOnlyDeps({ searchResult: { status: 1, stdout: '', stderr: 'boom' } });
+  await run(['claims', '--json', '--within-hours', '6', '--repo', REPO], failed.deps);
+  assert.equal(JSON.parse(failed.stdout.text()).coverage.scope, 'updated-within-6h');
+});
