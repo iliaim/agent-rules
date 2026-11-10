@@ -204,7 +204,10 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
   number and title, identity, claimed-at, last activity, age in hours and a state by age only: `live` (inside the
   6h idle window), `idle` (6h or more) or `stale` (`staleClaimDays` or more). It never refuses on a quiet claim.
   It looks at the same issues as the quiet-claim audit (open issues except the pinned report issue and
-  automation-prefixed ones). Cost: one search plus one comments call per open issue and no per-issue state or branch call. A failed read
+  automation-prefixed ones). Cost: one search plus one comments call per candidate (an open issue that has ever carried a claim comment) and no
+  per-issue state or branch call. `--within-hours N` adds `updated:>=` to that one search so only issues touched in the
+  last N hours are read; `coverage.scope` says `all-open` or `updated-within-Nh`. The narrowed list never misses a claim
+  with activity inside the window (a claim comment bumps the issue's update time) but cannot show older, quiet claims. A failed read
   exits 6 with `coverage.complete: false` and the failing issues in `failedCandidates`, never as "no claim".
 - **Keep delivery ownership durable:** the executor is accountable unless a different delivery owner
   is needed. When it differs or transfers, use `owner N --owner NAME --next ACTION --acknowledged RECEIPT`

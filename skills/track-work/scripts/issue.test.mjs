@@ -6775,7 +6775,7 @@ test('claims --json lists every active claim with identity, claimedAt, lastActiv
   assert.equal('fields' in data.claims[0], false);
   assert.deepEqual(data.claims[2].fields, { host: 'mini' });
   // one search + exactly one comments call per candidate; no per-issue state or branch calls
-  assert.deepEqual(data.coverage, { eligible: 4, examined: 4, callsUsed: 5, complete: true });
+  assert.deepEqual(data.coverage, { scope: 'all-open', eligible: 4, examined: 4, callsUsed: 5, complete: true });
   assert.equal(claimsCommentsCalls(calls).length, 4);
   assert.equal(calls.some((args) => String(args[1]).includes('/commits?')), false);
 });
@@ -6929,4 +6929,39 @@ test('claim fields: length limit and blank values', async () => {
   assert.equal(await run1('h'.repeat(200)), EXIT_CODES.OK);
   assert.equal(await run1('h'.repeat(201)), EXIT_CODES.USAGE_ERROR);
   assert.equal(await run1('   '), EXIT_CODES.USAGE_ERROR);
+});
+
+test('claims --within-hours narrows the one search to recently updated issues and says so in coverage', async () => {
+  const token = '77777777-7777-4777-8777-777777777777';
+  const { deps, stdout, calls } = claimsScenario([
+    { number: 1, title: 'recent', comments: [quietClaimComment(1, 101, `Log · claimed: w\nClaim token: ${token}`, '2026-09-25T11:00:00Z')] },
+  ]);
+  assert.equal(await run(['claims', '--json', '--within-hours', '6', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  const search = calls.find((args) => String(args[1]).startsWith('search/issues?q='));
+  const query = decodeURIComponent(String(search[1]).match(/q=([^&]+)/)[1]);
+  assert.match(query, /state:open in:comments "Log · claimed:"/);
+  assert.match(query, / updated:>=2026-09-25T06:00:00Z$/);
+  const data = JSON.parse(stdout.text());
+  assert.equal(data.coverage.scope, 'updated-within-6h');
+  assert.equal(data.coverage.complete, true);
+  assert.equal(data.claims.length, 1);
+  assert.equal(claimsCommentsCalls(calls).length, 1);
+});
+
+test('claims without --within-hours keeps the full search and reports scope all-open', async () => {
+  const { deps, stdout, calls } = claimsScenario([]);
+  assert.equal(await run(['claims', '--json', '--repo', REPO], deps), EXIT_CODES.OK);
+  const search = calls.find((args) => String(args[1]).startsWith('search/issues?q='));
+  assert.doesNotMatch(decodeURIComponent(String(search[1])), /updated:/);
+  assert.equal(JSON.parse(stdout.text()).coverage.scope, 'all-open');
+});
+
+test('claims --within-hours rejects non-positive or non-numeric values and report --claims-only keeps its query', async () => {
+  for (const value of ['0', '-1', 'abc', '1e9']) {
+    const { deps } = claimsScenario([]);
+    assert.equal(await run(['claims', '--within-hours', value, '--repo', REPO], deps), EXIT_CODES.USAGE_ERROR, value);
+  }
+  const { deps, calls } = claimsOnlyDeps({ issues: [] });
+  await run(['report', '--claims-only', '--json', '--repo', REPO], deps);
+  assert.doesNotMatch(decodeURIComponent(String(calls.find((a) => String(a[1]).startsWith('search/issues?q='))[1])), /updated:/);
 });

@@ -6,7 +6,7 @@
 //                     [--body-file F] [--dry-run] [--repo O/R]
 //   node issue.mjs claim <N> [--as "<identity>"] [--owner-file F] [--provider P] [--host H] [--session S] [--orchestrator O] [--dry-run] [--repo O/R]
 //   node issue.mjs lease <N> --json [--repo O/R]
-//   node issue.mjs claims [--json] [--repo O/R]
+//   node issue.mjs claims [--json] [--within-hours N] [--repo O/R]
 //   node issue.mjs eligible <N> --json [--as "<identity>"] [--owner-file F] [--repo O/R]
 //   node issue.mjs owner <N> --owner NAME --next ACTION --acknowledged RECEIPT [--dry-run] [--repo O/R]
 //   node issue.mjs log <N> <finding|handoff|verified|blocked> ["<text>"] [--text-file F|-] [--dry-run] [--repo O/R]
@@ -100,7 +100,7 @@ const VALUE_FLAGS = new Set([
   '--done', '--deferred-to', '--why', '--duplicate-of', '--as', '--success', '--reconcile-key', '--claim-token', '--owner-file',
   '--provider', '--host', '--session', '--orchestrator',
   '--owner', '--next', '--acknowledged',
-  '--since', '--text-file', '--blocker-key',
+  '--since', '--within-hours', '--text-file', '--blocker-key',
   '--said', '--read-as', '--from', '--source',
 ]);
 const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned', '--claims-only']);
@@ -246,8 +246,9 @@ function issueSearchArgs(repo, state, since = null) {
   return ['api', `search/issues?q=${query}&per_page=100`, '--paginate'];
 }
 
-function quietClaimSearchArgs(repo) {
-  const query = encodeURIComponent(`repo:${repo} is:issue state:open in:comments "Log · claimed:"`);
+function quietClaimSearchArgs(repo, updatedSince = null) {
+  const since = updatedSince ? ` updated:>=${updatedSince}` : '';
+  const query = encodeURIComponent(`repo:${repo} is:issue state:open in:comments "Log · claimed:"${since}`);
   return ['api', `search/issues?q=${query}&per_page=100`, '--paginate'];
 }
 
@@ -3650,7 +3651,7 @@ async function readQuietCandidate(issue, repo, deps, incrementCalls) {
 // Shared by `report --claims-only` and `claims`: resolve the repo, read the open-issue candidates
 // (one search, paginated) and read each candidate's comments (one call per issue, four workers).
 // Returns { stop } when nothing can be reported, else the candidates with their per-issue outcomes.
-async function scanQuietClaimCandidates(flags, deps, state) {
+async function scanQuietClaimCandidates(flags, deps, state, { withinHours = null } = {}) {
   let repoResolution;
   try {
     repoResolution = await resolveQuietClaimsRepo(flags, deps);
@@ -3676,11 +3677,13 @@ async function scanQuietClaimCandidates(flags, deps, state) {
   }
 
   const repo = repoResolution.repo;
+  const updatedSince = withinHours === null ? null
+    : new Date(Math.floor((nowMs - withinHours * 3600000) / 1000) * 1000).toISOString().replace('.000Z', 'Z');
   let callsUsed = 1;
   state.callsUsed = callsUsed;
   let searchResult;
   try {
-    searchResult = await deps.ghAsync(quietClaimSearchArgs(repo));
+    searchResult = await deps.ghAsync(quietClaimSearchArgs(repo, updatedSince));
   } catch {
     return { stop: { kind: 'search', code: 'request-failed', callsUsed } };
   }
@@ -3732,7 +3735,7 @@ async function scanQuietClaimCandidates(flags, deps, state) {
   } catch {
     // Each worker contains its per-candidate errors; this remains a final fail-closed boundary.
   }
-  return { repo, settings, nowMs, candidates, outcomes, examined, callsUsed };
+  return { repo, settings, nowMs, candidates, outcomes, examined, callsUsed, updatedSince };
 }
 
 async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
@@ -3867,13 +3870,24 @@ async function cmdReportClaimsOnly(args, flags, deps) {
 async function cmdClaims(args, flags, deps) {
   if (args.length) {
     printUsage(deps, 'claims does not accept positional arguments', 'claims lists every active claim in the repository',
-      'use claims [--json] [--repo O/R]');
+      'use claims [--json] [--within-hours N] [--repo O/R]');
     return EXIT_CODES.USAGE_ERROR;
   }
+  let withinHours = null;
+  if (flags['within-hours'] !== undefined) {
+    withinHours = /^\d+(\.\d+)?$/.test(flags['within-hours']) ? Number(flags['within-hours']) : NaN;
+    if (!(withinHours > 0 && withinHours <= 8760)) {
+      printUsage(deps, `--within-hours '${flags['within-hours']}' is not a number of hours between 0 and 8760`,
+        'it narrows the search to issues updated within that many hours',
+        'pass e.g. --within-hours 6, or omit it to scan every open issue with a claim comment');
+      return EXIT_CODES.USAGE_ERROR;
+    }
+  }
+  const scope = withinHours === null ? 'all-open' : `updated-within-${withinHours}h`;
   const state = { callsUsed: 0, eligible: null, examined: 0, candidateNumbers: [], outcomes: [] };
   let scan;
   try {
-    scan = await scanQuietClaimCandidates(flags, deps, state);
+    scan = await scanQuietClaimCandidates(flags, deps, state, { withinHours });
   } catch {
     scan = { stop: { kind: 'search', code: 'request-failed', callsUsed: state.callsUsed } };
   }
@@ -3881,7 +3895,7 @@ async function cmdClaims(args, flags, deps) {
     if (scan.stop.kind === 'repo') {
       print(deps.stderr, 'Claim repository lookup failed; pass --repo owner/name or repair repository access.');
     } else {
-      const data = { claims: [], coverage: { eligible: null, examined: 0, callsUsed: scan.stop.callsUsed, complete: false }, failedSearch: { code: scan.stop.code }, failedCandidates: [] };
+      const data = { claims: [], coverage: { scope, eligible: null, examined: 0, callsUsed: scan.stop.callsUsed, complete: false }, failedSearch: { code: scan.stop.code }, failedCandidates: [] };
       print(deps.stdout, flags.json ? JSON.stringify(data, null, 2) : `Claim search failure: ${scan.stop.code}`);
     }
     return EXIT_CODES.INCOMPLETE;
@@ -3915,7 +3929,7 @@ async function cmdClaims(args, flags, deps) {
     });
   });
   const complete = failedCandidates.length === 0 && examined === candidates.length;
-  const data = { claims, coverage: { eligible: candidates.length, examined, callsUsed, complete }, failedSearch: null, failedCandidates };
+  const data = { claims, coverage: { scope, eligible: candidates.length, examined, callsUsed, complete }, failedSearch: null, failedCandidates };
   if (flags.json) {
     print(deps.stdout, JSON.stringify(data, null, 2));
   } else {
@@ -3925,7 +3939,7 @@ async function cmdClaims(args, flags, deps) {
       const line = `#${claim.number} ${claim.state} ${claim.ageHours}h — ${claim.identity} — ${claim.title}${extra ? ` [${extra}]` : ''} (claimed ${claim.claimedAt}, last activity ${claim.lastActivityAt})`;
       print(deps.stdout, line.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
     }
-    print(deps.stdout, `Coverage: ${examined}/${candidates.length} examined (${callsUsed} gh invocations${complete ? ', complete' : ', incomplete'})`);
+    print(deps.stdout, `Coverage: ${examined}/${candidates.length} examined (${callsUsed} gh invocations${complete ? ', complete' : ', incomplete'}) scope=${scope}${withinHours === null ? '' : ' — claims on issues with no update in that window are NOT listed'}`);
     for (const failure of failedCandidates) print(deps.stdout, `Claim read failure #${failure.number}: ${failure.code}`);
   }
   return complete ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
@@ -4409,7 +4423,7 @@ function printHelp(deps) {
     '  claim <N> [--as "<identity>"] [--owner-file F] [--provider P] [--host H] [--session S] [--orchestrator O] [--dry-run] [--repo O/R]',
     '      (the four fields are optional and informational; they default from TRACK_WORK_PROVIDER/HOST/SESSION/ORCHESTRATOR and never affect ownership)',
     '  lease <N> --json [--repo O/R] (read-only active claimant identity/token)',
-    '  claims [--json] [--repo O/R] (read-only list of every active claim: issue, identity, claimed-at, last activity, age, live/idle/stale; 1 search + 1 comments call per open issue)',
+    '  claims [--json] [--within-hours N] [--repo O/R] (read-only list of every active claim: issue, identity, claimed-at, last activity, age, live/idle/stale; 1 search + 1 comments call per issue with a claim comment; --within-hours N lists only issues updated in the last N hours)',
     '  eligible <N> --json [--as "<identity>"] [--owner-file F] [--repo O/R] (read-only issue and lease admission snapshot)',
     '  owner <N> --owner NAME --next ACTION --acknowledged RECEIPT [--dry-run] [--repo O/R] (durable delivery owner)',
     '  log <N> <finding|handoff|verified|blocked> ["<text>"] [--text-file F|-] [--blocker-key K] [--claim-token T] [--dry-run] [--repo O/R]',
