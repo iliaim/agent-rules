@@ -5,12 +5,17 @@
 //   node issue.mjs new <kind> "<title>" [--parent N] [--blocked-by N,M] [--priority P0|P1]
 //                     [--body-file F] [--dry-run] [--repo O/R]
 //   node issue.mjs claim <N> [--as "<identity>"] [--owner-file F] [--dry-run] [--repo O/R]
-//   node issue.mjs log <N> <finding|handoff|verified|blocked> "<text>" [--dry-run] [--repo O/R]
-//   node issue.mjs close <N> --done "<text>" [--success "<text>"] [--deferred-to M] [--dry-run] [--repo O/R]
-//   node issue.mjs close <N> --not-planned --why "<text>" [--dry-run] [--repo O/R]
+//   node issue.mjs lease <N> --json [--repo O/R]
+//   node issue.mjs eligible <N> --json [--as "<identity>"] [--owner-file F] [--repo O/R]
+//   node issue.mjs owner <N> --owner NAME --next ACTION --acknowledged RECEIPT [--dry-run] [--repo O/R]
+//   node issue.mjs log <N> <finding|handoff|verified|blocked> ["<text>"] [--text-file F|-] [--dry-run] [--repo O/R]
+//   node issue.mjs close <N> --done "<text>" [--text-file F|-] [--success "<text>"] [--deferred-to M] [--dry-run] [--repo O/R]
+//   node issue.mjs close <N> --not-planned --why "<text>" [--text-file F|-] [--dry-run] [--repo O/R]
 //   node issue.mjs close <N> --duplicate-of M [--dry-run] [--repo O/R]
+//   node issue.mjs answer <N> --read-as "<text>" (--said "<text>" [--from "<where>"] | --source URL) [--dry-run] [--repo O/R]
 //   node issue.mjs link <N> [--parent M] [--blocked-by M,K] [--dry-run] [--repo O/R]
 //   node issue.mjs report [--json] [--since YYYY-MM-DD] [--repo O/R]
+//   node issue.mjs report --claims-only [--json] [--repo O/R]
 //   node issue.mjs setup [--dry-run] [--repo O/R]
 //   node issue.mjs help | --help
 //
@@ -24,12 +29,15 @@
 // Exports `run(argv, deps)` so tests inject a fake `gh`/`git`/`fs`/clock/cwd/tmpdir/scriptPath — no
 // network access and no real `gh` or `git` calls happen in tests.
 
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import * as nodeFs from 'node:fs';
 import * as os from 'node:os';
-import { join, dirname, basename, parse as parsePath, posix, win32 } from 'node:path';
+import { join, dirname, basename, parse as parsePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_IDLE_LEASE_MS, evaluateIssueEligibility, evaluateLeaseAge, parseWaitRecord } from './eligibility.mjs';
+import { activeClaimStatus, isOwnClaim, validClaimOwner } from './lease.mjs';
+export { activeClaimStatus, claimOwnerFromBody, isOwnClaim, sameClaimOwner, validClaimOwner } from './lease.mjs';
 
 // --- Constants ---
 
@@ -82,19 +90,21 @@ const LEGACY_TRACKER_PATHS = [
   '.tasks', 'tasks', 'TASKS.md', '.pm', join('.claude', 'tasks-system'), join('.claude', 'TASKS.md'),
 ];
 const DEFAULT_SETTINGS = { openIssueBudget: 100, automationTitlePrefixes: [], staleClaimDays: 3, openIssueBudgetCounts: null };
-// Lanes `openIssueBudgetCounts` may name. Same rules as the FightCard scripts/backlog-health.mjs.
+// Lanes `openIssueBudgetCounts` may name.
 const BUDGET_LANES = ['now', 'waiting', 'decisions', 'alerts'];
 const PINNED_BACKLOG_TITLE = 'Backlog health';
 const CLOSED_STATE_REASONS = new Set([null, 'completed', 'not_planned', 'duplicate']);
 const VALUE_FLAGS = new Set([
   '--parent', '--blocked-by', '--priority', '--body-file', '--repo',
-  '--done', '--deferred-to', '--why', '--duplicate-of', '--as', '--success', '--reconcile-key',
-  '--since', '--owner-file',
+  '--done', '--deferred-to', '--why', '--duplicate-of', '--as', '--success', '--reconcile-key', '--claim-token', '--owner-file',
+  '--owner', '--next', '--acknowledged',
+  '--since', '--text-file', '--blocker-key',
+  '--said', '--read-as', '--from', '--source',
 ]);
-const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned']);
+const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned', '--claims-only']);
 const DAY = 86400000;
 // A claim with no comment and no claimant commit for this long yields, even inside staleClaimDays.
-const IDLE_CLAIM_MS = 6 * 3600000;
+const IDLE_CLAIM_MS = DEFAULT_IDLE_LEASE_MS;
 
 const SKILL_TEMPLATES_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'templates');
 
@@ -147,20 +157,6 @@ function processSucceeded(result) {
   return Boolean(result && result.status === 0 && !result.error && !result.signal);
 }
 
-function safeProcessFailureCode(result) {
-  if (!result) return 'process-no-result';
-  if (result.error) {
-    const allowedCodes = new Set(['E2BIG', 'EACCES', 'EAGAIN', 'EBADF', 'ECHILD', 'ECONNREFUSED', 'ECONNRESET', 'EHOSTUNREACH', 'EINTR', 'EINVAL', 'EIO', 'EISDIR', 'EMFILE', 'EMLINK', 'ENAMETOOLONG', 'ENETDOWN', 'ENETUNREACH', 'ENFILE', 'ENOENT', 'ENOEXEC', 'ENOMEM', 'ENOSPC', 'ENOTDIR', 'ENOTEMPTY', 'ENOTSOCK', 'ENOTSUP', 'EPERM', 'EPIPE', 'EROFS', 'ETIMEDOUT', 'EEXIST']);
-    const code = result.error.code;
-    return `process-error-${allowedCodes.has(code) ? code : 'unknown'}`;
-  }
-  if (result.signal) {
-    const signals = new Set(['SIGABRT', 'SIGALRM', 'SIGBUS', 'SIGCHLD', 'SIGCONT', 'SIGFPE', 'SIGHUP', 'SIGILL', 'SIGINT', 'SIGKILL', 'SIGPIPE', 'SIGQUIT', 'SIGSEGV', 'SIGSTOP', 'SIGTERM', 'SIGTRAP', 'SIGTSTP', 'SIGTTIN', 'SIGTTOU', 'SIGUSR1', 'SIGUSR2', 'SIGXCPU', 'SIGXFSZ', 'SIGVTALRM', 'SIGPROF', 'SIGWINCH', 'SIGIO', 'SIGSYS']);
-    return `process-signal-${signals.has(result.signal) ? result.signal : 'unknown'}`;
-  }
-  return `process-exit-${Number.isInteger(result.status) && result.status >= 0 && result.status <= 255 ? result.status : 'unknown'}`;
-}
-
 function processFailureReason(result) {
   if (!result) return 'no result';
   if (result.error) return result.error.code || result.error.message || String(result.error);
@@ -173,87 +169,170 @@ function readJsonValue(result, label) {
   try {
     return { ok: true, value: JSON.parse(result.stdout || '') };
   } catch (error) {
-    return { ok: false, code: 'malformed-json', reason: `${label}: malformed JSON (${error.message})` };
+    return { ok: false, reason: `${label}: malformed JSON (${error.message})` };
   }
 }
 
-function readPaginated(result, label, isItem = () => true, { requireSlurp = false } = {}) {
-  const parsed = readJsonValue(result, label);
-  if (!parsed.ok) return parsed;
-  if (!Array.isArray(parsed.value)) return { ok: false, reason: `${label}: expected an array of pages` };
+function readJsonDocuments(result, label) {
+  if (!processSucceeded(result)) return { ok: false, reason: `${label}: ${processFailureReason(result)}` };
+  const text = typeof result.stdout === 'string' ? result.stdout : '';
+  const documents = [];
+  let position = 0;
 
-  // `gh api --paginate --slurp` returns an array of arrays. The plain-array compatibility path is
-  // retained only for non-production injected callers; production readers request requireSlurp.
-  if (requireSlurp && parsed.value.some((item) => !Array.isArray(item))) {
-    return { ok: false, reason: `${label}: expected slurped pages` };
+  while (position < text.length) {
+    while (position < text.length && /\s/.test(text[position])) position++;
+    if (position >= text.length) break;
+
+    const start = position;
+    const first = text[position];
+    if (first !== '{' && first !== '[') {
+      return { ok: false, reason: `${label}: malformed JSON (expected an object or array document)` };
+    }
+    const stack = [first];
+    let inString = false;
+    let escaped = false;
+    position++;
+
+    while (position < text.length && stack.length > 0) {
+      const char = text[position];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (char === '\\') escaped = true;
+        else if (char === '"') inString = false;
+      } else if (char === '"') {
+        inString = true;
+      } else if (char === '{' || char === '[') {
+        stack.push(char);
+      } else if (char === '}' || char === ']') {
+        stack.pop();
+      }
+      position++;
+    }
+
+    if (stack.length > 0 || inString || escaped) {
+      return { ok: false, reason: `${label}: malformed JSON (truncated JSON document)` };
+    }
+    try {
+      documents.push(JSON.parse(text.slice(start, position)));
+    } catch (error) {
+      return { ok: false, reason: `${label}: malformed JSON (${error.message})` };
+    }
   }
-  const pages = parsed.value.length === 0
-    ? []
-    : parsed.value.every(Array.isArray)
-      ? parsed.value.flat()
-      : parsed.value.every(isRecord)
-        ? parsed.value
-        : null;
-  if (pages === null) return { ok: false, reason: `${label}: mixed or malformed page shape` };
-  const invalid = pages.findIndex((item) => !isItem(item));
+
+  if (documents.length === 0) {
+    return { ok: false, reason: `${label}: malformed JSON (no JSON documents)` };
+  }
+  return { ok: true, value: documents };
+}
+
+function readPaginated(result, label, isItem = () => true) {
+  const parsed = readJsonDocuments(result, label);
+  if (!parsed.ok) return parsed;
+  if (parsed.value.some((document) => !Array.isArray(document))) {
+    return { ok: false, reason: `${label}: expected array page documents` };
+  }
+  const items = parsed.value.flat();
+  const invalid = items.findIndex((item) => !isItem(item));
   if (invalid !== -1) return { ok: false, reason: `${label}: malformed item at index ${invalid}` };
-  return { ok: true, value: pages };
+  return { ok: true, value: items };
 }
 
 function issueSearchArgs(repo, state, since = null) {
   const filters = [`repo:${repo}`, 'is:issue', `state:${state}`];
   if (since) filters.push(`closed:>=${since.slice(0, 10)}`);
   const query = encodeURIComponent(filters.join(' '));
-  return ['api', `search/issues?q=${query}&per_page=100`, '--paginate', '--slurp'];
+  return ['api', `search/issues?q=${query}&per_page=100`, '--paginate'];
 }
 
 function quietClaimSearchArgs(repo) {
   const query = encodeURIComponent(`repo:${repo} is:issue state:open in:comments "Log · claimed:"`);
-  return ['api', `search/issues?q=${query}&per_page=100`, '--paginate', '--slurp'];
+  return ['api', `search/issues?q=${query}&per_page=100`, '--paginate'];
 }
 
 function readIssueSearch(result, label, { closed = false, repo } = {}) {
-  const parsed = readJsonValue(result, label);
+  const parsed = readJsonDocuments(result, label);
   if (!parsed.ok) return parsed;
-  if (!Array.isArray(parsed.value) || parsed.value.length === 0) {
-    return { ok: false, code: 'malformed-envelope', reason: `${label}: expected slurped search envelopes` };
-  }
   const pages = parsed.value;
+  if (pages.length === 0) return { ok: false, reason: `${label}: expected search envelopes` };
   if (pages.some((page) => !isRecord(page))) {
-    return { ok: false, code: 'malformed-envelope', reason: `${label}: expected slurped search envelopes` };
+    return { ok: false, reason: `${label}: expected search envelopes` };
   }
   if (pages.some((page) => typeof page.incomplete_results !== 'boolean')) {
-    return { ok: false, code: 'malformed-envelope', reason: `${label}: malformed incomplete-results flag` };
+    return { ok: false, reason: `${label}: malformed incomplete-results flag` };
   }
   if (pages.some((page) => page.incomplete_results)) {
-    return { ok: false, code: 'incomplete', reason: `${label}: GitHub search marked the result incomplete` };
+    return { ok: false, reason: `${label}: GitHub search marked the result incomplete` };
   }
   if (pages.some((page) => !Array.isArray(page.items)
     || !isNonNegativeInteger(page.total_count))) {
-    return { ok: false, code: 'malformed-envelope', reason: `${label}: malformed search envelope` };
+    return { ok: false, reason: `${label}: malformed search envelope` };
   }
   const expectedCount = pages[0]?.total_count ?? 0;
   if (pages.some((page) => page.total_count !== expectedCount)) {
-    return { ok: false, code: 'malformed-envelope', reason: `${label}: search page totals disagree` };
+    return { ok: false, reason: `${label}: search page totals disagree` };
   }
   if (expectedCount > 1000) {
-    return { ok: false, code: 'over1000', reason: `${label}: search result exceeds GitHub's 1000-result ceiling` };
+    return { ok: false, reason: `${label}: search result exceeds GitHub's 1000-result ceiling` };
   }
   const items = pages.flatMap((page) => page.items);
   if (expectedCount !== items.length) {
-    return { ok: false, code: 'truncated', reason: `${label}: search result is truncated (${items.length} of ${expectedCount} items)` };
+    return { ok: false, reason: `${label}: search result is truncated (${items.length} of ${expectedCount} items)` };
   }
   const invalid = items.findIndex((item) => !isIssueListItem(item, { closed, repo })
     || (item.pull_request !== undefined && item.pull_request !== null));
-  if (invalid !== -1) return { ok: false, code: 'invalid-item', reason: `${label}: malformed issue-only item at index ${invalid}` };
+  if (invalid !== -1) return { ok: false, reason: `${label}: malformed issue-only item at index ${invalid}` };
   const seenNumbers = new Set();
   const duplicate = items.findIndex((item) => {
     if (seenNumbers.has(item.number)) return true;
     seenNumbers.add(item.number);
     return false;
   });
-  if (duplicate !== -1) return { ok: false, code: 'duplicate', reason: `${label}: duplicate issue number at index ${duplicate}` };
+  if (duplicate !== -1) return { ok: false, reason: `${label}: duplicate issue number at index ${duplicate}` };
   return { ok: true, value: items };
+}
+
+function closedWindowSearchArgs(repo, fromDay, toDay) {
+  const query = encodeURIComponent(`repo:${repo} is:issue state:closed closed:${fromDay}..${toDay}`);
+  return ['api', `search/issues?q=${query}&per_page=100`, '--paginate'];
+}
+
+// GitHub search stops at 1000 results. The first read is the unchanged closed search. Only an
+// over-ceiling population is split into disjoint UTC-day windows, each read as a complete search;
+// a single day still over the ceiling, or any incomplete window, refuses the whole population.
+// shortcut: one bisection level per over-ceiling day range; revisit if GitHub's
+// ceiling or the closed-search qualifiers change.
+function readClosedPopulation(callGh, repo, sinceDate, todayDay) {
+  const label = 'recently closed issue list';
+  const ceiling = /1000-result ceiling/;
+  const readQuery = (args) => {
+    const result = callGh(args);
+    if (!processSucceeded(result)) return { ok: false, reason: `${label}: gh search did not complete` };
+    return readIssueSearch(result, label, { closed: true, repo });
+  };
+  const sinceDay = sinceDate.slice(0, 10);
+  const first = readQuery(issueSearchArgs(repo, 'closed', sinceDate));
+  if (first.ok || !ceiling.test(first.reason) || sinceDay === todayDay) return first;
+  const readRange = (fromDay, toDay) => {
+    const parsed = readQuery(closedWindowSearchArgs(repo, fromDay, toDay));
+    if (parsed.ok || !ceiling.test(parsed.reason) || fromDay === toDay) return parsed;
+    return splitRange(fromDay, toDay);
+  };
+  const splitRange = (fromDay, toDay) => {
+    const fromMs = Date.parse(`${fromDay}T00:00:00Z`);
+    const spanDays = (Date.parse(`${toDay}T00:00:00Z`) - fromMs) / DAY;
+    const midDay = new Date(fromMs + Math.floor(spanDays / 2) * DAY).toISOString().slice(0, 10);
+    const nextDay = new Date(Date.parse(`${midDay}T00:00:00Z`) + DAY).toISOString().slice(0, 10);
+    const left = readRange(fromDay, midDay);
+    if (!left.ok) return left;
+    const right = readRange(nextDay, toDay);
+    if (!right.ok) return right;
+    const items = [...left.value, ...right.value];
+    if (new Set(items.map((item) => item.number)).size !== items.length) {
+      return { ok: false, reason: `${label}: duplicate issue number across day windows` };
+    }
+    return { ok: true, value: items };
+  };
+  return splitRange(sinceDay, todayDay);
 }
 
 function readObject(result, label, predicate = isRecord) {
@@ -346,6 +425,30 @@ function isIssueDetail(item) {
 
 function isIssueComment(item) {
   return isRecord(item) && typeof item.body === 'string' && isTimestamp(item.created_at);
+}
+
+function hasCanonicalIssueCommentIdentity(item, repo, issueNumber) {
+  if (!isIssueComment(item) || !Number.isSafeInteger(item.id) || item.id < 1
+    || !isHttpUrl(item.issue_url) || !isHttpUrl(item.html_url) || !isHttpUrl(item.url)) return false;
+  const expectedRepo = repo.toLowerCase();
+  const expectedIssuePath = `/repos/${expectedRepo}/issues/${issueNumber}`;
+  try {
+    const issueUrl = new URL(item.issue_url);
+    const htmlUrl = new URL(item.html_url);
+    const commentUrl = new URL(item.url);
+    return issueUrl.protocol === 'https:'
+      && issueUrl.hostname.toLowerCase() === 'api.github.com'
+      && issueUrl.pathname.toLowerCase() === expectedIssuePath
+      && htmlUrl.protocol === 'https:'
+      && htmlUrl.hostname.toLowerCase() === 'github.com'
+      && htmlUrl.pathname.toLowerCase() === `/${expectedRepo}/issues/${issueNumber}`
+      && htmlUrl.hash === `#issuecomment-${item.id}`
+      && commentUrl.protocol === 'https:'
+      && commentUrl.hostname.toLowerCase() === 'api.github.com'
+      && commentUrl.pathname.toLowerCase() === `/repos/${expectedRepo}/issues/comments/${item.id}`;
+  } catch {
+    return false;
+  }
 }
 
 function isTimelineEvent(item) {
@@ -558,7 +661,7 @@ function execMutation(deps, args) {
   return { ok: false, result, code: EXIT_CODES.MUTATION_RECONCILE_REQUIRED };
 }
 
-function validatePullRequestPointers(repo, issueNumber, text, deps) {
+function validatePullRequestPointers(repo, issueNumber, text, deps, parentNumber = null) {
   for (const ref of pullRequestReferences(text, repo)) {
     if (ref.host !== 'github.com' || ref.repo !== repo.toLowerCase()) {
       print(deps.stdout, msg(
@@ -575,16 +678,29 @@ function validatePullRequestPointers(repo, issueNumber, text, deps) {
       return false;
     }
     const parsed = readPullRequestFor(repo, ref.number, result, `PR #${ref.number}`);
-    if (!parsed.ok || !parsed.value.merged_at || !positivelyReferencesIssue(parsed.value.title || '', parsed.value.body || '', issueNumber, repo)) {
+    // A comment on a merged PR may also cite a Verify issue's parent, when the PR references that parent.
+    const referencedNumbers = ref.comment && parentNumber !== null ? [issueNumber, parentNumber] : [issueNumber];
+    if (!parsed.ok || !parsed.value.merged_at
+      || !referencedNumbers.some((number) => positivelyReferencesIssue(parsed.value.title || '', parsed.value.body || '', number, repo))) {
       print(deps.stdout, msg(
         `PR #${ref.number} is not valid closure evidence`,
-        'the PR must be merged and reference this issue',
+        'the PR must be merged and reference this issue, or its parent for a comment',
         'link the merged PR that delivered this issue, or defer the criterion to Verify'
       ));
       return false;
     }
   }
   return true;
+}
+
+// The parent a Verify issue was split from, read the same way deferred closures read it.
+function verifyParentNumber(issue, repo) {
+  const parent = issue?.parent || issue?.parent_issue;
+  if (isRecord(parent) && hasCanonicalIssueIdentity(parent, repo, parent.number)) return parent.number;
+  const match = typeof issue?.parent_issue_url === 'string' ? issue.parent_issue_url.match(/\/issues\/(\d+)$/) : null;
+  if (!match) return null;
+  const number = Number(match[1]);
+  return hasCanonicalIssueIdentity({ number, html_url: issue.parent_issue_url }, repo, number) ? number : null;
 }
 
 function positivelyReferencesIssue(title, body, issueNumber, repo) {
@@ -600,11 +716,13 @@ function positivelyReferencesIssue(title, body, issueNumber, repo) {
     const beforeOnLine = text.slice(lineStart, match.index).split(/[.;]\s+/).at(-1);
     const lineEnd = text.indexOf('\n', match.index);
     const afterOnLine = text.slice(match.index + match[0].length, lineEnd === -1 ? text.length : lineEnd);
+    // "unrelated" denies only as "unrelated to" or as the predicate "is unrelated" before the target;
+    // a neutral scope qualifier such as "unrelated test fixture changes under #N" still references it.
     // A parenthesized metadata reference has its own scope, as in "not GitHub
     // Actions (Refs #7)". Directly negating that metadata still denies linkage.
     const explicitReferenceMarker = /\(\s*(?:refs?|references)\s*:?\s*$/i.test(beforeOnLine);
     const negatedReferenceMarker = /\b(?:not|never|unrelated(?:\s+to)?)\s*(?:(?:address|resolve|fix|relate|related|close|deliver|implement|reference|referencing|refer|referring|apply|cover|touch|see)\b[^();.\n]*)?\(\s*(?:refs?|references)\s*:?\s*$/i.test(beforeOnLine);
-    const negatedBefore = /\b(?:unrelated(?:\s+to)?|does\s+not|doesn't|do\s+not|did(?:n't| not)|won(?:'t| not)|would(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|not)\b/i.test(beforeOnLine);
+    const negatedBefore = /\bunrelated\s+to\b|\b(?:is|are|was|were)\s+unrelated\s*$|\b(?:does\s+not|doesn't|do\s+not|did(?:n't| not)|won(?:'t| not)|would(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|not)\b/i.test(beforeOnLine);
     if (negatedReferenceMarker || (negatedBefore && !explicitReferenceMarker)
       || /^\s*(?:(?:but|and)\s+)?(?:(?:is|was|does|do|did|will|would)\s+)?(?:not|isn't|wasn't|doesn't|don't|didn't|won't|wouldn't)\s+(?:address|resolve|fix|relate|close|deliver|implement|reference|apply|cover|touch)\b/i.test(afterOnLine)) return false;
   }
@@ -785,7 +903,7 @@ function stripFrontMatter(text) {
     }
   }
   if (end === -1) return text;
-  return lines.slice(end + 1).join('\n').replace(/^\n+/, '');
+  return lines.slice(end + 1).join('\n').replace(/^(?:\r?\n)+/, '');
 }
 
 // Parses the leading `---`-delimited YAML-ish front matter into a plain object. Only understands
@@ -805,7 +923,7 @@ function parseFrontMatter(text) {
   if (end === -1) return {};
   const result = {};
   for (const line of lines.slice(1, end)) {
-    const m = line.match(/^([A-Za-z_][A-Za-z0-9_]*):\s*(.*)$/);
+    const m = line.match(/^([A-Za-z_][A-Za-z0-9_]*):\s*(.*?)\r?$/);
     if (!m) continue;
     const key = m[1];
     let val = m[2].trim();
@@ -834,7 +952,7 @@ function requiredHeadingsFor(kind, repoRoot, deps) {
   const templatePath = resolveTemplatePath(kind, repoRoot, deps);
   const raw = deps.fs.readFileSync(templatePath, 'utf8');
   const fm = parseFrontMatter(raw);
-  return Array.isArray(fm.required) ? fm.required : [];
+    return Array.isArray(fm.required) ? fm.required : [];
 }
 
 function findLegacyTrackers(deps, repoRoot) {
@@ -916,7 +1034,7 @@ function parseReportSince(raw) {
 }
 
 function lintBody(kind, required, bodyText, flags) {
-  const gaps = [];
+    const gaps = [];
   const sections = parseSections(bodyText);
 
   for (const heading of required) {
@@ -939,9 +1057,11 @@ function lintBody(kind, required, bodyText, flags) {
   }
 
   if (required.includes('Acceptance criteria') && sections['Acceptance criteria'] !== undefined) {
+    let acCount = 0;
     for (const rawLine of sections['Acceptance criteria'].split('\n')) {
       const line = rawLine.trim();
       if (!line.startsWith('- [')) continue;
+      acCount += 1;
       if (!/^- \[[ xX]\] AC\d+:/.test(line)) {
         gaps.push({
           what: `an acceptance-criteria line is not numbered: "${line}"`,
@@ -949,6 +1069,22 @@ function lintBody(kind, required, bodyText, flags) {
           example: '- [ ] AC1: the fix stops the crash on reload',
         });
       }
+    }
+    if (acCount > 4) {
+      gaps.push({
+        what: `${acCount} acceptance criteria (> 4) — split into smaller child issues or file as type:epic (advisory; does not block filing)`,
+        fix: 'keep 1-4 criteria per issue for single-turn focus',
+        example: '- [ ] AC1 to AC4 only; move extra criteria to child tasks',
+      });
+    }
+    const acText = sections['Acceptance criteria'];
+    const unquantifiedMatch = acText.match(/\b(?:every|all)\s+([a-z-]+)\b(?!\s+(?:of\s+\d+|\d+|\(\d+\)|listed|named))/i);
+    if (unquantifiedMatch && !/\b\d+\b/i.test(acText)) {
+      gaps.push({
+        what: `acceptance criteria mentions "${unquantifiedMatch[0]}" without a stated count/denominator`,
+        fix: 'name the exact count, list of targets, or denominator to keep the criteria falsifiable',
+        example: '- [ ] AC1: all 6 resolvers pass verification',
+      });
     }
   }
 
@@ -1077,7 +1213,7 @@ function parseAcceptanceDecisions(body, requiredACs) {
   return { decisions, malformed };
 }
 
-function resolveAcceptanceDecisions(body, repo, issueNumber, requiredACs, deps, request = deps.gh) {
+function resolveAcceptanceDecisions(body, repo, issueNumber, requiredACs, comments, deps, request = deps.gh) {
   const parsed = parseAcceptanceDecisions(body, requiredACs);
   if (parsed.malformed.length) {
     return { ok: false, reason: parsed.malformed.join('; ') };
@@ -1088,7 +1224,7 @@ function resolveAcceptanceDecisions(body, repo, issueNumber, requiredACs, deps, 
   if (!answer || isEmptyOrPlaceholder(answer)) {
     return { ok: false, reason: 'an Acceptance decisions section requires an Answer pointer' };
   }
-  const pointer = validateIssuePointers(repo, issueNumber, answer, deps, request);
+  const pointer = validateDecisionAnswerPointer(repo, issueNumber, answer, comments, deps, request);
   if (!pointer.ok) {
     return { ok: false, reason: `the Answer pointer is not resolvable (${pointer.reason})` };
   }
@@ -1177,10 +1313,17 @@ function positiveSuccessProblem(text) {
   const value = String(text);
   const modality = unsupportedResultModalityMatch(value);
   if (modality) return `conditional or future wording matched "${modality[0]}"`;
-  // Explicit absence of errors can be a positive observation; other negative and zero states
-  // (such as zero tests or missing proof) remain disqualifying.
-  const outcomeText = value.replace(/\b(?:zero|no|without)\s+errors\b/gi, 'clean outcome');
-  const negative = /\b(?:no|not|never|without|pending|tbd|todo|unknown|unverified|unconfirmed|unchecked|unvalidated|impossible|unattainable|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|blocked|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.exec(outcomeText);
+  // These zero counts describe an empty planner result, and a zero count of observed
+  // records is an observation, not a missing one. "failure records" names a record
+  // type, not a failed result. Keep every other zero-result or bare failure description negative.
+  const withoutObservedCounts = value
+    .replace(/\bzero\s+(?:unmatched\s+)?candidates?\b/gi, '')
+    .replace(/\bzero\s+unmatched\s+pairs?\b/gi, '')
+    .replace(/\bzero\s+(?:(?:new|further|additional|other)\s+)*(?:records?|rows?|items?|entries)\b/gi, '')
+    .replace(/\bfailure\s+records?\b/gi, '')
+    // Explicit absence of errors is a positive observation; other negative and zero states stay disqualifying.
+    .replace(/\b(?:zero|no|without)\s+errors\b/gi, 'clean outcome');
+  const negative = /\b(?:no|not|never|without|pending|tbd|todo|unknown|unverified|unconfirmed|unchecked|unvalidated|impossible|unattainable|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|blocked|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.exec(withoutObservedCounts);
   if (negative) return `negative or unfinished wording matched "${negative[0]}"`;
   return /\b(?:pass(?:ed|es)?|success(?:ful(?:ly)?)?|succeed(?:ed|s)?|verified|observed|rendered|matched|confirmed|shows?|returns?)\b/i.test(value) ? null : 'no explicit positive result word; state passed, observed or confirmed';
 }
@@ -1243,13 +1386,69 @@ function validateIssuePointers(repo, issueNumber, text, deps, request = deps.gh)
   return { ok: true };
 }
 
+function decisionCommentLinks(text, repo, issueNumber) {
+  const expectedPath = '/' + repo.toLowerCase() + '/issues/' + issueNumber;
+  const tokens = String(text).match(/https?:\/\/[^\s<>"']+/gi) || [];
+  return tokens.flatMap((token) => {
+    const value = token.replace(/[),.;!?]+$/, '');
+    try {
+      const url = new URL(value);
+      if (url.hostname.toLowerCase() !== 'github.com' || url.pathname.toLowerCase() !== expectedPath) return [];
+      const idMatch = /^#issuecomment-(\d+)$/i.exec(url.hash);
+      return [{
+        url: value,
+        id: idMatch ? Number(idMatch[1]) : null,
+        canonical: url.protocol === 'https:'
+          && url.host.toLowerCase() === 'github.com'
+          && url.username === ''
+          && url.password === ''
+          && !url.search
+          && Boolean(idMatch)
+          && Number.isSafeInteger(Number(idMatch?.[1])),
+      }];
+    } catch {
+      return [];
+    }
+  });
+}
+
+function validateDecisionAnswerPointer(repo, issueNumber, text, comments, deps, request = deps.gh) {
+  const value = String(text || '');
+  if (!hasDurablePointer(value)) return { ok: false, reason: 'missing' };
+  if (issueNumberReferences(value).includes(Number(issueNumber))) return { ok: false, reason: 'self-reference' };
+
+  const sameIssueReferences = issueUrlReferences(value).filter((ref) => ref.repo === repo.toLowerCase()
+    && ref.number === Number(issueNumber));
+  if (!sameIssueReferences.length) return validateIssuePointers(repo, issueNumber, value, deps, request);
+
+  const commentLinks = decisionCommentLinks(value, repo, issueNumber);
+  if (commentLinks.length !== sameIssueReferences.length
+    || commentLinks.some((link) => !link.canonical || !Number.isSafeInteger(link.id))) {
+    return { ok: false, reason: 'self-reference' };
+  }
+
+  for (const link of commentLinks) {
+    const comment = comments.find((item) => item.id === link.id
+      && hasCanonicalIssueCommentIdentity(item, repo, issueNumber));
+    if (!comment) return { ok: false, reason: 'missing-comment' };
+    if (comment.author_association !== 'OWNER') {
+      return { ok: false, reason: 'not-owner-comment' };
+    }
+  }
+
+  const remaining = commentLinks.reduce((current, link) => current.replace(link.url, ''), value);
+  return hasDurablePointer(remaining)
+    ? validateIssuePointers(repo, issueNumber, remaining, deps, request)
+    : { ok: true };
+}
+
 function pullRequestReferences(text, defaultRepo = null) {
   const refs = [];
-  const re = /https?:\/\/([^/\s]+)\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)\b/gi;
+  const re = /https?:\/\/([^/\s]+)\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)\b(#issuecomment-\d+)?/gi;
   let match;
   while ((match = re.exec(String(text)))) {
     const host = match[1].toLowerCase();
-    refs.push({ host: host === 'www.github.com' ? 'github.com' : host, repo: match[2].toLowerCase(), number: match[3] });
+    refs.push({ host: host === 'www.github.com' ? 'github.com' : host, repo: match[2].toLowerCase(), number: match[3], comment: Boolean(match[4]) });
   }
   if (defaultRepo) {
     const typed = /\b(?:PR|pull\s+request)\s+#(\d+)\b/gi;
@@ -1325,13 +1524,14 @@ function latestReopenTime(issue, deps, request = deps.gh, repo = null) {
     print(deps.stderr, msg('issue timeline identity is invalid', 'reopen history cannot be checked safely', 'repair the GitHub issue identity and retry'));
     return { ok: false };
   }
-  const args = ['api', timelineUrl, '--paginate', '--slurp'];
+  // No --slurp: gh 2.46 merges paginated arrays itself; readPaginated handles both shapes.
+  const args = ['api', timelineUrl, '--paginate'];
   const result = request(args);
   if (!processSucceeded(result)) {
     reportGhFailure(deps, args, result);
     return { ok: false };
   }
-  const parsed = readPaginated(result, 'issue timeline', isTimelineEvent, { requireSlurp: true });
+  const parsed = readPaginated(result, 'issue timeline', isTimelineEvent);
   if (!parsed.ok) {
     print(deps.stderr, msg('issue timeline returned incomplete data', parsed.reason, 'repair the GitHub response and retry'));
     return { ok: false };
@@ -1384,9 +1584,9 @@ function isCanonicalIssueCommentUrl(value, repo, issueNumber) {
   }
 }
 
-function isValidDeferredVerify(issue, repo, parentNumber, successText, missingACs = []) {
+function isValidDeferredVerify(issue, repo, parentNumber, successText, missingACs = [], deps) {
   if (!issue || !['open', 'closed'].includes(issue.state) || !/^Verify:\s+/i.test(issue.title || '')) return false;
-  if (!deferredParentMatches(issue, repo, parentNumber)) return false;
+  if (!deferredParentMatches(issue, repo, parentNumber, deps)) return false;
   const body = issue.body || '';
   const sections = parseSections(body);
   for (const heading of ['What to confirm', 'Check when', 'How to check']) {
@@ -1408,9 +1608,9 @@ function isValidDeferredVerify(issue, repo, parentNumber, successText, missingAC
   return new RegExp(`(?:#${parentNumber}(?:\\D|$)|/issues/${parentNumber}(?:\\D|$))`).test(body);
 }
 
-function isValidDeferredClosureTarget(issue, repo, parentNumber, parentIssue, missingACs) {
+function isValidDeferredClosureTarget(issue, repo, parentNumber, parentIssue, missingACs, deps) {
   if (!issue || !['open', 'closed'].includes(issue.state) || !/^Verify:\s+/i.test(issue.title || '')) return false;
-  if (!deferredParentMatches(issue, repo, parentNumber)) return false;
+  if (!deferredParentMatches(issue, repo, parentNumber, deps)) return false;
   const sections = parseSections(issue.body || '');
   if (['What to confirm', 'Check when', 'How to check'].some((heading) => isEmptyOrPlaceholder(sections[heading]))) return false;
   const whatToConfirm = deferredTargetText(sections['What to confirm']);
@@ -1461,6 +1661,7 @@ function extractVerifiedEvidence(comments) {
       states.set(m[1], {
         passed,
         comment: c,
+        line,
         warning: passed && !hasPositiveEvidenceContext(line) ? line.replace(/^Log · verified:\s*/, '').trim() : null,
       });
     }
@@ -1468,14 +1669,17 @@ function extractVerifiedEvidence(comments) {
 
   const verifiedACs = new Set();
   const verifiedComments = new Set();
+  // Only the passing AC lines are proof. Other lines in the same comment may cite a superseded PR as context.
+  const verifiedLines = [];
   const wordingWarnings = [];
-  for (const [ac, { passed, comment, warning }] of states) {
+  for (const [ac, { passed, comment, line, warning }] of states) {
     if (!passed) continue;
     verifiedACs.add(ac);
     verifiedComments.add(comment);
+    verifiedLines.push(line);
     if (warning) wordingWarnings.push(warning);
   }
-  return { verifiedACs, verifiedComments: [...verifiedComments], wordingWarnings };
+  return { verifiedACs, verifiedComments: [...verifiedComments], verifiedLines, wordingWarnings };
 }
 
 function labelName(l) {
@@ -1497,7 +1701,7 @@ function countedOpenIssues(items, settings) {
   return items.filter(isTrackedIssue).filter((it) => !isAutomationIssue(it, settings));
 }
 
-// Lane of an open issue: Alerts, then Waiting, then Decisions, then Now (same order as backlog-health).
+// Lane of an open issue: Alerts, then Waiting, then Decisions, then Now.
 function budgetLane(it, settings) {
   const title = it.title || '';
   if (isAutomationIssue(it, settings) || title.startsWith('[bot-alert]')) return 'alerts';
@@ -1527,13 +1731,38 @@ function backlogStatusLine(n, budget) {
   return { diff, status };
 }
 
-// Fetches the exact same open-issue count `report` computes. Failures have finite safe codes;
-// never expose process stderr or parser messages because they can contain response data.
+function safeBacklogRefusalReason(reason) {
+  const known = new Set([
+    'open backlog: expected slurped search envelopes',
+    'open backlog: malformed incomplete-results flag',
+    'open backlog: GitHub search marked the result incomplete',
+    'open backlog: malformed search envelope',
+    'open backlog: search page totals disagree',
+    "open backlog: search result exceeds GitHub's 1000-result ceiling",
+  ]);
+  if (known.has(reason)) return reason;
+  if (/^open backlog: search result is truncated \(\d+ of \d+ items\)$/.test(reason)) {
+    return 'open backlog: truncated search results';
+  }
+  if (/^open backlog: malformed issue-only item at index \d+$/.test(reason)) {
+    return 'open backlog: malformed issue-only item';
+  }
+  if (/^open backlog: duplicate issue number at index \d+$/.test(reason)) {
+    return 'open backlog: duplicate issue number';
+  }
+  if (typeof reason === 'string' && reason.startsWith('open backlog: malformed JSON')) {
+    return 'open backlog: malformed JSON response';
+  }
+  return 'open backlog: search request failed or returned unsupported data';
+}
+
+// Fetches the exact same open-issue count `report` computes. Preserve a safe parser reason so a
+// successful mutation can report why its informational recount was withheld without exposing data.
 function fetchOpenBacklogCount(deps, repo, settings) {
   const args = issueSearchArgs(repo, 'open');
   const r = deps.gh(args);
   const parsed = readIssueSearch(r, 'open backlog', { repo });
-  if (!parsed.ok) return { ok: false, reason: processSucceeded(r) ? (parsed.code || 'malformed-envelope') : safeProcessFailureCode(r) };
+  if (!parsed.ok) return { ok: false, reason: safeBacklogRefusalReason(parsed.reason) };
   return { ok: true, count: budgetCountedIssues(parsed.value, settings).length };
 }
 
@@ -1541,6 +1770,7 @@ function printBacklogLine(deps, repo, settings) {
   const result = fetchOpenBacklogCount(deps, repo, settings);
   if (!result.ok) {
     print(deps.stdout, msg('the backlog line could not be computed', 'the open-issue count could not be fetched', 'run `issue.mjs report` to retry'));
+    print(deps.stdout, `Backlog recount refusal: ${result.reason}`);
     return false;
   }
   const { status } = backlogStatusLine(result.count, settings.openIssueBudget);
@@ -1553,7 +1783,8 @@ function printBacklogLine(deps, repo, settings) {
 function mutationAuditResult(deps, repo, settings) {
   const result = fetchOpenBacklogCount(deps, repo, settings);
   if (!result.ok) {
-    print(deps.stdout, `Warning: backlog count unavailable (${result.reason}); the mutation succeeded, do not retry it. Run issue.mjs report for the audited count.`);
+    print(deps.stdout, 'Warning: backlog count unavailable; the mutation succeeded, do not retry it. Run `issue.mjs report` for the audited count.');
+    print(deps.stdout, `Backlog recount refusal: ${result.reason}`);
     return EXIT_CODES.OK;
   }
   const { status } = backlogStatusLine(result.count, settings.openIssueBudget);
@@ -1564,6 +1795,9 @@ function mutationAuditResult(deps, repo, settings) {
 // --- Claim identity / staleness (shared by `claim` and `report`) ---
 
 function computeIdentity(flags, deps) {
+  // A supplied label is used exactly as given, so later log/handoff/eligible calls with the same
+  // --as match from any checkout. Pass "<branch> · <label>" to have the branch-activity check read
+  // that branch; a bare label names no branch (see claimantCommitQuery).
   if (flags.as) return flags.as;
   const branchResult = deps.git(['rev-parse', '--abbrev-ref', 'HEAD']);
   const topResult = deps.git(['rev-parse', '--show-toplevel']);
@@ -1576,76 +1810,35 @@ function computeIdentity(flags, deps) {
   return `${branch} · ${basename(top)} · checkout-${checkoutKey}`;
 }
 
-// Caller-supplied correlation metadata; no provider lookup or liveness inference.
-function validClaimOwner(value, versioned = false) {
-  const required = ['provider', 'nativeId', 'host', 'cwd'];
-  const allowed = [...required, 'projectId', 'version'];
-  const validText = (text) => typeof text === 'string' && text.trim().length > 0
-    && text === text.trim() && !/[\u0000-\u001f\u007f]/.test(text);
-  return isRecord(value)
-    && Object.keys(value).every((key) => allowed.includes(key))
-    && required.every((key) => validText(value[key]))
-    && (!hasOwn(value, 'projectId') || validText(value.projectId))
-    && ((!versioned && !hasOwn(value, 'version')) || value.version === 1)
-    && (posix.isAbsolute(value.cwd) || win32.isAbsolute(value.cwd));
-}
-
-function claimOwnerFromBody(body) {
-  const lines = String(body || '').split('\n').filter((line) => /^\s*Claim\s+owner\s*:/i.test(line));
-  if (!lines.length) return { owner: null, ownerStatus: 'legacy' };
-  if (lines.length !== 1 || !lines[0].startsWith('Claim owner: ')) return { owner: null, ownerStatus: 'invalid' };
-  try {
-    const owner = JSON.parse(lines[0].slice('Claim owner: '.length));
-    if (validClaimOwner(owner, true)) return { owner, ownerStatus: 'valid' };
-  } catch { /* Invalid metadata must not acquire legacy same-display privileges. */ }
-  return { owner: null, ownerStatus: 'invalid' };
-}
-
-function sameClaimOwner(left, right) {
-  return !!left && !!right && ['provider', 'nativeId', 'host', 'cwd', 'projectId']
-    .every((key) => left[key] === right[key]);
-}
-
-function claimIdentityFromBody(body) {
-  const m = (body || '').match(/^Log · claimed: ([^\n]+)(?:\n|$)/);
-  if (!m) return null;
-  return m[1].replace(/ \(took over a claim quiet since [^)]+\)$/, '');
-}
-
-// Returns null when the issue has no active (unreleased) claim, else
-// { identity, earliest (the claim comment), lastCommentAt (ms epoch) }.
-function activeClaimStatus(comments) {
-  const handoffs = comments
-    .filter((c) => (c.body || '').startsWith('Log · handoff'))
-    .map((comment, index) => ({ comment, index }))
-    .sort((a, b) => {
-      const timeDiff = new Date(a.comment.created_at) - new Date(b.comment.created_at);
-      if (timeDiff) return timeDiff;
-      if (Number.isInteger(a.comment.id) && Number.isInteger(b.comment.id) && a.comment.id !== b.comment.id) {
-        return a.comment.id - b.comment.id;
-      }
-      return a.index - b.index;
-    })
-    .map(({ comment }) => comment);
-  const lastHandoffTime = handoffs.length ? new Date(handoffs[handoffs.length - 1].created_at).getTime() : -Infinity;
-  const claims = comments
-    .filter((c) => (c.body || '').startsWith('Log · claimed'))
-    .filter((c) => new Date(c.created_at).getTime() > lastHandoffTime)
-    .map((comment, index) => ({ comment, index }))
-    .sort((a, b) => {
-      const timeDiff = new Date(a.comment.created_at) - new Date(b.comment.created_at);
-      if (timeDiff) return timeDiff;
-      if (Number.isInteger(a.comment.id) && Number.isInteger(b.comment.id) && a.comment.id !== b.comment.id) {
-        return a.comment.id - b.comment.id;
-      }
-      return a.index - b.index;
-    })
-    .map(({ comment }) => comment);
-  if (!claims.length) return null;
-  const earliest = claims[0];
-  const lastCommentAt = comments.reduce((max, c) => Math.max(max, new Date(c.created_at).getTime()), 0);
-  const latest = claims[claims.length - 1];
-  return { identity: claimIdentityFromBody(latest.body), earliest, latest, lastCommentAt, ...claimOwnerFromBody(latest.body) };
+function cmdLease(args, flags, deps) {
+  const number = parseIssueNumber(args[0]);
+  if (number === null || !flags.json) {
+    printUsage(deps, number === null ? `'${args[0] ?? ''}' is not a valid issue number` : 'lease requires --json',
+      'lease reads the active claim and does not mutate issue state', 'run `issue.mjs lease <number> --json`');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  const repo = repoOrFail(flags, deps);
+  if (!repo) return EXIT_CODES.GH_FAILURE;
+  const commentsArgs = ['api', `repos/${repo}/issues/${number}/comments`, '--paginate'];
+  let result;
+  try { result = execGh(deps, commentsArgs); } catch { result = null; }
+  if (!result) {
+    print(deps.stderr, msg(`claim state for #${number} could not be read`, 'the paginated comment history is incomplete', 'repair issue access and re-run this read-only lookup'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const parsed = readPaginated(result, `claim comments for #${number}`, isIssueComment);
+  if (!parsed.ok) {
+    print(deps.stderr, msg(`claim state for #${number} could not be confirmed`, parsed.reason, 'repair the comments response and re-run this read-only lookup'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const lease = activeClaimStatus(parsed.value);
+  const active = lease?.token ? lease : null;
+  print(deps.stdout, JSON.stringify({ number, active: active ? {
+    identity: active.identity,
+    token: active.token,
+    lastActivityAt: Number.isFinite(active.lastActivityAt) ? new Date(active.lastActivityAt).toISOString() : null,
+  } : null }));
+  return EXIT_CODES.OK;
 }
 
 // --- Command line reconstruction (for the `new` draft's "Re-run" line) ---
@@ -1658,6 +1851,36 @@ function reconstructFlags(flags, skip) {
     else parts.push(`--${k}`, String(v));
   }
   return parts;
+}
+
+function readTextFlag(value, deps, label = 'text') {
+  if (value === '-') {
+    return deps.readStdin ? deps.readStdin() : (deps.fs.readFileSync ? deps.fs.readFileSync(0, 'utf8') : '');
+  }
+  try {
+    return deps.fs.readFileSync(value, 'utf8');
+  } catch {
+    printUsage(deps, `--text-file '${value}' could not be read`, `the ${label} text has to come from somewhere`,
+      'check the path and try again');
+    return null;
+  }
+}
+
+function resolveTextInput(textVal, fileVal, deps, label = 'text') {
+  if (fileVal !== undefined) {
+    return readTextFlag(fileVal, deps, label);
+  }
+  if (textVal === '-') {
+    return deps.readStdin ? deps.readStdin() : (deps.fs.readFileSync ? deps.fs.readFileSync(0, 'utf8') : '');
+  }
+  if (typeof textVal === 'string' && textVal.startsWith('@') && textVal.length > 1) {
+    try {
+      return deps.fs.readFileSync(textVal.slice(1), 'utf8');
+    } catch {
+      return textVal;
+    }
+  }
+  return textVal;
 }
 
 // --- Commands ---
@@ -1804,7 +2027,7 @@ function cmdNew(args, flags, deps) {
   const required = requiredHeadingsFor(kind, repoRoot, deps);
   const gaps = lintBody(kind, required, bodyText, flags);
   const gapsReport = formatGapsReport(flags['body-file'], gaps);
-  if (gapsReport) print(deps.stdout, gapsReport);
+    if (gapsReport) print(deps.stdout, gapsReport);
 
   let finalBody = bodyText;
   if (duplicates.length) {
@@ -1815,7 +2038,27 @@ function cmdNew(args, flags, deps) {
   deps.fs.writeFileSync(createBodyPath, finalBody);
 
   const labels = [...kindDef.labels];
-  if (flags.priority) labels.push(`priority:${flags.priority}`);
+  if (flags.priority) {
+    labels.push(`priority:${flags.priority}`);
+  } else if (flags.parent) {
+    const parentNumber = parseIssueNumber(flags.parent);
+    if (parentNumber !== null) {
+      const parentResult = deps.gh(['api', `repos/${repo}/issues/${parentNumber}`]);
+      if (processSucceeded(parentResult)) {
+        const parsedParent = readIssueFor(repo, parentNumber, parentResult, 'parent issue');
+        if (parsedParent.ok && Array.isArray(parsedParent.value.labels)) {
+          const prioLabel = parsedParent.value.labels
+            .map((l) => (typeof l === 'string' ? l : l.name))
+            .find((name) => /^priority:P[0-3]$/i.test(name));
+          if (prioLabel) {
+            const inherited = prioLabel.slice('priority:'.length).toUpperCase();
+            labels.push(`priority:${inherited}`);
+            print(deps.stdout, `Inherited priority:${inherited} from parent #${parentNumber}`);
+          }
+        }
+      }
+    }
+  }
 
   const createArgs = ['issue', 'create', '--repo', repo, '--title', finalTitle, '--body-file', createBodyPath, '--label', labels.join(',')];
   if (flags.parent) createArgs.push('--parent', flags.parent);
@@ -1843,21 +2086,332 @@ function cmdNew(args, flags, deps) {
   return mutationAuditResult(deps, repo, settings);
 }
 
+// Does the claim identity carry genuine checkout-branch metadata, as `computeIdentity` writes it
+// (`<branch> · <checkout> · checkout-<8 hex>`) with a branch that is not reserved? Only then does the text before
+// the first ` · ` name a branch whose commits can show activity. A `--as` label such as a session name, `no branch · <dir>`
+// or a reserved branch (HEAD/main/master, shared by many checkouts) does not.
+const CHECKOUT_IDENTITY = /^(\S+) · .+ · checkout-[0-9a-f]{8}$/;
+function hasGenuineCheckoutBranch(identity) {
+  const branch = CHECKOUT_IDENTITY.exec(String(identity || ''))?.[1];
+  return Boolean(branch) && !['HEAD', 'main', 'master'].includes(branch);
+}
+
 // Did the claimant's branch get a commit after `sinceMs`? The claim identity starts with the branch.
 // Returns true/false, or null when GitHub could not answer (the claim then holds).
-// A branch that was never pushed (404/422) shows no commits: push or comment to keep a claim.
-function claimantCommittedSince(deps, repo, identity, sinceMs) {
-  const branch = String(identity || '').split(' · ')[0].trim();
-  if (!branch || ['no branch', 'HEAD', 'main', 'master'].includes(branch)) return null;
+// Quiet-stale recovery and the report read a branch that was never pushed (404/422) or is untrackable
+// (no branch/HEAD/main/master) as no commits: push or comment to keep a claim. The 6-hour idle takeover is
+// stricter: it needs genuine checkout-branch metadata and a strict answer (see evaluateClaimAvailability).
+// Identities are "<branch> · <label>"; a bare label (no separator) names no branch.
+const NON_BRANCH_NAMES = new Set(['no branch', 'HEAD', 'main', 'master']);
+
+function claimantCommitQuery(repo, identity, sinceMs) {
+  const parts = String(identity || '').split(' · ');
+  const branch = parts[0].trim();
+  if (parts.length < 2 || !branch || NON_BRANCH_NAMES.has(branch)) return null;
   const since = new Date(sinceMs).toISOString();
-  const r = deps.gh(['api', `repos/${repo}/commits?sha=${encodeURIComponent(branch)}&since=${encodeURIComponent(since)}&per_page=1`]);
-  if (!processSucceeded(r)) return /\b(?:404|422)\b|Not Found|No commit found/i.test(`${r?.stderr || ''}${r?.stdout || ''}`) ? false : null;
+  return ['api', `repos/${repo}/commits?sha=${encodeURIComponent(branch)}&since=${encodeURIComponent(since)}&per_page=1`];
+}
+
+// Branch work protects a lease only while it falls within the same freshness
+// window that admitted the takeover check: six hours for idle takeover, or the
+// configured stale threshold for stale takeover/reporting. Older commits must
+// not renew a lease indefinitely.
+function branchFreshnessSinceMs({ age, nowMs, staleDays, idleMs = IDLE_CLAIM_MS } = {}) {
+  if (!age?.valid || !Number.isFinite(nowMs) || !Number.isFinite(staleDays) || staleDays < 0
+      || !Number.isFinite(idleMs) || idleMs < 0) return null;
+  const freshnessMs = age.stale ? staleDays * 24 * 60 * 60 * 1000 : age.idle ? idleMs : null;
+  return freshnessMs === null ? null : nowMs - freshnessMs;
+}
+
+// `strict` (the idle takeover) accepts only a successful response whose list is empty as proof of inactivity: a missing
+// branch (404/422) or a list holding only commits older than the window is unknown, not inactive.
+function parseClaimantCommitActivity(result, sinceMs, { strict = false } = {}) {
+  if (!processSucceeded(result)) {
+    return !strict && /\b(?:404|422)\b|Not Found|No commit found/i.test(`${result?.stderr || ''}${result?.stdout || ''}`) ? false : null;
+  }
   try {
-    const list = JSON.parse(r.stdout);
-    return Array.isArray(list) ? list.length > 0 : null;
+    const list = JSON.parse(result.stdout);
+    if (!Array.isArray(list)) return null;
+    if (!list.length) return false;
+    const timestamps = list.map((item) => {
+      const value = item?.commit?.committer?.date ?? item?.commit?.author?.date;
+      const parsed = typeof value === 'string' ? Date.parse(value) : NaN;
+      return Number.isFinite(parsed) ? parsed : null;
+    });
+    if (timestamps.some((timestamp) => timestamp === null)) return null;
+    const recent = timestamps.some((timestamp) => timestamp >= sinceMs);
+    return recent || !strict ? recent : null;
   } catch {
     return null;
   }
+}
+
+function claimantCommittedSince(deps, repo, identity, sinceMs, invoke = deps.gh, options = {}) {
+  const query = claimantCommitQuery(repo, identity, sinceMs);
+  if (!query) return false;
+  let r;
+  try { r = invoke(query); } catch { return null; }
+  return parseClaimantCommitActivity(r, sinceMs, options);
+}
+
+async function claimantCommittedSinceAsync(deps, repo, identity, sinceMs) {
+  const query = claimantCommitQuery(repo, identity, sinceMs);
+  if (!query) return false;
+  try {
+    return parseClaimantCommitActivity(await deps.ghAsync(query), sinceMs);
+  } catch {
+    return null;
+  }
+}
+
+function loadClaimEligibility(deps, repo, issueNumber) {
+  const issueArgs = ['api', `repos/${repo}/issues/${issueNumber}`];
+  let issueResult;
+  try { issueResult = deps.gh(issueArgs); } catch { return { ok: false, reason: 'issue metadata could not be read' }; }
+  if (!processSucceeded(issueResult)) return { ok: false, reason: 'issue metadata could not be read' };
+  let issue;
+  try { issue = JSON.parse(issueResult.stdout); } catch { return { ok: false, reason: 'issue metadata was malformed' }; }
+  if (!issue || issue.number !== issueNumber || !['open', 'closed'].includes(issue.state)
+      || typeof issue.body !== 'string' || !Array.isArray(issue.labels)
+      || issue.labels.some((label) => (typeof label === 'string' && !label)
+        || (typeof label !== 'string' && (typeof label?.name !== 'string' || !label.name)))) {
+    return { ok: false, reason: 'issue metadata was incomplete' };
+  }
+
+  const dependencyArgs = ['api', `repos/${repo}/issues/${issueNumber}/dependencies/blocked_by`, '--paginate'];
+  let dependencyResult;
+  try { dependencyResult = execGh(deps, dependencyArgs); } catch { return { ok: false, reason: 'native dependency list is unknown' }; }
+  if (!dependencyResult) return { ok: false, reason: 'native dependency list is unknown' };
+  const parsedDependencies = readPaginated(dependencyResult, 'native dependency list', (item) => Number.isSafeInteger(item?.number) && item.number > 0);
+  if (!parsedDependencies.ok) return { ok: false, reason: parsedDependencies.reason };
+  const blockedBy = parsedDependencies.value;
+  const dependencies = [];
+  const dependencyNumbers = new Set(blockedBy.map((dependency) => dependency.number));
+  const waitDependency = parseWaitRecord(issue.body)?.dependency;
+  if (waitDependency) dependencyNumbers.add(waitDependency);
+  for (const dependencyNumber of dependencyNumbers) {
+    const dependencyArgs = ['api', `repos/${repo}/issues/${dependencyNumber}`];
+    let result;
+    try { result = deps.gh(dependencyArgs); } catch { return { ok: false, reason: `dependency #${dependencyNumber} status is unknown` }; }
+    if (!processSucceeded(result)) return { ok: false, reason: `dependency #${dependencyNumber} status is unknown` };
+    try {
+      const record = JSON.parse(result.stdout);
+      if (record.number !== dependencyNumber || !['open', 'closed'].includes(record.state)) {
+        return { ok: false, reason: `dependency #${dependencyNumber} status is incomplete` };
+      }
+      dependencies.push({ number: record.number, state: record.state });
+    } catch {
+      return { ok: false, reason: `dependency #${dependencyNumber} status was malformed` };
+    }
+  }
+  return { ok: true, issue, dependencies, decision: evaluateIssueEligibility({ issue, dependencies, now: deps.now() }) };
+}
+
+function readClaimOwnerFile(flags, deps) {
+  if (flags['owner-file'] === undefined) return { ok: true, owner: null };
+  try {
+    const supplied = JSON.parse(deps.fs.readFileSync(flags['owner-file'], 'utf8'));
+    if (!validClaimOwner(supplied)) throw new Error('invalid owner schema');
+    return { ok: true, owner: { version: 1, ...supplied } };
+  } catch {
+    printUsage(deps, '--owner-file is not a valid owner record',
+      'owner metadata requires provider, nativeId, host and absolute cwd, with optional projectId and version: 1',
+      'supply a readable JSON file with those non-empty string fields and optional version: 1');
+    return { ok: false };
+  }
+}
+
+export function evaluateClaimAvailability({ deps, repo, identity, owner = null, settings, comments }) {
+  const lease = activeClaimStatus(comments);
+  const active = lease?.token ? lease : null;
+  if (!active) return { claimable: true, status: 'unclaimed', active: null };
+  if (!Number.isFinite(active.lastActivityAt)) {
+    return { claimable: null, status: 'invalid-activity', active };
+  }
+  if (isOwnClaim(active, identity, owner)) return { claimable: true, status: 'already-owned', active };
+  const nowMs = deps.now().getTime();
+  const age = evaluateLeaseAge({ lastActivityAt: active.lastActivityAt, nowMs, staleDays: settings.staleClaimDays, idleMs: IDLE_CLAIM_MS });
+  if (!age.valid) return { claimable: null, status: 'invalid-age', active };
+  if (!age.stale && !age.idle) return { claimable: false, status: 'active-claim', active, age };
+  const branchSinceMs = branchFreshnessSinceMs({ age, nowMs, staleDays: settings.staleClaimDays });
+  const query = branchSinceMs === null ? null : claimantCommitQuery(repo, active.identity, branchSinceMs);
+  let branchActivity;
+  if (age.idle && !age.stale) {
+    // The 6-hour takeover needs proof: genuine checkout-branch metadata and a successful, empty activity answer.
+    if (branchSinceMs === null) return { claimable: null, status: 'branch-activity-unknown', active, age, branchActivity: null };
+    if (!query || !hasGenuineCheckoutBranch(active.identity)) return { claimable: false, status: 'branch-unverifiable', active, age };
+    branchActivity = claimantCommittedSince(deps, repo, active.identity, branchSinceMs, deps.gh, { strict: true });
+  } else if (branchSinceMs === null || !query) {
+    branchActivity = false;
+  } else {
+    branchActivity = claimantCommittedSince(deps, repo, active.identity, branchSinceMs);
+  }
+  if (branchActivity === true) return { claimable: false, status: 'branch-active', active, age, branchActivity };
+  if (branchActivity !== false) return { claimable: null, status: 'branch-activity-unknown', active, age, branchActivity };
+  return { claimable: true, status: age.idle && !age.stale ? 'idle-takeover' : 'stale-takeover', active, age };
+}
+
+function cmdEligible(args, flags, deps) {
+  const number = parseIssueNumber(args[0]);
+  if (number === null) {
+    printUsage(deps, `'${args[0] ?? ''}' is not a valid issue number`, 'eligible needs a specific issue', 'run `issue.mjs eligible <number> --json`');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  const repo = repoOrFail(flags, deps);
+  if (!repo) return EXIT_CODES.GH_FAILURE;
+  const settings = loadSettingsForRepo(flags, repo, deps);
+  if (settings.invalid) {
+    const result = { number, eligible: false, issueEligible: null, claimable: null, claimStatus: 'settings-unknown', reasons: ['unknown-settings'], reviewDue: false };
+    print(deps.stdout, flags.json ? JSON.stringify(result) : `#${number} admission unknown: settings validation failed`);
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const loaded = loadClaimEligibility(deps, repo, number);
+  if (!loaded.ok) {
+    const result = { number, eligible: false, issueEligible: false, claimable: null, claimStatus: 'issue-state-unknown', reasons: ['unknown-metadata'], detail: loaded.reason, reviewDue: false };
+    print(deps.stdout, flags.json ? JSON.stringify(result) : `#${number} admission unknown: ${loaded.reason}`);
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const base = loaded.decision;
+  let availability;
+  const identity = computeIdentity(flags, deps);
+  const ownerRead = readClaimOwnerFile(flags, deps);
+  if (!ownerRead.ok) return EXIT_CODES.USAGE_ERROR;
+  const commentsArgs = ['api', `repos/${repo}/issues/${number}/comments`, '--paginate'];
+  const commentsResult = execGh(deps, commentsArgs);
+  if (!commentsResult) availability = { claimable: null, status: 'claim-comments-unknown' };
+  else {
+    const parsedComments = readPaginated(commentsResult, 'claim comments', isIssueComment);
+    availability = parsedComments.ok
+      ? evaluateClaimAvailability({ deps, repo, identity, owner: ownerRead.owner, settings, comments: parsedComments.value })
+      : { claimable: null, status: 'claim-comments-unknown' };
+  }
+  const eligible = base.eligible && availability.claimable === true;
+  const result = { number, ...base, issueEligible: base.eligible, claimable: availability.claimable, claimStatus: availability.status, eligible };
+  const message = !base.eligible
+    ? `#${number} not eligible: ${base.reasons.join(', ')}`
+    : availability.claimable === true
+      ? `#${number} eligible for an execution claim (${availability.status})`
+      : availability.claimable === null
+        ? `#${number} admission unknown: ${availability.status}`
+        : `#${number} not claimable: ${availability.status}`;
+  print(deps.stdout, flags.json ? JSON.stringify(result) : message);
+  if (availability.claimable === null) return EXIT_CODES.INCOMPLETE;
+  return eligible ? EXIT_CODES.OK : EXIT_CODES.CLAIM_LOST;
+}
+
+const DELIVERY_OWNER_BLOCK = /<!-- track-work:delivery-owner\s+([\s\S]*?)\s*-->/i;
+
+export function parseDeliveryOwner(body = '') {
+  const match = String(body).match(DELIVERY_OWNER_BLOCK);
+  if (!match) return null;
+  const fields = {};
+  for (const line of match[1].split(/\r?\n/)) {
+    const field = line.match(/^\s*([a-z][a-z-]*):\s*(.*?)\s*$/i);
+    if (field) fields[field[1].toLowerCase()] = field[2];
+  }
+  if (!fields.owner || !fields.next || !fields.acknowledged) return { invalid: true };
+  return { owner: fields.owner, next: fields.next, acknowledged: fields.acknowledged };
+}
+
+function cmdOwner(args, flags, deps) {
+  const number = parseIssueNumber(args[0]);
+  if (number === null) {
+    printUsage(deps, `'${args[0] ?? ''}' is not a valid issue number`, 'owner needs a specific issue', 'run `issue.mjs owner <N> --owner NAME --next ACTION --acknowledged RECEIPT`');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  const fields = [flags.owner, flags.next, flags.acknowledged];
+  if (fields.some((value) => typeof value !== 'string' || !value.trim() || /[\r\n]|<!--|-->/.test(value))) {
+    printUsage(deps, 'delivery owner, next action and acknowledgement are required single-line values', 'delivery ownership is durable issue state, separate from an execution claim', 'provide --owner, --next and --acknowledged with the recipient acceptance reference');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  const repo = repoOrFail(flags, deps);
+  if (!repo) return EXIT_CODES.GH_FAILURE;
+  const readArgs = ['api', `repos/${repo}/issues/${number}`];
+  let readResult;
+  try { readResult = deps.gh(readArgs); } catch { readResult = null; }
+  if (!processSucceeded(readResult)) {
+    print(deps.stderr, msg(`issue #${number} could not be read`, 'delivery ownership update needs the current canonical body', 'repair issue access and retry'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const parsed = readIssueFor(repo, number, readResult, `issue #${number}`);
+  if (!parsed.ok || parsed.value.state !== 'open') {
+    print(deps.stderr, msg(`issue #${number} is unavailable for an owner update`, parsed.ok ? 'closed issues retain their final record' : parsed.reason, 'read the current open issue and retry'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  let body = parsed.value.body || '';
+  if ([...body.matchAll(/<!-- track-work:delivery-owner\s+[\s\S]*?-->/gi)].length > 1) {
+    print(deps.stderr, msg(`delivery ownership on #${number} has multiple owner blocks`, 'the current owner cannot be determined safely', 'retain one canonical owner block and retry'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  let current = parseDeliveryOwner(body);
+  if (current?.invalid) {
+    print(deps.stderr, msg(`delivery ownership on #${number} is malformed`, 'the existing owner record cannot be safely replaced', 'repair its owner/next/acknowledged fields and retry'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const ownerBlock = `<!-- track-work:delivery-owner\nowner: ${flags.owner.trim()}\nnext: ${flags.next.trim()}\nacknowledged: ${flags.acknowledged.trim()}\n-->`;
+  const composeBody = (source, owner) => owner ? source.replace(DELIVERY_OWNER_BLOCK, ownerBlock) : `${source.trimEnd()}${source.trim() ? '\n\n' : ''}${ownerBlock}\n`;
+  let updatedBody = composeBody(body, current);
+  const bodyPath = join(deps.tmpdir(), `track-work-owner-${number}-${randomUUID()}.md`);
+  deps.fs.writeFileSync(bodyPath, updatedBody, { mode: 0o600 });
+  const editArgs = ['issue', 'edit', String(number), '--repo', repo, '--body-file', bodyPath];
+  if (flags['dry-run']) {
+    printDryRun(deps, [editArgs]);
+    print(deps.stdout, `Owner body prepared: ${bodyPath}`);
+    return EXIT_CODES.OK;
+  }
+  // Re-read immediately before writing so a concurrent body edit is preserved.
+  let latestResult;
+  try { latestResult = deps.gh(readArgs); } catch { latestResult = null; }
+  if (!processSucceeded(latestResult)) {
+    try { deps.fs.unlinkSync(bodyPath); } catch { /* best effort cleanup */ }
+    print(deps.stderr, msg(`issue #${number} changed or became unreadable before owner update`, 'the current canonical body is required to preserve concurrent work', 're-read the issue and retry'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const latestParsed = readIssueFor(repo, number, latestResult, `issue #${number}`);
+  if (!latestParsed.ok || latestParsed.value.state !== 'open') {
+    try { deps.fs.unlinkSync(bodyPath); } catch { /* best effort cleanup */ }
+    print(deps.stderr, msg(`issue #${number} is unavailable immediately before owner update`, latestParsed.ok ? 'the issue is no longer open' : latestParsed.reason, 're-read the issue and retry'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const latestBody = latestParsed.value.body || '';
+  if ([...latestBody.matchAll(/<!-- track-work:delivery-owner\s+[\s\S]*?-->/gi)].length > 1) {
+    try { deps.fs.unlinkSync(bodyPath); } catch { /* best effort cleanup */ }
+    print(deps.stderr, msg(`delivery ownership on #${number} changed to multiple owner blocks`, 'the owner cannot be determined safely', 'retain one canonical owner block and retry'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  body = latestBody;
+  current = parseDeliveryOwner(body);
+  if (current?.invalid) {
+    try { deps.fs.unlinkSync(bodyPath); } catch { /* best effort cleanup */ }
+    print(deps.stderr, msg(`delivery ownership on #${number} became malformed before write`, 'the current owner cannot be safely replaced', 'repair the owner block and retry'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  updatedBody = composeBody(body, current);
+  deps.fs.writeFileSync(bodyPath, updatedBody, { mode: 0o600 });
+  const edited = execMutation(deps, editArgs);
+  try { deps.fs.unlinkSync(bodyPath); } catch { /* best effort cleanup */ }
+  if (!edited.ok) return edited.code;
+  let verifyResult;
+  try { verifyResult = deps.gh(readArgs); } catch { verifyResult = null; }
+  if (!processSucceeded(verifyResult)) {
+    print(deps.stdout, `Delivery owner update on #${number} may have applied; do not retry before re-reading the issue.`);
+    return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
+  }
+  const verifyParsed = readIssueFor(repo, number, verifyResult, `owner verification for #${number}`);
+  const verifiedOwner = verifyParsed.ok ? parseDeliveryOwner(verifyParsed.value.body || '') : null;
+  if (!verifyParsed.ok || verifyParsed.value.state !== 'open' || verifiedOwner?.owner !== flags.owner.trim()
+    || verifiedOwner?.next !== flags.next.trim() || verifiedOwner?.acknowledged !== flags.acknowledged.trim()) {
+    print(deps.stdout, `Delivery owner update on #${number} did not match its postcondition; re-read and reconcile before retrying.`);
+    return EXIT_CODES.MUTATION_RECONCILE_REQUIRED;
+  }
+  print(deps.stdout, `Delivery owner recorded on #${number}; execution claims remain independent.`);
+  return EXIT_CODES.OK;
+}
+
+// The exit for a held claim whose claimant session is proven stopped: the same exact identity-and-token handoff
+// that a worker-exit wrapper issues for a worker it stopped.
+function claimReleaseRoute(n, identity) {
+  return `if the claimant's session is proven stopped, an orchestrator releases it: read the token with \`lease ${n} --json\`, then run \`${shJoin(['log', n, 'handoff', 'stopped; next: ...; uncommitted: ...', '--as', identity, '--claim-token', '<token>'])}\``;
 }
 
 function cmdClaim(args, flags, deps) {
@@ -1868,65 +2422,85 @@ function cmdClaim(args, flags, deps) {
     return EXIT_CODES.USAGE_ERROR;
   }
 
-  let owner = null;
-  if (flags['owner-file'] !== undefined) {
-    try {
-      const supplied = JSON.parse(deps.fs.readFileSync(flags['owner-file'], 'utf8'));
-      if (!validClaimOwner(supplied)) throw new Error('invalid owner schema');
-      owner = { version: 1, ...supplied };
-    } catch {
-      printUsage(deps, '--owner-file is not a valid owner record',
-        'owner metadata requires provider, nativeId, host and absolute cwd, with optional projectId and version: 1',
-        'supply a readable JSON file with those non-empty string fields and optional version: 1');
-      return EXIT_CODES.USAGE_ERROR;
-    }
-  }
+  const ownerRead = readClaimOwnerFile(flags, deps);
+  if (!ownerRead.ok) return EXIT_CODES.USAGE_ERROR;
+  const owner = ownerRead.owner;
 
   const repo = repoOrFail(flags, deps);
   if (!repo) return EXIT_CODES.GH_FAILURE;
   const settings = loadSettingsForRepo(flags, repo, deps);
   if (settings.invalid) return EXIT_CODES.INCOMPLETE;
+  const admission = loadClaimEligibility(deps, repo, n);
+  if (!admission.ok) {
+    print(deps.stderr, msg(`eligibility for #${n} could not be established`, admission.reason,
+      'repair/read the issue metadata and native dependencies, then retry the claim'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  if (!admission.decision.eligible) {
+    const due = admission.decision.reviewDue ? ' Its recorded review date is due; inspect the prerequisite, then update the issue body after resolution.' : '';
+    print(deps.stderr, msg(`#${n} is not eligible for an execution claim`, admission.decision.reasons.join(', ') + due,
+      'resolve the owner/dependency/wait condition and update the canonical issue state; read-only inspection remains available'));
+    return EXIT_CODES.CLAIM_LOST;
+  }
   const identity = computeIdentity(flags, deps);
 
-  const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate', '--slurp'];
+  const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate'];
   const commentsResult = execGh(deps, commentsArgs);
   if (!commentsResult) return EXIT_CODES.GH_FAILURE;
-  const parsedComments = readPaginated(commentsResult, 'claim comments', isIssueComment, { requireSlurp: true });
+  const parsedComments = readPaginated(commentsResult, 'claim comments', isIssueComment);
   if (!parsedComments.ok) {
     print(deps.stderr, msg('claim comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
     return EXIT_CODES.INCOMPLETE;
   }
-  const active = activeClaimStatus(parsedComments.value);
+  const availability = evaluateClaimAvailability({ deps, repo, identity, owner, settings, comments: parsedComments.value });
+  const active = availability.active;
 
   const claimToken = randomUUID();
   let body = `Log · claimed: ${identity}\nClaim token: ${claimToken}`;
 
   if (active) {
-    if (active.ownerStatus === 'invalid') {
-      print(deps.stderr, msg(`#${n} has an invalid or conflicting Claim owner record`,
-        'ownership cannot be established from malformed metadata',
-        're-read the claim, reconcile ownership explicitly and record a handoff before claiming'));
-      return EXIT_CODES.CLAIM_LOST;
+    if (availability.status === 'invalid-activity') {
+      print(deps.stderr, msg(`the active claim on #${n} has an invalid activity timestamp`, 'ownership age cannot be established safely', 'repair the claim log using the documented legacy migration route, then retry'));
+      return EXIT_CODES.INCOMPLETE;
     }
-    const sameOwner = owner ? sameClaimOwner(owner, active.owner)
-      : active.ownerStatus === 'legacy' && active.identity === identity;
-    if (sameOwner) {
+    if (availability.status === 'already-owned') {
       print(deps.stdout, `#${n} is already claimed by you — carrying on.`);
       return EXIT_CODES.OK;
     }
-    const quietMs = deps.now().getTime() - active.lastCommentAt;
-    const staleMs = settings.staleClaimDays * DAY;
-    if (quietMs < staleMs) {
-      const idle = quietMs >= IDLE_CLAIM_MS
-        && claimantCommittedSince(deps, repo, active.identity, active.lastCommentAt) === false;
-      if (!idle) {
+    if (availability.status === 'invalid-age') {
+      print(deps.stderr, msg(`the active claim on #${n} has an invalid activity age`, 'ownership age cannot be established safely', 'repair the claim log using the documented legacy migration route, then retry'));
+      return EXIT_CODES.INCOMPLETE;
+    }
+    const age = availability.age;
+    const stale = age.stale;
+    const idleWindow = age.idle;
+    if (availability.status === 'active-claim') {
         print(deps.stderr, msg(
           `#${n} was already claimed by ${active.identity} at ${active.earliest.created_at}`,
           'two agents working the same issue waste effort and can conflict',
-          `pick another issue, reconcile ownership and record a handoff, or wait until the claim is idle 6 hours (no comment or commit) or ${settings.staleClaimDays} days quiet and re-run claim`
+          `pick another issue, or wait until the claim is idle 6 hours (no comment or commit) or ${settings.staleClaimDays} days quiet and re-run claim`
         ));
         return EXIT_CODES.CLAIM_LOST;
-      }
+    }
+    if (availability.status === 'branch-unverifiable') {
+      print(deps.stderr, msg(
+        `the claim on #${n} by ${active.identity} is idle but cannot be proven inactive`,
+        'its identity has no checkout-branch metadata (a --as label, no branch or a reserved branch), so there is no branch whose commits could show activity',
+        `keep the claim, ask the claimant to hand off, re-run claim once it has been quiet ${settings.staleClaimDays} days, or ${claimReleaseRoute(n, active.identity)}`
+      ));
+      return EXIT_CODES.CLAIM_LOST;
+    }
+    if (availability.claimable !== true) {
+      print(deps.stderr, msg(
+        `the claim on #${n} by ${active.identity} is old enough to inspect`,
+        availability.status === 'branch-active' ? 'the claimant branch has recent work' : 'claimant branch activity could not be established',
+        availability.status === 'branch-active'
+          ? 'keep the claim or confirm the owner has explicitly handed it off; retry only after branch state is clear'
+          : `keep the claim, ask the claimant to hand off, ${stale ? 'retry when GitHub answers' : `re-run claim once it has been quiet ${settings.staleClaimDays} days`}, or ${claimReleaseRoute(n, active.identity)}`
+      ));
+      return EXIT_CODES.CLAIM_LOST;
+    }
+    if (idleWindow && !stale) {
       const idleSince = new Date(active.lastCommentAt).toISOString().slice(0, 16).replace('T', ' ') + 'Z';
       const previous = String(active.identity).replace(/\)/g, ']');
       print(deps.stdout, msg(
@@ -1961,20 +2535,19 @@ function cmdClaim(args, flags, deps) {
     print(deps.stdout, 'Claim succeeded, but ownership confirmation is incomplete; do not retry the claim. Re-run claim after the issue is readable.');
     return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
   }
-  const confirmed = readPaginated(confirmComments, 'claim confirmation comments', isIssueComment, { requireSlurp: true });
+  const confirmed = readPaginated(confirmComments, 'claim confirmation comments', isIssueComment);
   if (!confirmed.ok) {
     print(deps.stdout, 'Claim succeeded, but ownership confirmation is incomplete; do not retry the claim. Re-run claim after the issue is readable.');
     return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
   }
   const winner = activeClaimStatus(confirmed.value);
-  const ownClaim = winner?.latest?.body.includes(`Claim token: ${claimToken}`) || false;
-  if (!winner) {
+  const winnerActive = winner?.token ? winner : null;
+  const ownClaim = winnerActive?.latest?.body.includes(`Claim token: ${claimToken}`) || false;
+  if (!winnerActive) {
     print(deps.stdout, 'Claim succeeded, but the final read is not yet authoritative; do not retry the claim. Re-read the issue after GitHub consistency catches up.');
     return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
   }
-  const winnerMatches = owner ? sameClaimOwner(owner, winner.owner)
-    : winner.ownerStatus === 'legacy' && winner.identity === identity;
-  if (!winnerMatches || !ownClaim) {
+  if (!isOwnClaim(winnerActive, identity, owner) || !ownClaim) {
     print(deps.stderr, msg(`claim for #${n} lost the final ownership check`, 'another claim was recorded after the write', 'continue only after re-reading the issue and confirming ownership'));
     return EXIT_CODES.CLAIM_LOST;
   }
@@ -2041,13 +2614,27 @@ function hasConcreteDeferredTarget(text, parentNumber, parentSuccessText) {
   return parentWordSet.size > 0 && sharedWords.length >= Math.min(2, parentWordSet.size);
 }
 
-function deferredParentMatches(issue, repo, parentNumber) {
+function deferredParentMatches(issue, repo, parentNumber, deps) {
   const parent = issue?.parent || issue?.parent_issue;
   if (isRecord(parent)) return hasCanonicalIssueIdentity(parent, repo, parentNumber);
   if (typeof issue?.parent_issue_url === 'string') {
     return hasCanonicalIssueIdentity({ number: parentNumber, html_url: issue.parent_issue_url }, repo, parentNumber);
   }
-  return false;
+  const hasParentMetadata = [issue?.parent, issue?.parent_issue, issue?.parent_issue_url]
+    .some((value) => value !== null && value !== undefined);
+  if (hasParentMetadata || !Number.isSafeInteger(issue?.number) || issue.number < 1 || typeof deps?.gh !== 'function') return false;
+  const args = ['api', `repos/${repo}/issues/${issue.number}/parent`];
+  const result = deps.gh(args);
+  if (!processSucceeded(result)) {
+    reportGhFailure(deps, args, result);
+    return false;
+  }
+  const parsed = readIssueFor(repo, parentNumber, result, 'native deferred parent');
+  if (!parsed.ok) {
+    print(deps.stderr, msg('native deferred parent lookup returned incomplete data', parsed.reason, 'repair the GitHub response and retry'));
+    return false;
+  }
+  return true;
 }
 
 function isPlaceholderLocator(value) {
@@ -2073,8 +2660,60 @@ function hasConcreteCheckInstruction(text) {
   return hasAction && hasTarget;
 }
 
+// Match full ISO timestamps anywhere, or date-only strings only when preceded by an explicit temporal marker (at/since/until/re-check/review by), preserving standalone semantic dates.
+const TIMESTAMP_PATTERN = /(?:\s*[\(\[]?\s*(?:at|since|until|re-?check(?:\s+at)?|review\s+by)\s*:?\s*\b\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?\s*[\)\]]?)|(?:\b\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?\b)/gi;
+
+function extractLogEvent(body) {
+  const match = String(body || '').match(/^\s*Log · ([a-z]+):/im);
+  return match ? match[1].toLowerCase() : null;
+}
+
+export function extractWaitingSummary(text) {
+  if (typeof text !== 'string') return null;
+  const match = text.match(/\bWaiting:\s*([^\r\n]+)/i);
+  if (!match) return null;
+  return match[1]
+    .replace(TIMESTAMP_PATTERN, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
+function extractBlockerKey(text) {
+  if (typeof text !== 'string') return null;
+  const match = text.match(/\bBlocker key:\s*([^\r\n]+)/i);
+  return match ? match[1].trim() : null;
+}
+
+export function normalizeLogContent(raw) {
+  if (typeof raw !== 'string') return '';
+  let str = raw.replace(/^\s*Log · [a-z]+:\s*/im, '');
+  return str
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => !/^(?:Log key|Blocker key|Claim token|Claim identity):/i.test(line))
+    .join('\n')
+    .replace(/https?:\/\/[^\s)\]]+/gi, (url) => {
+      try {
+        const u = new URL(url);
+        for (const key of [...u.searchParams.keys()]) {
+          if (/^utm_/i.test(key)) u.searchParams.delete(key);
+        }
+        u.searchParams.sort();
+        const search = u.searchParams.toString();
+        return `${u.origin.toLowerCase()}${u.pathname.replace(/\/+$/, '')}${search ? `?${search}` : ''}${u.hash}`;
+      } catch {
+        return url.toLowerCase();
+      }
+    })
+    .replace(TIMESTAMP_PATTERN, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+
 function cmdLog(args, flags, deps) {
-  const [nRaw, event, text] = args;
+  const [nRaw, event] = args;
   const n = parseIssueNumber(nRaw);
   if (n === null) {
     printUsage(deps, `'${nRaw ?? ''}' is not a valid issue number`, 'log needs a specific issue',
@@ -2087,6 +2726,8 @@ function cmdLog(args, flags, deps) {
       `use one of: ${[...LOG_EVENTS].join(', ')}`);
     return EXIT_CODES.USAGE_ERROR;
   }
+  const text = resolveTextInput(args[2], flags['text-file'], deps, 'log');
+  if (text === null) return EXIT_CODES.USAGE_ERROR;
   if (!text || !text.trim()) {
     printUsage(deps, 'no text was given for this log entry', 'a log entry with no content helps nobody',
       `run \`issue.mjs log ${n} ${event} "<text>"\``);
@@ -2097,8 +2738,97 @@ function cmdLog(args, flags, deps) {
 
   const repo = repoOrFail(flags, deps);
   if (!repo) return EXIT_CODES.GH_FAILURE;
-  const logKey = createHash('sha256').update(`${repo}\0${n}\0${event}\0${text}`).digest('hex').slice(0, 16);
-  const commentBody = `Log · ${event}: ${text}\nLog key: ${logKey}`;
+  if (event === 'blocked' && flags['blocker-key'] && !/^[a-z0-9][a-z0-9._:-]{0,79}$/i.test(flags['blocker-key'])) {
+    printUsage(deps, 'the blocker key must be a short stable identifier', 'blocker keys deduplicate the same state across reworded comments', 'use a durable key such as provider:video-id');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  const logKey = createHash('sha256').update(flags['blocker-key'] && event === 'blocked'
+    ? `${repo}\0${n}\0${event}\0${flags['blocker-key']}`
+    : `${repo}\0${n}\0${event}\0${text}`).digest('hex').slice(0, 16);
+  let claimToken = flags['claim-token'];
+  let claimIdentity = null;
+  let parsedComments = null;
+  const needsCommentRead = event === 'handoff' || Boolean(claimToken) || !flags['dry-run'];
+  if (needsCommentRead) {
+    const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate'];
+    const commentsResult = execGh(deps, commentsArgs);
+    if (!commentsResult) return EXIT_CODES.GH_FAILURE;
+    parsedComments = readPaginated(commentsResult, 'log claim comments', isIssueComment);
+    if (!parsedComments.ok) {
+      print(deps.stderr, msg('log comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
+      return EXIT_CODES.INCOMPLETE;
+    }
+    const active = activeClaimStatus(parsedComments.value);
+    const leaseActive = active?.token ? active : null;
+
+    const commentsList = parsedComments.value || [];
+    const latestLogComment = [...commentsList].reverse().find((c) => /^\s*Log · [a-z]+:/im.test(c.body || ''));
+    const targetComment = latestLogComment || commentsList[commentsList.length - 1];
+    if (targetComment) {
+      const targetEvent = extractLogEvent(targetComment.body);
+      if (targetEvent === event) {
+        const normIncoming = normalizeLogContent(text);
+        const normExisting = normalizeLogContent(targetComment.body);
+        const incomingBlockerKey = flags['blocker-key'] || null;
+        const existingBlockerKey = extractBlockerKey(targetComment.body);
+        const incomingWait = extractWaitingSummary(text);
+        const existingWait = extractWaitingSummary(targetComment.body);
+
+        const isTextMatch = Boolean(normIncoming && normIncoming === normExisting);
+        const isBlockerMatch = Boolean(incomingBlockerKey && existingBlockerKey && incomingBlockerKey === existingBlockerKey);
+        const isWaitMatch = Boolean(incomingWait && existingWait && incomingWait === existingWait);
+
+        if (isTextMatch || isBlockerMatch || isWaitMatch) {
+          if (event !== 'handoff' || !leaseActive) {
+            const dupResult = { issue: n, event, deduplicated: true, posted: false, message: 'Duplicate consecutive log suppressed.' };
+            if (flags.json) {
+              print(deps.stdout, JSON.stringify(dupResult));
+            } else {
+              print(deps.stdout, `Duplicate consecutive log suppressed on #${n} for ${event}.`);
+            }
+            return EXIT_CODES.OK;
+          }
+        }
+      }
+    }
+
+    if (claimToken && !leaseActive && event !== 'handoff') {
+      print(deps.stderr, msg(`no active claim exists on #${n}`, 'claim activity cannot be recorded against a released lease', 're-read current eligibility and claim the issue before logging activity'));
+      return EXIT_CODES.CLAIM_LOST;
+    }
+    const identity = computeIdentity(flags, deps);
+    if (event === 'handoff') {
+      const prior = parsedComments.value.find((comment) => {
+        const body = comment.body || '';
+        return body.startsWith(`Log · handoff: ${text}\n`)
+          && body.split(/\r?\n/).includes(`Log key: ${logKey}`)
+          && body.split(/\r?\n/).includes(`Claim identity: ${identity}`)
+          && Boolean(body.match(/^Claim token: ([^\s]+)/m))
+          && (!claimToken || body.split(/\r?\n/).includes(`Claim token: ${claimToken}`));
+      });
+      if (prior) {
+        const priorToken = prior.body.match(/^Claim token: ([^\s]+)/m)?.[1];
+        if (!leaseActive || (leaseActive.token !== priorToken && leaseActive.identity !== identity)) {
+          print(deps.stdout, `Handoff already recorded on #${n}; prior claim token is released. Current claim: ${leaseActive ? leaseActive.identity : 'none'}; next claimant confirmation remains separate.`);
+          return EXIT_CODES.OK;
+        }
+      }
+    }
+    if (event === 'handoff' && (!leaseActive || leaseActive.identity !== identity || (claimToken && claimToken !== leaseActive.token))) {
+      print(deps.stderr, msg(`the active claim on #${n} does not belong to this identity and token`, 'a foreign or late handoff cannot release the lease', 'use the current claimant identity and token from `lease N --json`'));
+      return EXIT_CODES.CLAIM_LOST;
+    }
+    if (claimToken && leaseActive && (leaseActive.identity !== identity || claimToken !== leaseActive.token)) {
+      print(deps.stderr, msg(`the active claim on #${n} belongs to ${leaseActive.identity}`, 'a different claimant cannot log its activity or release this lease', 'the claimant must use its own identity and active claim token'));
+      return EXIT_CODES.CLAIM_LOST;
+    }
+    if (leaseActive && leaseActive.identity === identity) {
+      if (event === 'handoff') claimToken = leaseActive.token;
+      else if (!claimToken) claimToken = leaseActive.token;
+      claimIdentity = identity;
+    }
+  }
+  const commentBody = `Log · ${event}: ${text}\nLog key: ${logKey}${flags['blocker-key'] && event === 'blocked' ? `\nBlocker key: ${flags['blocker-key']}` : ''}${claimToken ? `\nClaim token: ${claimToken}\nClaim identity: ${claimIdentity}` : ''}`;
   const commentArgs = ['issue', 'comment', String(n), '--repo', repo, '--body', commentBody];
 
   if (flags['dry-run']) {
@@ -2106,21 +2836,48 @@ function cmdLog(args, flags, deps) {
     return EXIT_CODES.OK;
   }
 
-  const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate', '--slurp'];
-  const existing = execGh(deps, commentsArgs);
-  if (!existing) return EXIT_CODES.GH_FAILURE;
-  const parsedComments = readPaginated(existing, 'log comments', isIssueComment, { requireSlurp: true });
-  if (!parsedComments.ok) {
-    print(deps.stderr, msg('log comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
-    return EXIT_CODES.INCOMPLETE;
+  if (!parsedComments) {
+    const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate'];
+    const existing = execGh(deps, commentsArgs);
+    if (!existing) return EXIT_CODES.GH_FAILURE;
+    parsedComments = readPaginated(existing, 'log comments', isIssueComment);
+    if (!parsedComments.ok) {
+      print(deps.stderr, msg('log comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
+      return EXIT_CODES.INCOMPLETE;
+    }
   }
-  if (parsedComments.value.some((comment) => comment.body.includes(`Log key: ${logKey}`))) {
+  if (event !== 'handoff' && parsedComments.value.some((comment) => comment.body.includes(`Log key: ${logKey}`))) {
     print(deps.stdout, `Already logged on #${n} with key ${logKey}; do not retry the mutation.`);
     return EXIT_CODES.OK;
   }
 
   const posted = execMutation(deps, commentArgs);
   if (!posted.ok) return posted.code;
+  if (event === 'handoff') {
+    const verifyResult = execGh(deps, ['api', `repos/${repo}/issues/${n}/comments`, '--paginate']);
+    if (!verifyResult) {
+      print(deps.stdout, 'Handoff comment may have been recorded, but lease release confirmation is incomplete; re-read the issue before retrying.');
+      return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
+    }
+    const verified = readPaginated(verifyResult, 'handoff confirmation comments', isIssueComment);
+    if (!verified.ok) {
+      print(deps.stdout, 'Handoff comment may have been recorded, but lease release confirmation is incomplete; re-read the issue before retrying.');
+      return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
+    }
+    const recorded = verified.value.some((comment) => comment.body === commentBody);
+    if (!recorded) {
+      print(deps.stdout, 'Handoff comment is not present in the post-write read; reconcile before retrying.');
+      return EXIT_CODES.MUTATION_RECONCILE_REQUIRED;
+    }
+    const after = activeClaimStatus(verified.value);
+    if (after?.token === claimToken) {
+      print(deps.stdout, 'Handoff comment is recorded, but its claim token remains active; reconcile before retrying.');
+      return EXIT_CODES.MUTATION_RECONCILE_REQUIRED;
+    }
+    const currentClaim = after?.token ? after.identity : 'none';
+    print(deps.stdout, `Handoff comment recorded on #${n}; old claim token released. Current claim: ${currentClaim}; next claimant confirmation remains separate.`);
+    return EXIT_CODES.OK;
+  }
   print(deps.stdout, `Logged on #${n}: ${posted.result.stdout.trim()}`);
   return EXIT_CODES.OK;
 }
@@ -2142,7 +2899,7 @@ function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, h
   const problems = [];
   if (!issue || issue.state !== 'open') problems.push('the Verify issue is not open');
   if (!issue || !/^Verify:\s+/i.test(issue.title || '')) problems.push('the issue title does not start with "Verify:"');
-  if (!deferredParentMatches(issue, repo, parentNumber)) problems.push(`the Verify issue is not an actual child of #${parentNumber} in ${repo}`);
+  if (!deferredParentMatches(issue, repo, parentNumber, deps)) problems.push(`the Verify issue is not an actual child of #${parentNumber} in ${repo}`);
   const body = issue?.body || '';
   const sections = parseSections(body);
   for (const heading of ['What to confirm', 'Check when', 'How to check']) {
@@ -2220,6 +2977,26 @@ function cmdClose(args, flags, deps) {
       'pass exactly one of: --done "<text>", --not-planned --why "<text>", or --duplicate-of <N>');
     return EXIT_CODES.USAGE_ERROR;
   }
+  if (flags['text-file'] !== undefined) {
+    if (flags.done !== undefined) {
+      const read = readTextFlag(flags['text-file'], deps, 'done');
+      if (read === null) return EXIT_CODES.USAGE_ERROR;
+      flags.done = read;
+    } else if (flags.why !== undefined) {
+      const read = readTextFlag(flags['text-file'], deps, 'why');
+      if (read === null) return EXIT_CODES.USAGE_ERROR;
+      flags.why = read;
+    }
+  }
+  if (flags.done !== undefined) {
+    flags.done = resolveTextInput(flags.done, undefined, deps, 'done');
+  }
+  if (flags.why !== undefined) {
+    flags.why = resolveTextInput(flags.why, undefined, deps, 'why');
+  }
+  if (flags.success !== undefined) {
+    flags.success = resolveTextInput(flags.success, undefined, deps, 'success');
+  }
   if (flags['not-planned'] && !flags.why) {
     printUsage(deps, '--not-planned was given without --why', 'closing as not planned needs a reason for the record',
       'add --why "<original purpose and why it no longer applies>"');
@@ -2248,13 +3025,13 @@ function cmdClose(args, flags, deps) {
     return EXIT_CODES.INCOMPLETE;
   }
   if (issue.state !== 'open') {
-    const commentsArgs = ['api', 'repos/' + repo + '/issues/' + n + '/comments', '--paginate', '--slurp'];
+    const commentsArgs = ['api', 'repos/' + repo + '/issues/' + n + '/comments', '--paginate'];
     const commentsResult = deps.gh(commentsArgs);
     if (!processSucceeded(commentsResult)) {
       reportGhFailure(deps, commentsArgs, commentsResult);
       return EXIT_CODES.GH_FAILURE;
     }
-    const parsedComments = readPaginated(commentsResult, 'closure reconciliation comments', isIssueComment, { requireSlurp: true });
+    const parsedComments = readPaginated(commentsResult, 'closure reconciliation comments', isIssueComment);
     if (!parsedComments.ok) {
       print(deps.stderr, msg('closure reconciliation returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
       return EXIT_CODES.INCOMPLETE;
@@ -2281,7 +3058,7 @@ function cmdClose(args, flags, deps) {
           print(deps.stdout, msg('the issue has malformed acceptance criteria', malformedACs.join('; '), 'repair the acceptance criteria before reconciling closure'));
           return EXIT_CODES.INCOMPLETE;
         }
-        const decisions = resolveAcceptanceDecisions(issue.body || '', repo, n, requiredACs, deps);
+        const decisions = resolveAcceptanceDecisions(issue.body || '', repo, n, requiredACs, parsedComments.value, deps);
         if (!decisions.ok) {
           print(deps.stdout, msg('the acceptance decision record is incomplete', decisions.reason,
             'under `Acceptance decisions`, use `- ACn: changed — <decision>` or `- ACn: dropped — <decision>`, then point `Answer:` at the owner decision'));
@@ -2297,18 +3074,13 @@ function cmdClose(args, flags, deps) {
         }
       }
       if (flags['deferred-to'] !== undefined) {
-        if (flags.done === undefined) {
-          const { numbers: requiredACs } = parseAcceptanceCriteria(issue.body || '');
-          const { verifiedACs } = extractVerifiedEvidence(currentEpochComments);
-          missingACs = [...requiredACs].filter((ac) => !verifiedACs.has(ac));
-        }
         const deferredResult = deps.gh(['api', `repos/${repo}/issues/${flags['deferred-to']}`]);
         if (!processSucceeded(deferredResult)) {
           reportGhFailure(deps, ['api', `repos/${repo}/issues/${flags['deferred-to']}`], deferredResult);
           return EXIT_CODES.GH_FAILURE;
         }
         const deferredParsed = readIssueFor(repo, Number(flags['deferred-to']), deferredResult, 'deferred Verify issue');
-        if (!deferredParsed.ok || !isValidDeferredClosureTarget(deferredParsed.value, repo, n, issue, missingACs)) {
+        if (!deferredParsed.ok || !isValidDeferredClosureTarget(deferredParsed.value, repo, n, issue, missingACs, deps)) {
           print(deps.stdout, msg(
             `deferred Verify #${flags['deferred-to']} is not a valid transfer target`,
             'an exact closure marker cannot substitute for a canonical, linked Verify issue',
@@ -2359,12 +3131,8 @@ function cmdClose(args, flags, deps) {
     const hasSuccessSection = sections['Success criteria'] !== undefined;
     if (/^Decide:\s+/i.test(issue.title || '')) {
       const answer = (issue.body || '').match(/^Answer:\s*(.+)$/im)?.[1] || '';
-      if (!answer || isEmptyOrPlaceholder(answer) || !hasExternalDurablePointer(answer, n, repo)) {
+      if (!answer || isEmptyOrPlaceholder(answer) || !hasDurablePointer(answer)) {
         print(deps.stdout, msg('Decide issue has no recorded answer', 'a decision without an owner answer is not complete', 'write `Answer: <durable owner comment or decision-record link>` before closing'));
-        return EXIT_CODES.INCOMPLETE;
-      }
-      if (!validateIssuePointers(repo, n, answer, deps).ok) {
-        print(deps.stdout, msg('Decide issue answer pointer is not resolvable', 'the recorded answer must point to an existing external issue or durable URL', 'repair the Answer line before closing'));
         return EXIT_CODES.INCOMPLETE;
       }
     }
@@ -2406,29 +3174,37 @@ function cmdClose(args, flags, deps) {
       return EXIT_CODES.INCOMPLETE;
     }
 
-    const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate', '--slurp'];
+    const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate'];
     const commentsResult = deps.gh(commentsArgs);
     if (!processSucceeded(commentsResult)) {
       reportGhFailure(deps, commentsArgs, commentsResult);
       return EXIT_CODES.GH_FAILURE;
     }
-  const parsedComments = readPaginated(commentsResult, 'close comments', isCloseComment, { requireSlurp: true });
+    const parsedComments = readPaginated(commentsResult, 'close comments', isCloseComment);
     if (!parsedComments.ok) {
       print(deps.stderr, msg('close comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
       return EXIT_CODES.INCOMPLETE;
     }
+    if (/^Decide:\s+/i.test(issue.title || '')) {
+      const answer = (issue.body || '').match(/^Answer:\s*(.+)$/im)?.[1] || '';
+      const answerPointer = validateDecisionAnswerPointer(repo, n, answer, parsedComments.value, deps);
+      if (!answerPointer.ok) {
+        print(deps.stdout, msg('Decide issue answer pointer is not resolvable', answerPointer.reason, 'repair the Answer line before closing'));
+        return EXIT_CODES.INCOMPLETE;
+      }
+    }
     const reopen = latestReopenTime(issue, deps, deps.gh, repo);
     if (!reopen.ok) return EXIT_CODES.INCOMPLETE;
     const evidenceComments = evidenceAfterEpoch(parsedComments.value, reopen.time);
-    const { verifiedACs, verifiedComments, wordingWarnings } = extractVerifiedEvidence(evidenceComments);
-    for (const comment of verifiedComments) {
-      if (!validatePullRequestPointers(repo, n, comment.body, deps)) return EXIT_CODES.INCOMPLETE;
+    const { verifiedACs, verifiedComments, verifiedLines, wordingWarnings } = extractVerifiedEvidence(evidenceComments);
+    for (const line of verifiedLines) {
+      if (!validatePullRequestPointers(repo, n, line, deps)) return EXIT_CODES.INCOMPLETE;
     }
     for (const warning of wordingWarnings) {
-      print(deps.stdout, `Warning: evidence wording reads as unfinished — accepted on its pass marker and link (${positiveEvidenceProblem(warning)}): ${warning}`);
+      print(deps.stdout, `Warning: evidence wording reads as unfinished — accepted on its pass marker and link (${positiveEvidenceProblem(warning)}), reword it if it is wrong: ${warning}`);
     }
 
-    const acceptanceDecisions = resolveAcceptanceDecisions(issue.body || '', repo, n, requiredACs, deps);
+    const acceptanceDecisions = resolveAcceptanceDecisions(issue.body || '', repo, n, requiredACs, parsedComments.value, deps);
     if (!acceptanceDecisions.ok) {
       print(deps.stdout, msg('the acceptance decision record is incomplete', acceptanceDecisions.reason,
         'under `Acceptance decisions`, use `- ACn: changed — <decision>` or `- ACn: dropped — <decision>`, then point `Answer:` at the owner decision'));
@@ -2485,7 +3261,7 @@ function cmdClose(args, flags, deps) {
       print(deps.stdout, msg('Success check issue pointer is not resolvable', 'a referenced issue must exist and cannot be the issue being closed', 'repair the success evidence pointer or defer the criterion to Verify'));
       return EXIT_CODES.INCOMPLETE;
     }
-    if (!validatePullRequestPointers(repo, n, `${flags.done}\n${flags.success || ''}`, deps)) return EXIT_CODES.INCOMPLETE;
+    if (!validatePullRequestPointers(repo, n, `${flags.done}\n${flags.success || ''}`, deps, isVerifyIssue ? verifyParentNumber(issue, repo) : null)) return EXIT_CODES.INCOMPLETE;
     const terminalResult = /^\s*(pass|fail|inconclusive)\s*[:\-–—]/i.test(flags.done);
     if (isVerifyIssue && !terminalResult) {
       print(deps.stdout, msg(
@@ -2545,13 +3321,13 @@ function cmdClose(args, flags, deps) {
     if (!existingClosure) writeCommands.push(['issue', 'comment', String(n), '--repo', repo, '--body', closingBody]);
     writeCommands.push(['issue', 'close', String(n), '--repo', repo, '--reason', 'completed']);
   } else if (flags['not-planned']) {
-    const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate', '--slurp'];
+    const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate'];
     const commentsResult = deps.gh(commentsArgs);
     if (!processSucceeded(commentsResult)) {
       reportGhFailure(deps, commentsArgs, commentsResult);
       return EXIT_CODES.GH_FAILURE;
     }
-    const parsedComments = readPaginated(commentsResult, 'close comments', isIssueComment, { requireSlurp: true });
+    const parsedComments = readPaginated(commentsResult, 'close comments', isIssueComment);
     if (!parsedComments.ok) {
       print(deps.stderr, msg('close comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
       return EXIT_CODES.INCOMPLETE;
@@ -2565,13 +3341,13 @@ function cmdClose(args, flags, deps) {
     if (!existingClosure) writeCommands.push(['issue', 'comment', String(n), '--repo', repo, '--body', closingBody]);
     writeCommands.push(['issue', 'close', String(n), '--repo', repo, '--reason', 'not planned']);
   } else {
-    const commentsArgs = ['api', 'repos/' + repo + '/issues/' + n + '/comments', '--paginate', '--slurp'];
+    const commentsArgs = ['api', 'repos/' + repo + '/issues/' + n + '/comments', '--paginate'];
     const commentsResult = deps.gh(commentsArgs);
     if (!processSucceeded(commentsResult)) {
       reportGhFailure(deps, commentsArgs, commentsResult);
       return EXIT_CODES.GH_FAILURE;
     }
-    const parsedComments = readPaginated(commentsResult, 'duplicate closure comments', isIssueComment, { requireSlurp: true });
+    const parsedComments = readPaginated(commentsResult, 'duplicate closure comments', isIssueComment);
     if (!parsedComments.ok) {
       print(deps.stderr, msg('duplicate closure comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
       return EXIT_CODES.INCOMPLETE;
@@ -2604,6 +3380,84 @@ function cmdClose(args, flags, deps) {
   }
   print(deps.stdout, `Closed #${n}.`);
   return mutationAuditResult(deps, repo, settings);
+}
+
+// Records an owner answer on its Decide issue in one step, wherever the owner gave it: posts the
+// owner's exact words (unless --source already points at the owner's own comment), points the
+// Answer line at that comment, removes needs:owner, then closes through the normal close checks.
+function cmdAnswer(args, flags, deps) {
+  const n = parseIssueNumber(args[0]);
+  const usageFix = 'run `issue.mjs answer <number> --said "<owner\'s exact words>" --read-as "<what it decides>" [--from "<where it was said>"] [--source <owner comment URL>]`';
+  if (n === null) {
+    printUsage(deps, `'${args[0] ?? ''}' is not a valid issue number`, 'answer needs a specific Decide issue', usageFix);
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  const readAs = (flags['read-as'] || '').trim();
+  const said = (resolveTextInput(flags.said, flags['text-file'], deps, 'said') || '').trim();
+  if (!readAs || (!said && !flags.source)) {
+    printUsage(deps, 'the answer needs --read-as and either --said or --source',
+      "the record must keep the owner's own words and how they were read", usageFix);
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  const repo = repoOrFail(flags, deps);
+  if (!repo) return EXIT_CODES.GH_FAILURE;
+  const issueArgs = ['api', `repos/${repo}/issues/${n}`];
+  const issueResult = execGh(deps, issueArgs);
+  if (!issueResult) return EXIT_CODES.GH_FAILURE;
+  const parsedIssue = readIssueFor(repo, n, issueResult, 'issue');
+  if (!parsedIssue.ok) {
+    print(deps.stderr, msg('issue lookup returned incomplete data', parsedIssue.reason, 'repair the GitHub response and retry'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const issue = parsedIssue.value;
+  if (!/^Decide:\s+/i.test(issue.title || '') || issue.state !== 'open') {
+    print(deps.stdout, msg(`#${n} is not an open Decide issue`, 'answer only records owner decisions on open Decide issues',
+      'file the question with `issue.mjs new decide`, or reopen the issue if the owner changed an earlier answer'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  if (flags.source !== undefined) {
+    const link = decisionCommentLinks(flags.source, repo, n);
+    if (link.length !== 1 || !link[0].canonical) {
+      printUsage(deps, '--source is not a comment link on this issue', 'the Answer line must point at the owner\'s own comment here',
+        `pass the https://github.com/${repo}/issues/${n}#issuecomment-<id> link, or use --said`);
+      return EXIT_CODES.USAGE_ERROR;
+    }
+  }
+  const from = (flags.from || 'chat').trim();
+  const quoted = said.split('\n').map((line) => `> ${line}`).join('\n');
+  const commentBody = `Owner answer, said in ${from} and recorded here verbatim:\n\n${quoted}\n\nRead as: ${readAs}`;
+  const commentArgs = ['issue', 'comment', String(n), '--repo', repo, '--body', commentBody];
+  const today = deps.now().toISOString().slice(0, 10);
+  const composeBody = (url) => {
+    const line = `Answer: ${url} — ${readAs} (recorded ${today})`;
+    const body = issue.body || '';
+    return /^Answer:.*$/im.test(body) ? body.replace(/^Answer:.*$/im, () => line) : `${body.trimEnd()}\n\n${line}\n`;
+  };
+  const bodyPath = join(deps.tmpdir(), `track-work-answer-${n}-${randomUUID()}.md`);
+  const editArgs = ['issue', 'edit', String(n), '--repo', repo, '--body-file', bodyPath, '--remove-label', 'needs:owner'];
+  if (flags['dry-run']) {
+    printDryRun(deps, [...(flags.source ? [] : [commentArgs]), editArgs]);
+    print(deps.stdout, `Then: issue.mjs close ${n} --done "Owner answered: ${readAs}"`);
+    return EXIT_CODES.OK;
+  }
+  let answerUrl = flags.source;
+  if (!answerUrl) {
+    const posted = execMutation(deps, commentArgs);
+    if (!posted.ok) return posted.code;
+    answerUrl = (posted.result.stdout || '').trim().split('\n').pop();
+    if (decisionCommentLinks(answerUrl, repo, n).length !== 1) {
+      print(deps.stdout, `The answer comment on #${n} was posted but its link was not returned; do not retry. Copy its link into the Answer line, then run close.`);
+      return EXIT_CODES.MUTATION_RECONCILE_REQUIRED;
+    }
+  }
+  deps.fs.writeFileSync(bodyPath, composeBody(answerUrl), { mode: 0o600 });
+  const edited = execMutation(deps, editArgs);
+  try { deps.fs.unlinkSync(bodyPath); } catch { /* best effort cleanup */ }
+  if (!edited.ok) {
+    if (!flags.source) print(deps.stdout, `The answer is posted at ${answerUrl} but the Answer line was not saved; do not retry. Edit the Answer line by hand, then run close.`);
+    return flags.source ? edited.code : EXIT_CODES.MUTATION_RECONCILE_REQUIRED;
+  }
+  return cmdClose([String(n)], { repo, done: `Owner answered: ${readAs} ${answerUrl}` }, deps);
 }
 
 function cmdLink(args, flags, deps) {
@@ -2654,7 +3508,332 @@ function isVerifyOverdue(body, today) {
   return Boolean(m) && m[0] < today;
 }
 
+const QUIET_FAILURE_CODES = new Set([
+  'branch-activity-unknown', 'capture-failed', 'cleanup-failed', 'identity-mismatch', 'incomplete-results',
+  'invalid-comment-response', 'invalid-envelope', 'invalid-settings', 'over-ceiling',
+  'process-failed', 'request-failed', 'spawn-failed', 'temp-failed', 'count-mismatch',
+]);
+
+function quietProcessFailureCode(result, fallback = 'process-failed') {
+  const code = result?.error?.code;
+  return QUIET_FAILURE_CODES.has(code) ? code : fallback;
+}
+
+function quietSearchFailureCode(result, parsed) {
+  if (!processSucceeded(result)) return quietProcessFailureCode(result);
+  const reason = String(parsed?.reason || '');
+  if (/incomplete/i.test(reason)) return 'incomplete-results';
+  if (/totals disagree|search result is truncated/i.test(reason)) return 'count-mismatch';
+  if (/1000-result ceiling/i.test(reason)) return 'over-ceiling';
+  if (/malformed issue-only item|identity does not match/i.test(reason)) return 'identity-mismatch';
+  return 'invalid-envelope';
+}
+
+function quietClaimsData({
+  eligible = null,
+  examined = 0,
+  callsUsed = 0,
+  complete = false,
+  failedSearch = null,
+  failedCandidates = [],
+  claimedButQuiet = [],
+  repairableFindings = [],
+} = {}) {
+  return {
+    auditScope: 'quiet-claims',
+    claimedButQuiet,
+    coverage: { quietClaims: { eligible, examined, callsUsed, complete } },
+    failedSearch,
+    failedCandidates,
+    repairableFindings,
+  };
+}
+
+function printQuietClaimsReport(deps, flags, data) {
+  if (flags.json) {
+    print(deps.stdout, JSON.stringify(data, null, 2));
+    return;
+  }
+  print(deps.stdout, 'Audit scope: quiet-claims only; this is not a full backlog or closure audit.');
+  print(deps.stdout, `Claimed but quiet: ${data.claimedButQuiet.length}${data.claimedButQuiet.length
+    ? ' — ' + data.claimedButQuiet.map((item) => `#${item.number}(${item.ageDays}d)`).join(' ')
+    : ''}`);
+  const coverage = data.coverage.quietClaims;
+  const eligible = coverage.eligible === null ? 'unknown' : coverage.eligible;
+  print(deps.stdout, `Quiet-claims review coverage: ${coverage.examined}/${eligible} examined (${coverage.callsUsed} gh invocations${coverage.complete ? ', complete' : ', incomplete'})`);
+  if (data.failedSearch) print(deps.stdout, `Quiet-claim search failure: ${data.failedSearch.code}`);
+  for (const failure of data.failedCandidates) print(deps.stdout, `Quiet-claim read failure #${failure.number}: ${failure.code}`);
+  for (const finding of data.repairableFindings) print(deps.stdout, `Repair #${finding.number}: ${finding.repair}`);
+}
+
+async function resolveQuietClaimsRepo(flags, deps) {
+  if (flags.repo) return { ok: true, repo: flags.repo };
+  let result;
+  try {
+    result = await deps.ghAsync(['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner']);
+  } catch {
+    return { ok: false };
+  }
+  if (!processSucceeded(result)) return { ok: false };
+  const repo = typeof result.stdout === 'string' ? result.stdout.trim() : '';
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return { ok: false };
+  return { ok: true, repo };
+}
+
+function quietCommentFailureCode(result, parsed) {
+  if (!processSucceeded(result)) return quietProcessFailureCode(result);
+  const reason = String(parsed?.reason || '');
+  return /identity/i.test(reason) ? 'identity-mismatch' : 'invalid-comment-response';
+}
+
+async function readQuietCandidate(issue, repo, deps, incrementCalls) {
+  const args = ['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate'];
+  incrementCalls();
+  let result;
+  try {
+    result = await deps.ghAsync(args);
+  } catch {
+    return { ok: false, code: 'request-failed' };
+  }
+  if (!processSucceeded(result)) return { ok: false, code: quietProcessFailureCode(result) };
+
+  let parsed;
+  try {
+    parsed = readPaginated(result, `comments for #${issue.number}`, isIssueComment);
+  } catch {
+    return { ok: false, code: 'invalid-comment-response' };
+  }
+  if (!parsed.ok) return { ok: false, code: quietCommentFailureCode(result, parsed) };
+  if (parsed.value.some((comment) => !hasCanonicalIssueCommentIdentity(comment, repo, issue.number))) {
+    return { ok: false, code: 'identity-mismatch' };
+  }
+  const ids = new Set();
+  for (const comment of parsed.value) {
+    if (ids.has(comment.id)) return { ok: false, code: 'invalid-comment-response' };
+    ids.add(comment.id);
+  }
+  try {
+    const lease = activeClaimStatus(parsed.value);
+    return { ok: true, comments: parsed.value, active: lease?.token ? lease : null };
+  } catch {
+    return { ok: false, code: 'invalid-comment-response', examined: true };
+  }
+}
+
+async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
+  if (args.length) {
+    printUsage(deps, 'report does not accept positional arguments', 'report audits the repository backlog',
+      'use report [--claims-only] [--json] [--repo O/R]');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  if (flags.since !== undefined) {
+    printUsage(deps, '--claims-only cannot be combined with --since', '--since only narrows the closed-issue audit',
+      'omit --since for a complete quiet-claim audit');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+
+  const fixedRepoFailure = 'Quiet-claim repository lookup failed; pass --repo owner/name or repair repository access.';
+  let repoResolution;
+  try {
+    repoResolution = await resolveQuietClaimsRepo(flags, deps);
+  } catch {
+    print(deps.stderr, fixedRepoFailure);
+    return EXIT_CODES.INCOMPLETE;
+  }
+  if (!repoResolution.ok) {
+    print(deps.stderr, fixedRepoFailure);
+    return EXIT_CODES.INCOMPLETE;
+  }
+
+  let settings;
+  try {
+    settings = loadSettingsForRepo(flags, repoResolution.repo, deps, { write() {} });
+  } catch {
+    settings = { ...DEFAULT_SETTINGS, invalid: true };
+  }
+  if (settings.invalid) {
+    const data = quietClaimsData({ failedSearch: { code: 'invalid-settings' } });
+    printQuietClaimsReport(deps, flags, data);
+    return EXIT_CODES.INCOMPLETE;
+  }
+
+  let nowMs;
+  try {
+    nowMs = deps.now().getTime();
+    if (!Number.isFinite(nowMs)) throw new Error('invalid clock');
+  } catch {
+    const data = quietClaimsData({ failedSearch: { code: 'request-failed' } });
+    printQuietClaimsReport(deps, flags, data);
+    return EXIT_CODES.INCOMPLETE;
+  }
+
+  const repo = repoResolution.repo;
+  let callsUsed = 1;
+  state.callsUsed = callsUsed;
+  let searchResult;
+  try {
+    searchResult = await deps.ghAsync(quietClaimSearchArgs(repo));
+  } catch {
+    const data = quietClaimsData({ callsUsed, failedSearch: { code: 'request-failed' } });
+    printQuietClaimsReport(deps, flags, data);
+    return EXIT_CODES.INCOMPLETE;
+  }
+  if (!processSucceeded(searchResult)) {
+    const data = quietClaimsData({ callsUsed, failedSearch: { code: quietProcessFailureCode(searchResult) } });
+    printQuietClaimsReport(deps, flags, data);
+    return EXIT_CODES.INCOMPLETE;
+  }
+
+  let searchParsed;
+  try {
+    searchParsed = readIssueSearch(searchResult, 'quiet-claim candidate list', { repo });
+  } catch {
+    searchParsed = { ok: false, reason: 'malformed search envelope' };
+  }
+  if (!searchParsed.ok) {
+    const data = quietClaimsData({ callsUsed, failedSearch: { code: quietSearchFailureCode(searchResult, searchParsed) } });
+    printQuietClaimsReport(deps, flags, data);
+    return EXIT_CODES.INCOMPLETE;
+  }
+
+  let candidates;
+  try {
+    candidates = countedOpenIssues(searchParsed.value, settings);
+  } catch {
+    const data = quietClaimsData({ callsUsed, failedSearch: { code: 'invalid-envelope' } });
+    printQuietClaimsReport(deps, flags, data);
+    return EXIT_CODES.INCOMPLETE;
+  }
+
+  const outcomes = new Array(candidates.length);
+  state.eligible = candidates.length;
+  state.candidateNumbers = candidates.map((issue) => issue.number);
+  state.outcomes = outcomes;
+  let examined = 0;
+  let nextIndex = 0;
+  const incrementCalls = () => { callsUsed++; state.callsUsed = callsUsed; };
+  const worker = async () => {
+    for (;;) {
+      const index = nextIndex++;
+      if (index >= candidates.length) return;
+      try {
+        outcomes[index] = await readQuietCandidate(candidates[index], repo, deps, incrementCalls);
+        if (outcomes[index].ok || outcomes[index].examined) {
+          examined++;
+          state.examined = examined;
+        }
+      } catch {
+        outcomes[index] = { ok: false, code: 'request-failed' };
+      }
+    }
+  };
+  try {
+    await Promise.allSettled(Array.from({ length: Math.min(4, candidates.length) }, () => worker()));
+  } catch {
+    // Each worker contains its per-candidate errors; this remains a final fail-closed boundary.
+  }
+
+  const failedCandidates = [];
+  const claimedButQuiet = [];
+  let branchChecks = 0;
+  // Branch proof is bounded to active claims already beyond the report threshold.
+  // A recent commit suppresses a quiet finding; an unknown lookup fails the audit closed.
+  for (const outcome of outcomes) {
+    if (!outcome?.ok || !outcome.active) continue;
+    outcome.leaseAge = evaluateLeaseAge({ lastActivityAt: outcome.active.lastActivityAt, nowMs, staleDays: settings.staleClaimDays });
+    if (!outcome.leaseAge.valid || !outcome.leaseAge.stale) continue;
+    const branchSinceMs = branchFreshnessSinceMs({ age: outcome.leaseAge, nowMs, staleDays: settings.staleClaimDays });
+    if (branchSinceMs === null) {
+      outcome.branchActivity = null;
+      continue;
+    }
+    if (!claimantCommitQuery(repo, outcome.active.identity, branchSinceMs)) {
+      outcome.branchActivity = false;
+      continue;
+    }
+    branchChecks++;
+    state.branchChecks = branchChecks;
+    incrementCalls();
+    outcome.branchActivity = await claimantCommittedSinceAsync(deps, repo, outcome.active.identity, branchSinceMs);
+  }
+
+  for (let index = 0; index < candidates.length; index++) {
+    const issue = candidates[index];
+    const outcome = outcomes[index] || { ok: false, code: 'request-failed' };
+    if (!outcome.ok) {
+      failedCandidates.push({ number: issue.number, code: QUIET_FAILURE_CODES.has(outcome.code) ? outcome.code : 'request-failed' });
+      continue;
+    }
+    if (!outcome.active) continue;
+    if (!outcome.leaseAge?.valid) {
+      failedCandidates.push({ number: issue.number, code: 'invalid-comment-response' });
+      continue;
+    }
+    if (outcome.leaseAge.stale && outcome.branchActivity === null) {
+      failedCandidates.push({ number: issue.number, code: 'branch-activity-unknown' });
+      continue;
+    }
+    const ageDays = Math.round(outcome.leaseAge.elapsedDays * 10) / 10;
+    if (outcome.leaseAge.stale && outcome.branchActivity === false) claimedButQuiet.push({ number: issue.number, ageDays });
+  }
+  state.failedCandidates = failedCandidates;
+  const complete = failedCandidates.length === 0 && callsUsed === 1 + candidates.length + branchChecks && examined === candidates.length;
+  const repairableFindings = complete
+    ? claimedButQuiet.map((finding) => ({
+      kind: 'quiet-claim',
+      number: finding.number,
+      ageDays: finding.ageDays,
+      repair: repairHintForQuietClaim(repo, finding),
+    }))
+    : [];
+  const data = quietClaimsData({
+    eligible: candidates.length,
+    examined,
+    callsUsed,
+    complete,
+    failedCandidates,
+    claimedButQuiet: complete ? claimedButQuiet : [],
+    repairableFindings,
+  });
+  printQuietClaimsReport(deps, flags, data);
+  return complete ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
+}
+
+async function cmdReportClaimsOnly(args, flags, deps) {
+  const state = { callsUsed: 0, eligible: null, examined: 0, candidateNumbers: [], outcomes: [], failedCandidates: [], branchChecks: 0 };
+  try {
+    return await cmdReportClaimsOnlyCore(args, flags, deps, state);
+  } catch {
+    const failedCandidates = state.candidateNumbers.length
+      ? state.candidateNumbers.map((number, index) => {
+        const outcome = state.outcomes[index];
+        if (outcome?.ok && outcome.active && outcome.leaseAge?.stale && outcome.branchActivity === null) {
+          return { number, code: 'branch-activity-unknown' };
+        }
+        return outcome?.ok ? null : {
+          number,
+          code: QUIET_FAILURE_CODES.has(outcome?.code) ? outcome.code : 'request-failed',
+        };
+      }).filter(Boolean)
+      : [];
+    const data = quietClaimsData({
+      eligible: state.eligible,
+      examined: state.examined,
+      callsUsed: state.callsUsed,
+      failedSearch: state.eligible === null ? { code: 'request-failed' } : null,
+      failedCandidates: state.eligible === null
+        ? []
+        : failedCandidates.length
+          ? failedCandidates
+          : state.candidateNumbers.map((number) => ({ number, code: 'request-failed' })),
+    });
+    try { printQuietClaimsReport(deps, flags, data); } catch { /* remain a contained, fail-closed command */ }
+    return EXIT_CODES.INCOMPLETE;
+  }
+}
+
 function cmdReport(args, flags, deps) {
+  if (flags['claims-only']) return cmdReportClaimsOnly(args, flags, deps);
   if (args.length) {
     printUsage(deps, 'report does not accept positional arguments', 'report audits the repository backlog',
       'use report [--json] [--since YYYY-MM-DD] [--repo O/R]');
@@ -2724,26 +3903,20 @@ function cmdReport(args, flags, deps) {
   let recentlyClosedEligible = 0;
   let closedExamined = 0;
   const closedCallsStart = calls;
-  const closedArgs = issueSearchArgs(repo, 'closed', sinceDate);
-  const closedResult = callGh(closedArgs);
+  const closedParsed = readClosedPopulation(callGh, repo, sinceDate, new Date(nowMs).toISOString().slice(0, 10));
   let recentlyClosed = [];
-  if (processSucceeded(closedResult)) {
-    const closedParsed = readIssueSearch(closedResult, 'recently closed issue list', { closed: true, repo });
-    if (!closedParsed.ok) {
-      truncated.add('closed-as-done review');
-    } else {
-      recentlyClosed = closedParsed.value
-      .filter((it) => !it.pull_request)
-      .filter((it) => !isAutomationIssue(it, settings))
-      .filter((it) => it.state_reason === 'completed')
-      .filter((it) => (it.labels || []).some((l) => labelName(l).startsWith('type:')))
-      // `since` filters on updated_at, not closed_at — a comment on an old closure would otherwise
-      // slip into "this week's" review, so re-check the actual close time here.
-      .filter((it) => it.closed_at && it.closed_at >= sinceDate);
-      recentlyClosedEligible = recentlyClosed.length;
-    }
-  } else {
+  if (!closedParsed.ok) {
     truncated.add('closed-as-done review');
+  } else {
+    recentlyClosed = closedParsed.value
+    .filter((it) => !it.pull_request)
+    .filter((it) => !isAutomationIssue(it, settings))
+    .filter((it) => it.state_reason === 'completed')
+    .filter((it) => (it.labels || []).some((l) => labelName(l).startsWith('type:')))
+    // `since` filters on updated_at, not closed_at — a comment on an old closure would otherwise
+    // slip into "this week's" review, so re-check the actual close time here.
+    .filter((it) => it.closed_at && it.closed_at >= sinceDate);
+    recentlyClosedEligible = recentlyClosed.length;
   }
 
   const acGaps = [];
@@ -2759,21 +3932,32 @@ function cmdReport(args, flags, deps) {
     const expectsAcceptanceCriteria = !isVerifyIssue && !isDecisionIssue
       && (sections['Acceptance criteria'] !== undefined
         || ['type:bug', 'type:change', 'type:task'].some((label) => hasLabel(issue, label)));
-    let contractGaps;
+    let contractGaps = [];
     let acceptanceDecisions = new Map();
+    if (/^Investigate:\s+/i.test(issue.title || '')) {
+      contractGaps = ['Findings', 'Recommendation', 'Follow-ups'].filter((heading) => isEmptyOrPlaceholder(sections[heading]));
+    }
+    const commentsArgs = ['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate'];
+    const commentsResult = callGh(commentsArgs);
+    if (!processSucceeded(commentsResult)) {
+      truncated.add('closed-as-done review');
+      continue;
+    }
+    const commentsParsed = readPaginated(commentsResult, `comments for #${issue.number}`, isCloseComment);
+    if (!commentsParsed.ok) {
+      truncated.add('closed-as-done review');
+      continue;
+    }
     if (/^Decide:\s+/i.test(issue.title || '')) {
       const answer = (issue.body || '').match(/^Answer:\s*(.+)$/im)?.[1] || '';
-      const answerPointer = answer && hasExternalDurablePointer(answer, issue.number, repo)
-        ? validateIssuePointers(repo, issue.number, answer, { gh: callGh }, callGh)
+      const answerPointer = answer && hasDurablePointer(answer)
+        ? validateDecisionAnswerPointer(repo, issue.number, answer, commentsParsed.value, { gh: callGh }, callGh)
         : { ok: false, reason: 'missing' };
       if (['unavailable', 'invalid'].includes(answerPointer.reason)) truncated.add('closed-as-done review');
       contractGaps = answerPointer.ok ? [] : ['decision answer'];
-    } else if (/^Investigate:\s+/i.test(issue.title || '')) {
-      contractGaps = ['Findings', 'Recommendation', 'Follow-ups'].filter((heading) => isEmptyOrPlaceholder(sections[heading]));
-    } else {
-      contractGaps = [];
+    } else if (!isDecisionIssue) {
       const decisions = resolveAcceptanceDecisions(issue.body || '', repo, issue.number, requiredACs,
-        { gh: callGh }, callGh);
+        commentsParsed.value, { gh: callGh }, callGh);
       if (decisions.ok) {
         acceptanceDecisions = decisions.decisions;
       } else {
@@ -2784,17 +3968,6 @@ function cmdReport(args, flags, deps) {
     const criteriaGap = malformedACs.length
       ? ['acceptance criteria format', ...contractGaps]
       : (expectsAcceptanceCriteria && !requiredACs.size ? ['acceptance criteria', ...contractGaps] : contractGaps);
-    const commentsArgs = ['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate', '--slurp'];
-    const commentsResult = callGh(commentsArgs);
-    if (!processSucceeded(commentsResult)) {
-      truncated.add('closed-as-done review');
-      continue;
-    }
-    const commentsParsed = readPaginated(commentsResult, `comments for #${issue.number}`, isCloseComment, { requireSlurp: true });
-    if (!commentsParsed.ok) {
-      truncated.add('closed-as-done review');
-      continue;
-    }
     const reopen = latestReopenTime(issue, deps, callGh, repo);
     if (!reopen.ok) {
       truncated.add('closed-as-done review');
@@ -2831,15 +4004,15 @@ function cmdReport(args, flags, deps) {
         if (processSucceeded(deferredResult)) {
           const deferredParsed = readIssueFor(repo, deferredNumber, deferredResult, `deferred Verify #${deferredNumber}`);
           if (deferredParsed.ok) {
-            deferredValid = isValidDeferredVerify(deferredParsed.value, repo, issue.number, sections['Success criteria'] || '', missing);
+            deferredValid = isValidDeferredVerify(deferredParsed.value, repo, issue.number, sections['Success criteria'] || '', missing, deps);
             if (deferredValid && deferredParsed.value.state === 'closed') {
-              const deferredCommentsArgs = ['api', `repos/${repo}/issues/${deferredNumber}/comments`, '--paginate', '--slurp'];
+              const deferredCommentsArgs = ['api', `repos/${repo}/issues/${deferredNumber}/comments`, '--paginate'];
               const deferredCommentsResult = callGh(deferredCommentsArgs);
               if (!processSucceeded(deferredCommentsResult)) {
                 truncated.add('closed-as-done review');
                 deferredValid = false;
               } else {
-                const deferredCommentsParsed = readPaginated(deferredCommentsResult, `comments for deferred Verify #${deferredNumber}`, isIssueComment, { requireSlurp: true });
+                const deferredCommentsParsed = readPaginated(deferredCommentsResult, `comments for deferred Verify #${deferredNumber}`, isIssueComment);
                 if (!deferredCommentsParsed.ok) {
                   truncated.add('closed-as-done review');
                   deferredValid = false;
@@ -2938,23 +4111,38 @@ function cmdReport(args, flags, deps) {
     }
   }
   for (const issue of quietCandidates) {
-    const commentsArgs = ['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate', '--slurp'];
+    const commentsArgs = ['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate'];
     const commentsResult = callGh(commentsArgs);
     if (!processSucceeded(commentsResult)) {
       truncated.add('quiet-claims review');
       continue;
     }
-    const commentsParsed = readPaginated(commentsResult, `comments for #${issue.number}`, isIssueComment, { requireSlurp: true });
+    const commentsParsed = readPaginated(commentsResult, `comments for #${issue.number}`, isIssueComment);
     if (!commentsParsed.ok) {
       truncated.add('quiet-claims review');
       continue;
     }
     quietExamined++;
-    const active = activeClaimStatus(commentsParsed.value);
+    const lease = activeClaimStatus(commentsParsed.value);
+    const active = lease?.token ? lease : null;
     if (!active) continue;
     activeClaims.push({ number: issue.number, identity: active.identity, owner: active.owner, ownerStatus: active.ownerStatus });
-    const ageDays = Math.floor((nowMs - active.lastCommentAt) / DAY);
-    if (ageDays >= settings.staleClaimDays) quietClaims.push({ number: issue.number, ageDays });
+    const age = evaluateLeaseAge({ lastActivityAt: active.lastActivityAt, nowMs, staleDays: settings.staleClaimDays });
+    if (!age.valid) {
+      truncated.add('quiet-claims review');
+      continue;
+    }
+    if (!age.stale) continue;
+    const branchSinceMs = branchFreshnessSinceMs({ age, nowMs, staleDays: settings.staleClaimDays });
+    const branchActivity = branchSinceMs === null
+      ? null
+      : claimantCommittedSince(deps, repo, active.identity, branchSinceMs, callGh);
+    if (branchActivity === null) {
+      truncated.add('quiet-claims review');
+      continue;
+    }
+    const ageDays = Math.round(age.elapsedDays * 10) / 10;
+    if (!branchActivity) quietClaims.push({ number: issue.number, ageDays });
   }
   const quietCallsUsed = calls - quietCallsStart;
 
@@ -3061,13 +4249,13 @@ function cmdSetup(args, flags, deps) {
   if (!repo) return EXIT_CODES.GH_FAILURE;
   const repoRoot = findRepoRoot(deps);
 
-  const labelsArgs = ['api', `repos/${repo}/labels?per_page=100`, '--paginate', '--slurp'];
+  const labelsArgs = ['api', `repos/${repo}/labels?per_page=100`, '--paginate'];
   const existingResult = deps.gh(labelsArgs);
   if (!processSucceeded(existingResult)) {
     reportGhFailure(deps, labelsArgs, existingResult);
     return EXIT_CODES.GH_FAILURE;
   }
-  const labelsParsed = readPaginated(existingResult, 'label list', (item) => isRecord(item) && typeof item.name === 'string', { requireSlurp: true });
+  const labelsParsed = readPaginated(existingResult, 'label list', (item) => isRecord(item) && typeof item.name === 'string');
   if (!labelsParsed.ok) {
     print(deps.stderr, msg('label list returned incomplete data', labelsParsed.reason, 'repair the GitHub response and retry'));
     return EXIT_CODES.INCOMPLETE;
@@ -3120,12 +4308,17 @@ function printHelp(deps) {
     'Commands:',
     '  new <kind> "<title>" [--parent N] [--blocked-by N,M] [--priority P0|P1] [--body-file F] [--reconcile-key K] [--dry-run] [--repo O/R]',
     '  claim <N> [--as "<identity>"] [--owner-file F] [--dry-run] [--repo O/R]',
-    '  log <N> <finding|handoff|verified|blocked> "<text>" [--dry-run] [--repo O/R]',
-    '  close <N> --done "<text>" [--success "<text>"] [--deferred-to M] [--dry-run] [--repo O/R]',
-    '  close <N> --not-planned --why "<text>" [--dry-run] [--repo O/R]',
+    '  lease <N> --json [--repo O/R] (read-only active claimant identity/token)',
+    '  eligible <N> --json [--as "<identity>"] [--owner-file F] [--repo O/R] (read-only issue and lease admission snapshot)',
+    '  owner <N> --owner NAME --next ACTION --acknowledged RECEIPT [--dry-run] [--repo O/R] (durable delivery owner)',
+    '  log <N> <finding|handoff|verified|blocked> ["<text>"] [--text-file F|-] [--blocker-key K] [--claim-token T] [--dry-run] [--repo O/R]',
+    '  close <N> --done "<text>" [--text-file F|-] [--success "<text>"] [--deferred-to M] [--dry-run] [--repo O/R]',
+    '  close <N> --not-planned --why "<text>" [--text-file F|-] [--dry-run] [--repo O/R]',
     '  close <N> --duplicate-of M [--dry-run] [--repo O/R]',
+    '  answer <N> --read-as "<what it decides>" (--said "<the owner exact words>" [--from "<where>"] | --source <owner comment URL>) [--dry-run] [--repo O/R]',
     '  link <N> [--parent M] [--blocked-by M,K] [--dry-run] [--repo O/R]',
     '  report [--json] [--since YYYY-MM-DD] [--repo O/R]',
+    '  report --claims-only [--json] [--repo O/R] (quiet-claim audit only)',
     '  setup [--dry-run] [--repo O/R]',
     '  help | --help',
     '',
@@ -3147,9 +4340,17 @@ function printHelp(deps) {
 
 // --- Dispatch ---
 
-const COMMANDS = { new: cmdNew, claim: cmdClaim, log: cmdLog, close: cmdClose, link: cmdLink, report: cmdReport, setup: cmdSetup };
+// C0/C1 controls (includes CR, LF, NEL, DEL) plus the Unicode line and paragraph separators.
+const CLAIM_IDENTITY_FORBIDDEN = /\p{Cc}|\p{Zl}|\p{Zp}/u;
+
+const COMMANDS = { new: cmdNew, claim: cmdClaim, lease: cmdLease, eligible: cmdEligible, owner: cmdOwner, log: cmdLog, close: cmdClose, answer: cmdAnswer, link: cmdLink, report: cmdReport, setup: cmdSetup };
 
 export async function run(argv, deps) {
+  if (argv.includes('--claims-only') && argv[0] !== 'report') {
+    printUsage(deps, '--claims-only is only valid with report', 'quiet-claim review is a report-only audit mode',
+      'use report --claims-only');
+    return EXIT_CODES.USAGE_ERROR;
+  }
   if (argv[0] === 'help' || argv.includes('--help')) {
     printHelp(deps);
     return EXIT_CODES.OK;
@@ -3161,6 +4362,12 @@ export async function run(argv, deps) {
     return EXIT_CODES.USAGE_ERROR;
   }
   const { positional, flags } = parsed;
+  if (typeof flags.as === 'string' && CLAIM_IDENTITY_FORBIDDEN.test(flags.as)) {
+    printUsage(deps, '--as contains a control character or line separator',
+      'the claim identity is written into line-oriented comments and compared exactly, so a line break could forge a claim line',
+      'pass a single-line label without control characters');
+    return EXIT_CODES.USAGE_ERROR;
+  }
   const command = positional[0];
   const handler = COMMANDS[command];
   if (!handler) {
@@ -3204,6 +4411,90 @@ export function runProcess(cmd, args, opts = {}) {
   };
 }
 
+// Claims-only reads are the sole async GitHub path. Keep each response in a private temporary
+// directory, capture both streams before cleanup, and let callers parse only after this resolves.
+export async function runProcessAsync(cmd, args, _opts = {}, io = {}) {
+  const fs = io.fs || nodeFs;
+  const tmpdir = os.tmpdir;
+  const spawnChild = io.spawn || spawn;
+  let dir = null;
+  let stdoutFd = null;
+  let stderrFd = null;
+  let stdout = '';
+  let stderr = '';
+  let status = null;
+  let signal = null;
+  let errorCode = null;
+  let stage = 'scratch';
+
+  const close = (key) => {
+    const fd = key === 'stdout' ? stdoutFd : stderrFd;
+    if (fd === null) return;
+    try {
+      fs.closeSync(fd);
+      if (key === 'stdout') stdoutFd = null;
+      else stderrFd = null;
+    } catch {
+      errorCode ||= 'capture-failed';
+    }
+  };
+
+  try {
+    dir = fs.mkdtempSync(join(tmpdir(), 'track-work-gh-'));
+    fs.chmodSync(dir, 0o700);
+    stdoutFd = fs.openSync(join(dir, 'stdout'), 'w', 0o600);
+    stderrFd = fs.openSync(join(dir, 'stderr'), 'w', 0o600);
+    stage = 'spawn';
+
+    let child;
+    try {
+      child = spawnChild(cmd, args, { stdio: ['ignore', stdoutFd, stderrFd], windowsHide: true });
+    } catch {
+      errorCode = 'spawn-failed';
+    }
+    if (child) {
+      const outcome = await new Promise((resolve) => {
+        let spawnError = false;
+        child.once('error', () => { spawnError = true; });
+        child.once('close', (code, childSignal) => resolve({ code, signal: childSignal || null, spawnError }));
+      });
+      status = outcome.code;
+      signal = outcome.signal;
+      if (outcome.spawnError) errorCode = 'spawn-failed';
+    }
+
+    if (!errorCode) {
+      stage = 'capture';
+      close('stdout');
+      close('stderr');
+      if (!errorCode) {
+        stdout = fs.readFileSync(join(dir, 'stdout'), 'utf8');
+        stderr = fs.readFileSync(join(dir, 'stderr'), 'utf8');
+      }
+    }
+  } catch {
+    errorCode ||= stage === 'spawn' ? 'spawn-failed' : stage === 'capture' ? 'capture-failed' : 'temp-failed';
+  } finally {
+    close('stdout');
+    close('stderr');
+    if (dir !== null) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        errorCode = 'cleanup-failed';
+      }
+    }
+  }
+
+  return {
+    status,
+    signal,
+    error: errorCode ? { code: errorCode } : null,
+    stdout,
+    stderr,
+  };
+}
+
 function isMainModule(moduleUrl, invokedPath) {
   if (!invokedPath) return false;
   const evalMode = process.execArgv.some((arg) => (
@@ -3218,9 +4509,26 @@ function isMainModule(moduleUrl, invokedPath) {
   }
 }
 
+// Hosts that need an authenticated gh wrapper set TRACK_WORK_GH (or the older FIGHTCARD_GH alias).
+// LEGACY_GH_CANDIDATES keeps one FightCard host path working until those hosts set the variable;
+// delete it then. Other machines skip it because the file does not exist.
+const LEGACY_GH_CANDIDATES = ['/Library/Application Support/FightCard/bin/gh'];
+
+export function resolveGhBin(env = process.env, exists = nodeFs.existsSync) {
+  // Commissioned hosts may use an authenticated wrapper; never fall back after its failure.
+  const configured = env.TRACK_WORK_GH || env.FIGHTCARD_GH;
+  if (configured) return configured;
+  for (const candidate of [...LEGACY_GH_CANDIDATES, '/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/usr/bin/gh']) {
+    if (exists(candidate)) return candidate;
+  }
+  return 'gh';
+}
+
 if (isMainModule(import.meta.url, process.argv[1])) {
+  const ghBin = resolveGhBin();
   const realDeps = {
-    gh: (args, opts) => runProcess('gh', args, opts),
+    gh: (args, opts) => runProcess(ghBin, args, opts),
+    ghAsync: (args, opts) => runProcessAsync(ghBin, args, opts),
     git: (args, opts) => runProcess('git', args, opts),
     fs: nodeFs,
     now: () => new Date(),

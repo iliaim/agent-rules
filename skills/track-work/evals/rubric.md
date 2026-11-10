@@ -4,8 +4,8 @@ Use `evals.json` for realistic requests and outcome assertions. Preserve each pr
 limits: helper `--dry-run` still contacts GitHub, so placeholder/no-network exercises must only write
 proposed commands. Keep output artifacts in a temporary directory outside the repository.
 
-The shared [smoke suite](../../../evals/README.md) supplies focused discovery, authority and
-cross-skill fixtures without duplicating this rubric.
+The local [evaluation README](README.md) supplies the procedure and case coverage without duplicating
+this rubric.
 
 ## Run
 

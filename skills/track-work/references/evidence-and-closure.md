@@ -63,7 +63,9 @@ a status-zero API response alone is not proof.
   issue was filed before closing it; "nobody reads it" is not a reason on its own.
 - `close N --duplicate-of M`.
 - `Investigate:` closes on findings, a recommendation and follow-ups. `Decide:` closes once the answer is
-  recorded (`Answer: <link>` in the description; decision record first if it shapes the system). An epic
+  recorded (`Answer: <link>` in the description; decision record first if it shapes the system).
+  `answer N --said "<owner words>" --read-as "<what it decides>"` (or `--source <owner comment link>`) records
+  the answer, fills `Answer:`, removes `needs:owner` and closes in one step. An epic
   closes when its success criteria are met or explicitly dropped.
 - Evidence wording is lint, not a gate. A `Log · verified: ACn ✔ ... <url>` line with a pass marker and
   a durable link counts even if its words read as unfinished ("failed", "unknown", "missing"); `close`

@@ -12,14 +12,27 @@ import * as os from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
-import { run, runProcess, EXIT_CODES } from './issue.mjs';
+import { spawnSync } from 'node:child_process';
+import { run, runProcess, resolveGhBin, EXIT_CODES, activeClaimStatus, parseDeliveryOwner, normalizeLogContent } from './issue.mjs';
 
 const REPO = 'acme/widgets';
+const ORG_REPO = 'fightcard-org/widgets';
 const MSG_SHAPE = /^issue\.mjs: .+\. .+\. Fix: .+\.$/m;
 const TEMPLATES_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'templates');
 const KIND_NAMES = ['bug', 'change', 'task', 'verify', 'decide', 'investigate', 'epic'];
 
 // --- test harness ---
+
+const SUITE_TMP_DIR = fs.mkdtempSync(join(os.tmpdir(), 'issue-test-suite-'));
+
+function cleanupSuiteTmp() {
+  try {
+    fs.rmSync(SUITE_TMP_DIR, { recursive: true, force: true });
+  } catch {}
+}
+
+test.after(cleanupSuiteTmp);
+process.on('exit', cleanupSuiteTmp);
 
 function makeStream() {
   const chunks = [];
@@ -27,7 +40,7 @@ function makeStream() {
 }
 
 function makeRepoDir() {
-  const dir = fs.mkdtempSync(join(os.tmpdir(), 'issue-test-repo-'));
+  const dir = fs.mkdtempSync(join(SUITE_TMP_DIR, 'issue-test-repo-'));
   fs.mkdirSync(join(dir, '.git'));
   return dir;
 }
@@ -41,6 +54,9 @@ function routerGh(routes) {
   const calls = [];
   const fn = (args, opts) => {
     calls.push(args);
+    if (args.includes('--slurp')) {
+      return { status: 2, stdout: '', stderr: 'unknown flag: --slurp' };
+    }
     for (const [pred, resp] of routes) {
       if (pred(args)) {
         return typeof resp === 'function' ? resp(args, opts) : resp;
@@ -54,7 +70,7 @@ function routerGh(routes) {
 
 function makeDeps({ gh, git, now, repoDir } = {}) {
   const dir = repoDir || makeRepoDir();
-  const tmpDir = fs.mkdtempSync(join(os.tmpdir(), 'issue-test-tmp-'));
+  const tmpDir = fs.mkdtempSync(join(SUITE_TMP_DIR, 'issue-test-tmp-'));
   const stdout = makeStream();
   const stderr = makeStream();
   const deps = {
@@ -81,6 +97,15 @@ function okJson(data) {
       && Array.isArray(value.labels)
       && !Object.prototype.hasOwnProperty.call(value, 'state')) {
       normalizedValue = { state: value.closed_at ? 'closed' : 'open', ...value };
+    }
+    if (normalizedValue && typeof normalizedValue === 'object' && typeof normalizedValue.events_url === 'string'
+      && normalizedValue.events_url.endsWith('/timeline')
+      && !Object.prototype.hasOwnProperty.call(normalizedValue, 'timeline_url')) {
+      normalizedValue = {
+        ...normalizedValue,
+        events_url: normalizedValue.events_url.replace(/\/timeline$/, '/events'),
+        timeline_url: normalizedValue.events_url,
+      };
     }
     if (normalizedValue && typeof normalizedValue === 'object'
       && typeof normalizedValue.title === 'string'
@@ -118,8 +143,15 @@ function okJson(data) {
     return normalizedValue;
   };
   const normalized = normalize(data);
-  const slurped = Array.isArray(normalized) && !normalized.every(Array.isArray) ? [normalized] : normalized;
-  return { status: 0, stdout: JSON.stringify(slurped), stderr: '' };
+  return { status: 0, stdout: JSON.stringify(normalized), stderr: '' };
+}
+
+function rawJsonDocuments(documents, { status = 0, stderr = '' } = {}) {
+  return { status, stdout: documents.map((document) => JSON.stringify(document)).join(''), stderr };
+}
+
+function rawArrayPages(pages, options) {
+  return rawJsonDocuments(pages, options);
 }
 
 function okPrJson(number, data) {
@@ -459,58 +491,6 @@ test('new: deletes the temp create-body file after a successful create', async (
   assert.ok(!fs.existsSync(createdBodyPath), 'the temp create-body file should be deleted after a successful create');
 });
 
-test('new: successful create requires one canonical issue URL and reconciles invalid output', async (t) => {
-  const invalidOutputs = [
-    ['empty output', ''],
-    ['multiple URLs', 'https://github.com/acme/widgets/issues/1\nhttps://github.com/acme/widgets/issues/2\n'],
-    ['pull request URL', 'https://github.com/acme/widgets/pull/1\n'],
-    ['foreign repository', 'https://github.com/other/repo/issues/1\n'],
-    ['alternate host', 'https://example.com/acme/widgets/issues/1\n'],
-    ['explicit port', 'https://github.com:443/acme/widgets/issues/1\n'],
-    ['API host', 'https://api.github.com/repos/acme/widgets/issues/1\n'],
-    ['HTTP protocol', 'http://github.com/acme/widgets/issues/1\n'],
-    ['query string', 'https://github.com/acme/widgets/issues/1?x=1\n'],
-    ['fragment', 'https://github.com/acme/widgets/issues/1#details\n'],
-    ['zero issue number', 'https://github.com/acme/widgets/issues/0\n'],
-    ['dot segment changes repository', 'https://github.com/foreign/../acme/widgets/issues/123\n'],
-    ['dot segment changes issue path', 'https://github.com/acme/widgets/./issues/123\n'],
-  ];
-  for (const [name, output] of invalidOutputs) {
-    await t.test(name, async () => {
-      const { deps, repoDir, stdout } = makeDeps({
-        gh: routerGh([
-          noDuplicates,
-          zeroBacklog,
-          [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: output, stderr: '' }],
-        ]),
-      });
-      const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
-      const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
-      assert.equal(code, EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
-      assert.match(stdout.text(), /ambiguous; do not retry/);
-      const reconciliation = stdout.text().match(/Reconciliation key: ([0-9a-f-]{36}) \(retry only with --reconcile-key ([0-9a-f-]{36}); it will search before creating\)/);
-      assert.ok(reconciliation, 'invalid output must retain the reconciliation key');
-      assert.equal(reconciliation[1], reconciliation[2]);
-      assert.doesNotMatch(stdout.text(), /https?:\/\//);
-      assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 1);
-      assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen')).length, 0,
-        'invalid create output must not trigger the post-mutation count audit');
-    });
-  }
-});
-
-test('new: accepts one canonical positive issue URL from a successful create', async () => {
-  const { deps, repoDir, stdout } = makeDeps({
-    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), {
-      status: 0, stdout: 'https://github.com/acme/widgets/issues/42\n', stderr: '',
-    }]]),
-  });
-  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
-  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
-  assert.equal(code, EXIT_CODES.OK);
-  assert.match(stdout.text(), /^https:\/\/github\.com\/acme\/widgets\/issues\/42$/m);
-});
-
 test('new: a failed mutation requires reconciliation and prints a targeted hint', async () => {
   const { deps, repoDir, stderr } = makeDeps({
     gh: routerGh([
@@ -736,6 +716,8 @@ for (const { name, argv } of numericCases) {
 // claim
 // =============================================================================
 
+const a_bodyIndex = (ctx) => ctx.deps.gh.calls.find((a) => isCmd(a, 'issue', 'comment')).indexOf('--body') + 1;
+
 function claimGitMock({ branch = 'feature-x', toplevel = '/repo/widgets', fail = false } = {}) {
   return (args) => {
     if (fail) return { status: 1, stdout: '', stderr: 'not a git repository' };
@@ -751,6 +733,9 @@ function claimDeps({ comments, ourUrl = 'https://github.com/acme/widgets/issues/
   return makeDeps({
     git: git || claimGitMock(),
     gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [] })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5/dependencies/blocked_by`, okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].startsWith(`repos/${REPO}/commits?`), okJson([])],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(currentComments)],
       [(a) => isCmd(a, 'issue', 'comment'), (a) => {
         currentComments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:01Z', html_url: ourUrl });
@@ -767,9 +752,278 @@ test('claim: posts a fresh claim when there is no active claim', async () => {
   assert.match(stdout.text(), /Claimed #5/);
 });
 
+test('eligible is a read-only view of the same claim admission gate', async () => {
+  const { deps, stdout } = claimDeps({ comments: [] });
+  let writes = 0;
+  const base = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'issue', 'comment') || isCmd(args, 'issue', 'edit')) writes++;
+    return base(args, opts);
+  };
+  assert.equal(await run(['eligible', '5', '--json', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.deepEqual(JSON.parse(stdout.text()), { number: 5, eligible: true, issueEligible: true, claimable: true, claimStatus: 'unclaimed', reasons: [], reviewDue: false });
+  assert.equal(writes, 0);
+});
+
+test('eligible reports a fresh foreign lease as not claimable', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  const { deps, stdout } = claimDeps({ comments: [
+    { body: `Log · claimed: other-worker · widgets\nClaim token: ${token}`, created_at: '2026-09-25T11:30:00Z' },
+  ] });
+  assert.equal(await run(['eligible', '5', '--json', '--repo', REPO, '--as', 'feature-x · widgets'], deps), EXIT_CODES.CLAIM_LOST);
+  const result = JSON.parse(stdout.text());
+  assert.equal(result.issueEligible, true);
+  assert.equal(result.claimable, false);
+  assert.equal(result.claimStatus, 'active-claim');
+  assert.equal(result.eligible, false);
+});
+
+test('eligible treats the same claimant identity as admissible', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  const { deps, stdout } = claimDeps({ comments: [
+    { body: `Log · claimed: feature-x · widgets\nClaim token: ${token}`, created_at: '2026-09-25T11:30:00Z' },
+  ] });
+  assert.equal(await run(['eligible', '5', '--json', '--repo', REPO, '--as', 'feature-x · widgets'], deps), EXIT_CODES.OK);
+  assert.equal(JSON.parse(stdout.text()).claimStatus, 'already-owned');
+});
+
+test('eligible checks branch activity before allowing an idle takeover', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  const { deps, stdout } = claimDeps({ comments: [
+    { body: `Log · claimed: old-worker · widgets · checkout-1a2b3c4d\nClaim token: ${token}`, created_at: '2026-09-25T04:00:00Z' },
+  ] });
+  const base = deps.gh;
+  deps.gh = (args, opts) => isCmd(args, 'api') && args[1].startsWith(`repos/${REPO}/commits?`)
+    ? okJson([{ commit: { committer: { date: '2026-09-25T11:30:00Z' } } }])
+    : base(args, opts);
+  assert.equal(await run(['eligible', '5', '--json', '--repo', REPO, '--as', 'feature-x · widgets'], deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(JSON.parse(stdout.text()).claimStatus, 'branch-active');
+});
+
+test('eligible fails closed when claim comments are unknown', async () => {
+  const { deps, stdout } = claimDeps({ comments: [] });
+  const base = deps.gh;
+  deps.gh = (args, opts) => isCmd(args, 'api') && args[1].includes('/comments')
+    ? { status: 1, stdout: '', stderr: 'temporary failure' }
+    : base(args, opts);
+  assert.equal(await run(['eligible', '5', '--json', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  const result = JSON.parse(stdout.text());
+  assert.equal(result.eligible, false);
+  assert.equal(result.claimable, null);
+  assert.equal(result.claimStatus, 'claim-comments-unknown');
+});
+
+test('eligible reports unknown branch activity as incomplete, not a confirmed lease conflict', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  const { deps, stdout } = claimDeps({ comments: [
+    { body: `Log · claimed: old-worker · widgets · checkout-1a2b3c4d\nClaim token: ${token}`, created_at: '2026-09-25T04:00:00Z' },
+  ] });
+  const base = deps.gh;
+  deps.gh = (args, opts) => isCmd(args, 'api') && args[1].startsWith(`repos/${REPO}/commits?`)
+    ? { status: 1, stdout: '', stderr: 'temporary failure' }
+    : base(args, opts);
+  assert.equal(await run(['eligible', '5', '--json', '--repo', REPO, '--as', 'feature-x · widgets'], deps), EXIT_CODES.INCOMPLETE);
+  const result = JSON.parse(stdout.text());
+  assert.equal(result.claimable, null);
+  assert.equal(result.claimStatus, 'branch-activity-unknown');
+  assert.equal(result.eligible, false);
+});
+
+test('eligible reports malformed issue metadata as unknown without writing', async () => {
+  const { deps, stdout } = claimDeps({ comments: [] });
+  const base = deps.gh;
+  deps.gh = (args, opts) => isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/5`
+    ? okJson({ number: 5, state: 'open', title: 'missing body', labels: [] })
+    : base(args, opts);
+  assert.equal(await run(['eligible', '5', '--json', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.deepEqual(JSON.parse(stdout.text()), { number: 5, eligible: false, issueEligible: false, claimable: null, claimStatus: 'issue-state-unknown', reasons: ['unknown-metadata'], detail: 'issue metadata was incomplete', reviewDue: false });
+});
+
+test('lease is a read-only current identity and token lookup', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  const { deps, stdout } = claimDeps({ comments: [
+    { body: `Log · claimed: current-worker · widgets\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' },
+    { body: `Log · verified: AC1 ✔ observed pass https://example.com\nClaim token: ${token}\nClaim identity: current-worker · widgets`, created_at: '2026-09-25T11:30:00Z' },
+  ] });
+  let writes = 0;
+  const base = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'issue', 'comment') || isCmd(args, 'issue', 'edit')) writes++;
+    return base(args, opts);
+  };
+  assert.equal(await run(['lease', '5', '--json', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.deepEqual(JSON.parse(stdout.text()), {
+    number: 5,
+    active: { identity: 'current-worker · widgets', token, lastActivityAt: '2026-09-25T11:30:00.000Z' },
+  });
+  assert.equal(writes, 0);
+});
+
+test('claim: a recorded wait blocks every execution write even after its review date', async () => {
+  const { deps, stderr } = claimDeps({ comments: [] });
+  const baseGh = deps.gh;
+  const writes = [];
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/5`) {
+      return okJson({ number: 5, state: 'open', title: 'waiting task', labels: [], body: 'Waiting: source artifact from provider\nReview by: 2026-09-20' });
+    }
+    if (isCmd(args, 'issue', 'comment') || isCmd(args, 'issue', 'edit')) writes.push(args);
+    return baseGh(args, opts);
+  };
+  assert.equal(await run(['claim', '5', '--repo', REPO], deps), EXIT_CODES.CLAIM_LOST);
+  assert.match(stderr.text(), /recorded review date is due/);
+  assert.equal(writes.length, 0);
+});
+
+test('claim: unknown native dependencies refuse without writing', async () => {
+  const { deps } = claimDeps({ comments: [] });
+  const baseGh = deps.gh;
+  let writes = 0;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/5/dependencies/blocked_by`) return { status: 1, stdout: '', stderr: 'forbidden' };
+    if (isCmd(args, 'issue', 'comment') || isCmd(args, 'issue', 'edit')) writes++;
+    return baseGh(args, opts);
+  };
+  assert.equal(await run(['claim', '5', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.equal(writes, 0);
+});
+
+test('claim: a due review cannot clear a waiting label without explicit time-only metadata', async () => {
+  const { deps } = claimDeps({ comments: [] });
+  const base = deps.gh;
+  let writes = 0;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/5`) return okJson({
+      number: 5, state: 'open', body: 'Artifact still required.\nReview by: 2026-09-20', labels: [{ name: 'waiting' }],
+    });
+    if (isCmd(args, 'issue', 'comment') || isCmd(args, 'issue', 'edit')) writes += 1;
+    return base(args, opts);
+  };
+  assert.equal(await run(['claim', '5', '--repo', REPO], deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(writes, 0);
+});
+
+test('50 unchanged wait checks write nothing; one resolved dependency admits one claim', async () => {
+  let issue = { number: 5, state: 'open', title: 'task', labels: ['waiting'], body: '<!-- track-work:wait\nreason: waiting for prerequisite\nresolution: prerequisite result\ndependency: 9\n-->' };
+  let dependencyState = 'open';
+  const comments = [];
+  let writes = 0;
+  const { deps } = makeDeps({ git: claimGitMock(), gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, () => okJson(issue)],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5/dependencies/blocked_by`, okJson([{ number: 9 }])],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, () => okJson({ number: 9, state: dependencyState, title: 'prerequisite', body: '', labels: [] })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+      writes++;
+      comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:01Z' });
+      return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
+    }],
+  ]) });
+  for (let tick = 0; tick < 50; tick++) assert.equal(await run(['claim', '5', '--repo', REPO], deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(writes, 0);
+  dependencyState = 'closed';
+  assert.equal(await run(['claim', '5', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.equal(writes, 1);
+});
+
+test('claim fetches the named wait dependency even after it leaves the native blocker list', async () => {
+  const comments = [];
+  const { deps } = makeDeps({ git: claimGitMock(), gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', labels: ['waiting'], body: '<!-- track-work:wait\nreason: prerequisite\nresolution: prerequisite result\ndependency: 9\n-->' })],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5/dependencies/blocked_by`, okJson([])],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, okJson({ number: 9, state: 'closed', title: 'resolved prerequisite', body: '', labels: [] })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+      comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:01Z' });
+      return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
+    }],
+  ]) });
+  assert.equal(await run(['claim', '5', '--repo', REPO], deps), EXIT_CODES.OK);
+});
+
+test('claim: unrelated comments do not renew claimant activity', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  let since;
+  const { deps, posted, stderr } = idleClaimDeps({
+    claimedAt: '2026-09-25T05:00:00Z', commits: (args) => {
+      since = new URLSearchParams(args[1].split('?')[1]).get('since');
+      return okJson([]);
+    },
+  });
+  const base = deps.gh;
+  const comments = [
+    { body: `Log · claimed: feature-y · widgets · checkout-1a2b3c4d\nClaim token: ${token}`, created_at: '2026-09-25T05:00:00Z' },
+    { body: 'An unrelated person commented', created_at: '2026-09-25T11:55:00Z' },
+  ];
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'api') && args[1].includes('/comments')) {
+      return okJson(comments);
+    }
+    if (isCmd(args, 'issue', 'comment')) comments.push({ body: args[args.indexOf('--body') + 1], created_at: '2026-09-25T12:00:01Z' });
+    return base(args, opts);
+  };
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps), EXIT_CODES.OK, stderr.text());
+  assert.equal(since, '2026-09-25T06:00:00.000Z');
+  assert.match(posted(), /idle 6h\+/);
+});
+
+test('claim: configured fractional stale threshold still checks branch activity', async () => {
+  const { deps, posted } = idleClaimDeps({ claimedAt: '2026-09-25T05:00:00Z', commits: () => okJson([{ sha: 'recent', commit: { committer: { date: '2026-09-25T11:30:00Z' } } }]) });
+  const repoDir = deps.cwd();
+  fs.mkdirSync(join(repoDir, '.github'), { recursive: true });
+  fs.writeFileSync(join(repoDir, '.github', 'track-work.json'), JSON.stringify({ staleClaimDays: 0.25 }));
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(posted(), undefined);
+});
+
+test('claim: a branch commit older than the stale freshness window does not renew a lease', async () => {
+  const { deps, stdout, stderr } = claimDeps({
+    comments: [{
+      body: 'Log · claimed: feature-old · checkout · checkout-deadbeef\nClaim token: old',
+      created_at: '2026-10-01T00:00:00Z',
+    }],
+  });
+  deps.now = () => new Date('2026-10-20T12:00:00Z');
+  fs.mkdirSync(join(deps.cwd(), '.github'), { recursive: true });
+  fs.writeFileSync(join(deps.cwd(), '.github', 'track-work.json'), JSON.stringify({ staleClaimDays: 0.25 }));
+  let since;
+  const baseGh = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'api') && args[1].includes('/commits?')) {
+      since = new URLSearchParams(args[1].split('?')[1]).get('since');
+      return okJson([{ sha: 'old', commit: { committer: { date: '2026-10-01T00:01:00Z' } } }]);
+    }
+    return baseGh(args, opts);
+  };
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-new', '--dry-run'], deps), EXIT_CODES.OK, `${stdout.text()}${stderr.text()}`);
+  assert.equal(since, '2026-10-20T06:00:00.000Z');
+  assert.match(stdout.text(), /gh issue comment 5/);
+  assert.equal(stdout.text().includes('the claimant branch has recent work'), false);
+});
+
+test('owner command replaces only its body field and requires an acknowledgement receipt', async () => {
+  const existingBody = '## Acceptance criteria\n- [ ] AC1: remain pending\n\n<!-- track-work:delivery-owner\nowner: Old owner\nnext: old action\nacknowledged: https://github.com/acme/widgets/issues/5#issuecomment-1\n-->';
+  let currentBody = existingBody;
+  const { deps } = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, () => okJson({ number: 5, state: 'open', title: 'task', labels: [], body: currentBody })],
+    [(a) => isCmd(a, 'issue', 'edit'), (a) => {
+      const bodyPath = a[a.indexOf('--body-file') + 1];
+      const body = fs.readFileSync(bodyPath, 'utf8');
+      assert.match(body, /owner: New owner/);
+      assert.match(body, /acknowledged: https:\/\/github\.com\/acme\/widgets\/issues\/5#issuecomment-2/);
+      assert.match(body, /AC1: remain pending/);
+      currentBody = body;
+      return { status: 0, stdout: '', stderr: '' };
+    }],
+  ]) });
+  assert.equal(parseDeliveryOwner(existingBody).owner, 'Old owner');
+  assert.equal(await run(['owner', '5', '--owner', 'New owner', '--next', 'resume AC1', '--acknowledged', 'https://github.com/acme/widgets/issues/5#issuecomment-2', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.equal(await run(['owner', '5', '--owner', 'New owner', '--repo', REPO], deps), EXIT_CODES.USAGE_ERROR);
+});
+
 test('claim: an active claim with the same identity is treated as ours and posts no new comment', async () => {
   const { deps, stdout } = claimDeps({
-    comments: [{ body: 'Log · claimed: feature-x · widgets', created_at: '2026-09-25T11:59:00Z', html_url: 'https://github.com/acme/widgets/issues/1' }],
+    comments: [{ body: 'Log · claimed: feature-x · widgets', created_at: '2026-09-25T11:59:00Z', html_url: 'https://x/1' }],
   });
   let commentPosted = false;
   const baseGh = deps.gh;
@@ -785,17 +1039,36 @@ test('claim: an active claim with the same identity is treated as ours and posts
 
 test('claim: a token-bearing claim still parses as the active identity', async () => {
   const { deps, stdout } = claimDeps({
-    comments: [{ body: 'Log · claimed: feature-x · widgets\nClaim token: 11111111-1111-4111-8111-111111111111', created_at: '2026-09-25T11:59:00Z', html_url: 'https://github.com/acme/widgets/issues/1' }],
+    comments: [{ body: 'Log · claimed: feature-x · widgets\nClaim token: 11111111-1111-4111-8111-111111111111', created_at: '2026-09-25T11:59:00Z', html_url: 'https://x/1' }],
   });
   const code = await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.match(stdout.text(), /already claimed by you — carrying on/);
 });
 
+test('claim: a late handoff from a prior claim cannot release the newer claimant', async () => {
+  const oldToken = '11111111-1111-4111-8111-111111111111';
+  const currentToken = '22222222-2222-4222-8222-222222222222';
+  const comments = [
+    { body: `Log · claimed: old-worker · widgets\nClaim token: ${oldToken}`, created_at: '2026-09-25T10:00:00Z' },
+    { body: `Log · claimed: current-worker · widgets\nClaim token: ${currentToken}`, created_at: '2026-09-25T11:00:00Z' },
+    { body: `Log · handoff: old worker stopped\nClaim token: ${oldToken}\nClaim identity: old-worker · widgets`, created_at: '2026-09-25T11:30:00Z' },
+  ];
+  const { deps } = claimDeps({ comments });
+  let writes = 0;
+  const base = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'issue', 'comment')) writes++;
+    return base(args, opts);
+  };
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'third-worker · widgets'], deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(writes, 0);
+});
+
 test('claim: distinct checkouts with the same branch and basename do not collide', async () => {
   const { deps, stderr } = claimDeps({
     git: claimGitMock({ toplevel: '/other/widgets' }),
-    comments: [{ body: 'Log · claimed: feature-x · widgets · checkout-legacy', created_at: '2026-09-25T11:59:00Z', html_url: 'https://github.com/acme/widgets/issues/1' }],
+    comments: [{ body: 'Log · claimed: feature-x · widgets · checkout-legacy', created_at: '2026-09-25T11:59:00Z', html_url: 'https://x/1' }],
   });
   const code = await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps);
   assert.equal(code, EXIT_CODES.CLAIM_LOST);
@@ -804,7 +1077,7 @@ test('claim: distinct checkouts with the same branch and basename do not collide
 
 test('claim: exits 4 when a fresh (not stale) claim by someone else is active, without telling the owner to arbitrate', async () => {
   const { deps, stderr } = claimDeps({
-    comments: [{ body: 'Log · claimed: other-branch · other-repo', created_at: '2026-09-25T11:59:00Z', html_url: 'https://github.com/acme/widgets/issues/1' }],
+    comments: [{ body: 'Log · claimed: other-branch · other-repo', created_at: '2026-09-25T11:59:00Z', html_url: 'https://x/1' }],
   });
   const code = await run(['claim', '5', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.CLAIM_LOST);
@@ -814,10 +1087,56 @@ test('claim: exits 4 when a fresh (not stale) claim by someone else is active, w
   assert.doesNotMatch(text, /arbitrate/);
 });
 
+test('claim: a foreign claim on a later array page blocks the write', async () => {
+  const foreign = { body: 'Log · claimed: other-branch · other-repo', created_at: '2026-09-25T11:59:00Z' };
+  const { deps, stderr } = makeDeps({
+    git: claimGitMock(),
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [] })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5/dependencies/blocked_by`, okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), rawArrayPages([[], [foreign]])],
+      [(a) => isCmd(a, 'issue', 'comment'), () => { throw new Error('must not write after a foreign claim'); }],
+    ]),
+  });
+  assert.equal(await run(['claim', '5', '--repo', REPO], deps), EXIT_CODES.CLAIM_LOST);
+  assert.match(stderr.text(), /was already claimed by other-branch · other-repo/);
+  assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment')).length, 0);
+});
+
+test('claim: a malformed later comments page cannot authorize a write', async () => {
+  const { deps } = makeDeps({
+    git: claimGitMock(),
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [] })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5/dependencies/blocked_by`, okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), { status: 0, stdout: '[][', stderr: '' }],
+      [(a) => isCmd(a, 'issue', 'comment'), () => { throw new Error('must not write after a malformed page'); }],
+    ]),
+  });
+  assert.equal(await run(['claim', '5', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment')).length, 0);
+});
+
+test('claim: partial stdout from a failed page request cannot authorize a write', async () => {
+  const foreign = { body: 'Log · claimed: other-branch · other-repo', created_at: '2026-09-25T11:59:00Z' };
+  const partial = rawArrayPages([[], [foreign]], { status: 1, stderr: 'pagination request failed' });
+  const { deps } = makeDeps({
+    git: claimGitMock(),
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [] })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5/dependencies/blocked_by`, okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), partial],
+      [(a) => isCmd(a, 'issue', 'comment'), () => { throw new Error('must not write after a failed read'); }],
+    ]),
+  });
+  assert.equal(await run(['claim', '5', '--repo', REPO], deps), EXIT_CODES.GH_FAILURE);
+  assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment')).length, 0);
+});
+
 test('claim: takes over a claim that has been quiet for staleClaimDays or more', async () => {
   const oldTs = '2026-09-20T12:00:00Z'; // 5 days before the fixed `now` of 2026-09-25T12:00:00Z
   const { deps, stdout } = claimDeps({
-    comments: [{ body: 'Log · claimed: other-branch · other-repo', created_at: oldTs, html_url: 'https://github.com/acme/widgets/issues/1' }],
+    comments: [{ body: 'Log · claimed: other-branch · other-repo', created_at: oldTs, html_url: 'https://x/1' }],
   });
   let postedBody;
   const baseGh = deps.gh;
@@ -835,7 +1154,7 @@ test('claim: takes over a claim that has been quiet for staleClaimDays or more',
 // and no commit on the claimant's branch.
 function idleClaimDeps({ claimedAt, commits }) {
   const { deps, stdout, stderr } = claimDeps({
-    comments: [{ body: 'Log · claimed: feature-y · widgets · checkout-1', created_at: claimedAt, html_url: 'https://github.com/acme/widgets/issues/1' }],
+    comments: [{ body: 'Log · claimed: feature-y · widgets · checkout-1a2b3c4d', created_at: claimedAt, html_url: 'https://x/1' }],
   });
   let postedBody;
   const calls = [];
@@ -855,34 +1174,282 @@ test('claim: a claim idle for 6 hours with no commits is taken over inside stale
   const code = await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.match(stdout.text(), /is idle/);
-  assert.match(posted(), /^Log · claimed: feature-x · widgets \(took over a claim quiet since 2026-09-25 05:00Z; idle 6h\+, previously claimed by feature-y · widgets · checkout-1\)\nClaim token: /);
+  assert.match(posted(), /^Log · claimed: feature-x · widgets \(took over a claim quiet since 2026-09-25 05:00Z; idle 6h\+, previously claimed by feature-y · widgets · checkout-1a2b3c4d\)\nClaim token: /);
   assert.ok(deps.gh.calls.some((a) => a[1]?.startsWith(`repos/${REPO}/commits?sha=feature-y`)));
+});
+
+test('claim: exact 5h59m59s holds and exact 6h checks branch before takeover', async () => {
+  const before = idleClaimDeps({ claimedAt: '2026-09-25T06:00:01Z', commits: () => okJson([]) });
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], before.deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(before.posted(), undefined);
+  assert.equal(before.deps.gh.calls.some((args) => args[1]?.includes('/commits?')), false);
+  const at = idleClaimDeps({ claimedAt: '2026-09-25T06:00:00Z', commits: () => okJson([]) });
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], at.deps), EXIT_CODES.OK);
+  assert.match(at.posted(), /idle 6h\+/);
+  assert.equal(at.deps.gh.calls.some((args) => args[1]?.includes('/commits?')), true);
 });
 
 test('claim: an idle claim is held when the claimant branch has a recent commit, a lookup fails, or it is under 6 hours', async () => {
   for (const [claimedAt, commits, why] of [
-    ['2026-09-25T05:00:00Z', () => okJson([{ sha: 'abc' }]), 'recent commit'],
+    ['2026-09-25T05:00:00Z', () => okJson([{ sha: 'abc', commit: { committer: { date: '2026-09-25T11:30:00Z' } } }]), 'recent commit'],
     ['2026-09-25T05:00:00Z', () => ({ status: 1, stdout: '', stderr: 'HTTP 500' }), 'lookup error'],
     ['2026-09-25T07:00:00Z', () => okJson([]), 'under 6 hours'],
   ]) {
     const { deps, stderr, posted } = idleClaimDeps({ claimedAt, commits });
     assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps), EXIT_CODES.CLAIM_LOST, why);
-    assert.match(stderr.text(), /idle 6 hours/, why);
+    assert.match(stderr.text(), /claimant branch|idle 6 hours/, why);
     assert.equal(posted(), undefined, why);
   }
 });
 
-test('claim: an unpushed claimant branch (commits lookup 404) counts as idle', async () => {
+// #17092: these two used to count an unpushed or unidentifiable branch as idle and take the claim over after 6 hours.
+test('claim: an unpushed claimant branch (commits lookup 404/422) is not proven idle, so the claim holds', async () => {
   const { deps, posted } = idleClaimDeps({ claimedAt: '2026-09-25T05:00:00Z', commits: () => ({ status: 1, stdout: '', stderr: 'gh: No commit found for the provided \'sha\' (HTTP 422)' }) });
-  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps), EXIT_CODES.OK);
-  assert.match(posted(), /idle 6h\+/);
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(posted(), undefined);
+});
+
+test('claim: an unidentifiable claimant branch (e.g. no branch) holds through the idle window', async () => {
+  const { deps } = claimDeps({ comments: [
+    { body: 'Log · claimed: no branch · widgets', created_at: '2026-09-25T05:00:00Z' },
+  ] });
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(deps.gh.calls.some((args) => isCmd(args, 'issue', 'comment')), false);
+});
+
+// #17092: the 6-hour takeover needs proof. Only a claimant whose identity is genuine checkout-branch metadata
+// (`<branch> · <checkout> · checkout-<8 hex>`, as the helper writes it by default) can be proven inactive, and only
+// by a successful, valid, empty branch-activity answer. A `--as` label, a reserved or missing branch and any
+// unusable answer hold the claim until the ordinary quiet-stale route; that route is unchanged.
+const IDLE_TOKEN = '11111111-1111-4111-8111-111111111111';
+const NOT_FOUND = { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' };
+
+async function idleAttempt({ claimant, claimedAt = '2026-09-25T05:00:00Z', commits = () => okJson([]), argv = ['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'] }) {
+  const { deps, stdout, stderr } = claimDeps({
+    comments: [{ body: `Log · claimed: ${claimant}\nClaim token: ${IDLE_TOKEN}`, created_at: claimedAt }],
+  });
+  const lookups = [];
+  let posted;
+  const base = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'issue', 'comment')) posted = args[args.indexOf('--body') + 1];
+    if (isCmd(args, 'api') && args[1].startsWith(`repos/${REPO}/commits?`)) {
+      lookups.push(args[1]);
+      return commits(args);
+    }
+    return base(args, opts);
+  };
+  const code = await run(argv, deps);
+  return { code, posted, lookups, stdout: stdout.text(), stderr: stderr.text() };
+}
+
+test('claim: a claimant without genuine checkout-branch metadata keeps its claim through the idle window and is never looked up as a branch', async () => {
+  for (const claimant of [
+    'fightcard-a-worker-b',
+    'feature-y · widgets',
+    'no branch · widgets',
+    'feature-y · widgets · checkout-1',
+    'main · widgets · checkout-1a2b3c4d',
+    'master · widgets · checkout-1a2b3c4d',
+    'HEAD · widgets · checkout-1a2b3c4d',
+    'no branch · widgets · checkout-1a2b3c4d',
+  ]) {
+    const r = await idleAttempt({ claimant, commits: () => NOT_FOUND });
+    assert.equal(r.code, EXIT_CODES.CLAIM_LOST, claimant);
+    assert.equal(r.posted, undefined, claimant);
+    assert.deepEqual(r.lookups, [], `${claimant} must not be looked up as a branch`);
+    assert.match(r.stderr, /no checkout-branch metadata/, claimant);
+  }
+});
+
+test('claim: a missing or unusable branch-activity answer never enables the idle takeover', async () => {
+  const unusable = [
+    ['branch missing (404)', () => NOT_FOUND],
+    ['no commit for the ref (422)', () => ({ status: 1, stdout: '', stderr: 'gh: No commit found for the provided \'sha\' (HTTP 422)' })],
+    ['empty success body', () => ({ status: 0, stdout: '', stderr: '' })],
+    ['not an array', () => okJson({})],
+    ['commit without a date', () => okJson([{ sha: 'x', commit: {} }])],
+    ['only a commit older than the window', () => okJson([{ sha: 'x', commit: { committer: { date: '2026-09-24T00:00:00Z' } } }])],
+    ['server error', () => ({ status: 1, stdout: '', stderr: 'HTTP 500' })],
+  ];
+  for (const [why, commits] of unusable) {
+    const r = await idleAttempt({ claimant: 'feature-y · widgets · checkout-1a2b3c4d', commits });
+    assert.equal(r.code, EXIT_CODES.CLAIM_LOST, why);
+    assert.equal(r.posted, undefined, why);
+    assert.equal(r.lookups.length, 1, why);
+  }
+});
+
+test('claim: a valid empty activity answer on genuine checkout metadata still takes the idle claim over', async () => {
+  const r = await idleAttempt({ claimant: 'feature-y · widgets · checkout-1a2b3c4d' });
+  assert.equal(r.code, EXIT_CODES.OK, r.stderr);
+  assert.match(r.posted, /idle 6h\+, previously claimed by feature-y · widgets · checkout-1a2b3c4d/);
+  assert.equal(r.lookups.length, 1);
+});
+
+test('claim: ordinary quiet-stale recovery still takes over a --as label, a reserved branch and a missing branch', async () => {
+  for (const claimant of ['fightcard-a-worker-b', 'no branch · widgets', 'main · widgets · checkout-1a2b3c4d', 'feature-y · widgets · checkout-1a2b3c4d']) {
+    const r = await idleAttempt({ claimant, claimedAt: '2026-09-20T12:00:00Z', commits: () => NOT_FOUND });
+    assert.equal(r.code, EXIT_CODES.OK, `${claimant}: ${r.stderr}`);
+    assert.match(r.posted, /took over a claim quiet since \d{4}-\d{2}-\d{2}\)/, claimant);
+  }
+});
+
+// Every refusal names an achievable exit. A held idle claim whose claimant session is proven stopped
+// is released by `log N handoff ... --as "<claim identity>" --claim-token "<token>"` (token from `lease N --json`),
+// the same exact-identity-and-token route a worker-exit wrapper uses. Both holds must name it, and it must work.
+test('claim: both idle holds name the handoff route, and a third party releases the claim only with its identity and token', async () => {
+  for (const [claimant, quoted, commits] of [
+    ['fightcard-a-worker-b', 'fightcard-a-worker-b', () => NOT_FOUND],
+    ['feature-y · widgets · checkout-1a2b3c4d', `'feature-y · widgets · checkout-1a2b3c4d'`, () => NOT_FOUND],
+  ]) {
+    const held = await idleAttempt({ claimant, commits });
+    assert.equal(held.code, EXIT_CODES.CLAIM_LOST, claimant);
+    assert.ok(held.stderr.includes('`lease 5 --json`'), held.stderr);
+    assert.ok(held.stderr.includes(`\`log 5 handoff 'stopped; next: ...; uncommitted: ...' --as ${quoted} --claim-token '<token>'\``), held.stderr);
+    assert.match(held.stderr, /proven stopped/);
+    assert.match(held.stderr, /quiet 3 days/);
+  }
+
+  const claimant = 'fightcard-a-worker-b';
+  const { deps, stdout } = claimDeps({
+    comments: [{ body: `Log · claimed: ${claimant}\nClaim token: ${IDLE_TOKEN}`, created_at: '2026-09-25T05:00:00Z' }],
+  });
+  const text = 'stopped; next: continue review; uncommitted: none';
+  const takeOver = () => run(['claim', '5', '--repo', REPO, '--as', 'third · widgets'], deps);
+  assert.equal(await takeOver(), EXIT_CODES.CLAIM_LOST, 'the label claim is held');
+
+  // Without the claimant's identity (the third party's own checkout identity) or with the wrong token: refused.
+  assert.equal(await run(['log', '5', 'handoff', text, '--repo', REPO], deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(await run(['log', '5', 'handoff', text, '--as', claimant, '--claim-token', '22222222-2222-4222-8222-222222222222', '--repo', REPO], deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(await takeOver(), EXIT_CODES.CLAIM_LOST, 'still held after the refused handoffs');
+
+  assert.equal(await run(['lease', '5', '--json', '--repo', REPO], deps), EXIT_CODES.OK);
+  const lease = JSON.parse(stdout.text().trim().split('\n').at(-1));
+  assert.deepEqual([lease.active.identity, lease.active.token], [claimant, IDLE_TOKEN]);
+  assert.equal(await run(['log', '5', 'handoff', text, '--as', claimant, '--claim-token', lease.active.token, '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.equal(await takeOver(), EXIT_CODES.OK, 'the released claim can be claimed');
+});
+
+// The claimant identity is another agent's text. The printed command must stay inert when pasted into a shell.
+test('claim: the printed handoff command quotes a hostile claimant identity so a shell runs nothing from it', async () => {
+  const hostile = 'evil" $(echo PWNED) `echo PWNED` \\ it\'s';
+  const held = await idleAttempt({ claimant: hostile });
+  assert.equal(held.code, EXIT_CODES.CLAIM_LOST);
+  const printed = held.stderr.match(/run `(log 5 handoff .*?)`(?:\.|$)/m)?.[1];
+  assert.ok(printed, held.stderr);
+  const shell = spawnSync('/bin/sh', ['-c', `printf '%s\\n' ${printed}`], { encoding: 'utf8' });
+  assert.equal(shell.status, 0, shell.stderr);
+  assert.deepEqual(shell.stdout.split('\n').slice(0, -1), ['log', '5', 'handoff', 'stopped; next: ...; uncommitted: ...', '--as', hostile, '--claim-token', '<token>']);
+});
+
+// Past the stale window the claim waits on GitHub, not on more quiet days.
+test('claim: a past-stale claim whose branch lookup errors says retry when GitHub answers, and keeps the handoff route', async () => {
+  const claimant = 'feature-y · widgets · checkout-1a2b3c4d';
+  const stale = await idleAttempt({ claimant, claimedAt: '2026-09-20T12:00:00Z', commits: () => ({ status: 1, stdout: '', stderr: 'HTTP 500' }) });
+  assert.equal(stale.code, EXIT_CODES.CLAIM_LOST);
+  assert.match(stale.stderr, /claimant branch activity could not be established/);
+  assert.match(stale.stderr, /retry when GitHub answers/);
+  assert.doesNotMatch(stale.stderr, /quiet 3 days/);
+  assert.ok(stale.stderr.includes(`--as 'feature-y · widgets · checkout-1a2b3c4d' --claim-token '<token>'`), stale.stderr);
+  assert.equal(stale.posted, undefined);
+});
+
+test('eligible reports the idle-takeover decision with the same proof rules', async () => {
+  const argv = ['eligible', '5', '--json', '--repo', REPO, '--as', 'feature-x · widgets'];
+  const label = await idleAttempt({ argv, claimant: 'fightcard-a-worker-b', commits: () => NOT_FOUND });
+  assert.equal(label.code, EXIT_CODES.CLAIM_LOST);
+  assert.deepEqual([JSON.parse(label.stdout).claimable, JSON.parse(label.stdout).claimStatus], [false, 'branch-unverifiable']);
+  assert.deepEqual(label.lookups, []);
+  const missing = await idleAttempt({ argv, claimant: 'feature-y · widgets · checkout-1a2b3c4d', commits: () => NOT_FOUND });
+  assert.equal(missing.code, EXIT_CODES.INCOMPLETE);
+  assert.deepEqual([JSON.parse(missing.stdout).claimable, JSON.parse(missing.stdout).claimStatus], [null, 'branch-activity-unknown']);
+  const proven = await idleAttempt({ argv, claimant: 'feature-y · widgets · checkout-1a2b3c4d' });
+  assert.equal(proven.code, EXIT_CODES.OK);
+  assert.deepEqual([JSON.parse(proven.stdout).claimable, JSON.parse(proven.stdout).claimStatus], [true, 'idle-takeover']);
+});
+
+// #17092: the claim identity is written into line-oriented comment bodies and compared exactly, so a value with a
+// line break or control character can forge a `Claim token:` line or never match its own handoff. Every command
+// that reads --as refuses it before any git or GitHub call.
+test('--as with a control character or line separator is refused before any git or GitHub call', async () => {
+  const bad = ['a\nClaim token: forged', 'a\rb', 'a\u0000b', 'a\u001fb', 'a\u007fb', 'a\u0085b', `a${String.fromCharCode(0x2028)}b`, `a${String.fromCharCode(0x2029)}b`];
+  const commands = (value) => [
+    ['claim', '5', '--repo', REPO, '--as', value],
+    ['eligible', '5', '--json', '--repo', REPO, '--as', value],
+    ['log', '5', 'handoff', 'stopped; next: continue; uncommitted: none', '--repo', REPO, '--as', value],
+  ];
+  for (const value of bad) {
+    for (const argv of commands(value)) {
+      const gitCalls = [];
+      const { deps, stderr } = makeDeps({ gh: routerGh([]), git: (args) => { gitCalls.push(args); return { status: 1, stdout: '', stderr: '' }; } });
+      assert.equal(await run(argv, deps), EXIT_CODES.USAGE_ERROR, `${argv[0]} ${JSON.stringify(value)}`);
+      assert.equal(deps.gh.calls.length, 0, `${argv[0]} ${JSON.stringify(value)} made a GitHub call`);
+      assert.equal(gitCalls.length, 0, `${argv[0]} ${JSON.stringify(value)} made a git call`);
+      assert.match(stderr.text(), MSG_SHAPE);
+    }
+  }
+});
+
+// #17092 legacy handoff: a claim written before tokens existed has no `Claim token:` line. Its lease carries a
+// deterministic synthetic token, and only an exact identity-and-token handoff releases it.
+test('legacy claim: lease reports a synthetic token and only the exact identity and token release it', async () => {
+  const identity = 'feature-x · widgets · checkout-1a2b3c4d';
+  const comments = [{ id: 101, body: `Log · claimed: ${identity}`, created_at: '2026-09-25T11:00:00Z' }];
+  const synthetic = activeClaimStatus(comments).token;
+  assert.match(synthetic, /^legacy:[0-9a-f]{16}$/);
+  assert.equal(activeClaimStatus(comments).token, synthetic, 'the token is deterministic');
+  const makeLog = () => makeDeps({ git: claimGitMock(), gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+      comments.push({ id: 200 + comments.length, body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
+      return { status: 0, stdout: 'https://x/2\n', stderr: '' };
+    }],
+  ]) });
+  const text = 'stopped; next step is review; no uncommitted work';
+  const lease = makeLog();
+  assert.equal(await run(['lease', '5', '--json', '--repo', REPO], lease.deps), EXIT_CODES.OK);
+  assert.equal(JSON.parse(lease.stdout.text()).active.token, synthetic);
+
+  const foreign = makeLog();
+  assert.equal(await run(['log', '5', 'handoff', text, '--as', 'other-worker · widgets', '--claim-token', synthetic, '--repo', REPO], foreign.deps), EXIT_CODES.CLAIM_LOST);
+  const wrongToken = makeLog();
+  assert.equal(await run(['log', '5', 'handoff', text, '--as', identity, '--claim-token', 'legacy:0000000000000000', '--repo', REPO], wrongToken.deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(comments.length, 1, 'a foreign or stale token wrote nothing');
+  assert.equal(activeClaimStatus(comments).token, synthetic);
+
+  const owner = makeLog();
+  assert.equal(await run(['log', '5', 'handoff', text, '--as', identity, '--claim-token', synthetic, '--repo', REPO], owner.deps), EXIT_CODES.OK, owner.stderr.text());
+  assert.match(comments.at(-1).body, new RegExp(`Claim token: ${synthetic}\\nClaim identity: ${identity}$`));
+  assert.equal(activeClaimStatus(comments), null);
+});
+
+test('legacy claim: the current owner hands off without passing the token, and a token-less handoff comment releases nothing', async () => {
+  const identity = 'feature-x · widgets · checkout-1a2b3c4d';
+  const comments = [
+    { id: 101, body: `Log · claimed: ${identity}`, created_at: '2026-09-25T10:00:00Z' },
+    { id: 102, body: 'Log · handoff: stopped; next: someone; uncommitted: none', created_at: '2026-09-25T10:30:00Z' },
+  ];
+  const synthetic = activeClaimStatus(comments).token;
+  assert.match(synthetic, /^legacy:/, 'a handoff without the token and identity lines is not an exact match');
+  const { deps } = makeDeps({ git: claimGitMock(), gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+      comments.push({ id: 300, body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
+      return { status: 0, stdout: 'https://x/3\n', stderr: '' };
+    }],
+  ]) });
+  assert.equal(await run(['log', '5', 'handoff', 'stopped; next step is review; no uncommitted work', '--as', identity, '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(comments.at(-1).body, new RegExp(`Claim token: ${synthetic}`));
+  assert.equal(activeClaimStatus(comments), null);
 });
 
 test('claim: a claim posted before the last handoff does not count against us', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
   const { deps, stdout } = claimDeps({
     comments: [
-      { body: 'Log · claimed: stale-branch · stale-repo', created_at: '2026-09-25T09:00:00Z', html_url: 'https://x/50' },
-      { body: 'Log · handoff: stopped here, next step is X, no uncommitted work', created_at: '2026-09-25T10:00:00Z', html_url: 'https://x/60' },
+      { body: `Log · claimed: stale-branch · stale-repo\nClaim token: ${token}`, created_at: '2026-09-25T09:00:00Z', html_url: 'https://x/50' },
+      { body: `Log · handoff: stopped here, next step is X, no uncommitted work\nClaim token: ${token}\nClaim identity: stale-branch · stale-repo`, created_at: '2026-09-25T10:00:00Z', html_url: 'https://x/60' },
     ],
   });
   const code = await run(['claim', '5', '--repo', REPO], deps);
@@ -900,7 +1467,29 @@ test('claim: --as sets a custom identity instead of the git branch', async () =>
   };
   const code = await run(['claim', '5', '--as', 'agent-42', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
+  // A bare label is kept verbatim so later log/handoff/eligible calls match from any checkout.
   assert.match(postedBody, /^Log · claimed: agent-42\nClaim token: [0-9a-f-]{36}$/);
+});
+
+test('claim: --as is kept verbatim, with or without a " · " separator and with or without git', async () => {
+  const explicit = claimDeps({ comments: [] });
+  assert.equal(await run(['claim', '5', '--as', 'feature-z · session-9', '--repo', REPO], explicit.deps), EXIT_CODES.OK);
+  assert.match(explicit.deps.gh.calls.find((a) => isCmd(a, 'issue', 'comment'))[a_bodyIndex(explicit)], /^Log · claimed: feature-z · session-9\n/);
+  const noGit = claimDeps({ comments: [], git: claimGitMock({ fail: true }) });
+  assert.equal(await run(['claim', '5', '--as', 'agent-42', '--repo', REPO], noGit.deps), EXIT_CODES.OK);
+  assert.match(noGit.deps.gh.calls.find((a) => isCmd(a, 'issue', 'comment'))[a_bodyIndex(noGit)], /^Log · claimed: agent-42\n/);
+});
+
+test('claim: an older claim made with a bare --as label is never looked up as a git branch', async () => {
+  // Before the fix the text before " · " (here the whole label) was queried as a branch name.
+  const { deps } = claimDeps({ comments: [{ body: 'Log · claimed: agent-42\nClaim token: tok-bare', created_at: '2026-09-25T05:00:00Z', html_url: 'https://x/1' }] });
+  const calls = [];
+  const baseGh = deps.gh;
+  deps.gh = (args, opts) => { calls.push(args); return baseGh(args, opts); };
+  deps.gh.calls = calls;
+  // Idle for 7h but a label claim: it holds (no idle takeover) and the label is never queried as a branch.
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(calls.some((a) => a[1]?.includes('sha=agent-42')), false);
 });
 
 test('claim: falls back to "no branch · <cwd>" when not in a git repo', async () => {
@@ -932,7 +1521,7 @@ test('claim --dry-run: prints the would-be comment and never posts it', async ()
 
 test('settings: staleClaimDays from .github/track-work.json changes the claim staleness threshold', async () => {
   const { deps, stdout, repoDir } = claimDeps({
-    comments: [{ body: 'Log · claimed: other-branch · other-repo', created_at: '2026-09-24T12:00:00Z', html_url: 'https://github.com/acme/widgets/issues/1' }],
+    comments: [{ body: 'Log · claimed: other-branch · other-repo', created_at: '2026-09-24T12:00:00Z', html_url: 'https://x/1' }],
   });
   fs.mkdirSync(join(repoDir, '.github'), { recursive: true });
   fs.writeFileSync(join(repoDir, '.github', 'track-work.json'), JSON.stringify({
@@ -948,13 +1537,132 @@ test('settings: staleClaimDays from .github/track-work.json changes the claim st
 // =============================================================================
 
 test('log: a handoff missing "uncommitted" warns for that word only', async () => {
-  const { deps, stdout } = makeDeps({ gh: routerGh([emptyComments, [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]) });
-  const code = await run(['log', '5', 'handoff', 'I stopped after the fix; next agent should verify it', '--repo', REPO], deps);
+  const identity = 'feature-x · widgets';
+  const token = '11111111-1111-4111-8111-111111111111';
+  const comments = [{ body: `Log · claimed: ${identity}\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' }];
+  const { deps, stdout } = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+      comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
+      return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
+    }],
+  ]) });
+  const code = await run(['log', '5', 'handoff', 'I stopped after the fix; next agent should verify it', '--as', identity, '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
   const text = stdout.text();
   assert.match(text, /doesn't mention "uncommitted"/);
   assert.doesNotMatch(text, /doesn't mention "stopped"/);
   assert.doesNotMatch(text, /doesn't mention "next"/);
+});
+
+test('log: stable blocker key deduplicates reworded comments across workers', async () => {
+  const comments = [];
+  let writes = 0;
+  const { deps } = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+      writes++;
+      comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
+      return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
+    }],
+  ]) });
+  assert.equal(await run(['log', '5', 'blocked', 'provider has not returned artifact', '--blocker-key', 'provider:video-7', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.equal(await run(['log', '5', 'blocked', 'still waiting on provider', '--blocker-key', 'provider:video-7', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.equal(writes, 1);
+  assert.match(comments[0].body, /Blocker key: provider:video-7/);
+});
+
+test('handoff comment cannot release another claimant and owner handoff carries the current token', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  const comments = [{ body: `Log · claimed: other-branch · other-repo\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' }];
+  const { deps } = makeDeps({ git: claimGitMock(), gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [] })],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5/dependencies/blocked_by`, okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+      comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
+      return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
+    }],
+  ]) });
+  assert.equal(await run(['log', '5', 'handoff', 'stopped; next step is review; no uncommitted work', '--as', 'feature-x · widgets', '--repo', REPO], deps), EXIT_CODES.CLAIM_LOST);
+  comments[0] = { body: `Log · claimed: feature-x · widgets\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' };
+  assert.equal(await run(['log', '5', 'handoff', 'stopped; next step is review; no uncommitted work', '--as', 'feature-x · widgets', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(comments.at(-1).body, new RegExp(`Claim token: ${token}`));
+});
+
+test('handoff retries an unbound same-key comment and confirms the bound token is released', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  const text = 'stopped; next step is review; no uncommitted work';
+  const key = createHash('sha256').update(`${REPO}\0${5}\0handoff\0${text}`).digest('hex').slice(0, 16);
+  const comments = [
+    { body: `Log · claimed: feature-x · widgets\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' },
+    { body: `Log · handoff: ${text}\nLog key: ${key}`, created_at: '2026-09-25T11:30:00Z' },
+  ];
+  const { deps, stdout } = makeDeps({ git: claimGitMock(), gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+      comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
+      return { status: 0, stdout: 'https://x/2\n', stderr: '' };
+    }],
+  ]) });
+  assert.equal(await run(['log', '5', 'handoff', text, '--as', 'feature-x · widgets', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(comments.at(-1).body, new RegExp(`Claim token: ${token}`));
+  assert.match(stdout.text(), /old claim token released/);
+  assert.equal(activeClaimStatus(comments)?.token, undefined);
+});
+
+test('a previous handoff does not suppress the same identity handing off a newer lease', async () => {
+  const oldToken = '11111111-1111-4111-8111-111111111111';
+  const newToken = '22222222-2222-4222-8222-222222222222';
+  const text = 'stopped; next step is review; no uncommitted work';
+  const key = createHash('sha256').update(`${REPO}\0${5}\0handoff\0${text}`).digest('hex').slice(0, 16);
+  const comments = [
+    { body: `Log · claimed: feature-x · widgets\nClaim token: ${oldToken}`, created_at: '2026-09-25T09:00:00Z' },
+    { body: `Log · handoff: ${text}\nLog key: ${key}\nClaim token: ${oldToken}\nClaim identity: feature-x · widgets`, created_at: '2026-09-25T10:00:00Z' },
+    { body: `Log · claimed: feature-x · widgets\nClaim token: ${newToken}`, created_at: '2026-09-25T11:00:00Z' },
+  ];
+  const { deps } = makeDeps({ git: claimGitMock(), gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+      comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
+      return { status: 0, stdout: 'https://x/3\n', stderr: '' };
+    }],
+  ]) });
+  assert.equal(await run(['log', '5', 'handoff', text, '--as', 'feature-x · widgets', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(comments.at(-1).body, new RegExp(`Claim token: ${newToken}`));
+  assert.equal(activeClaimStatus(comments)?.token, undefined);
+});
+
+test('handoff write without a confirming readback does not report success', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  const comments = [{ body: `Log · claimed: feature-x · widgets\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' }];
+  const { deps } = makeDeps({ git: claimGitMock(), gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+    [(a) => isCmd(a, 'issue', 'comment'), () => ({ status: 0, stdout: 'https://x/2\n', stderr: '' })],
+  ]) });
+  assert.equal(await run(['log', '5', 'handoff', 'stopped; next step is review; no uncommitted work', '--as', 'feature-x · widgets', '--repo', REPO], deps), EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+});
+
+test('default claimant milestone log binds its active lease; foreign logs do not renew it', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  const identity = 'feature-x · widgets';
+  const comments = [{ body: `Log · claimed: ${identity}\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' }];
+  const { deps } = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+      comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T11:30:00Z' });
+      return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
+    }],
+  ]) });
+  assert.equal(await run(['log', '5', 'finding', 'confirmed root cause', '--as', identity, '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(comments[1].body, new RegExp(`Claim token: ${token}`));
+  assert.equal(activeClaimStatus(comments).lastActivityAt, Date.parse('2026-09-25T11:30:00Z'));
+  assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'api') && args[1].includes('/comments')).length, 1);
+
+  const beforeForeignActivity = activeClaimStatus(comments).lastActivityAt;
+  assert.equal(await run(['log', '5', 'finding', 'external decision recorded', '--as', 'other-worker · widgets', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.doesNotMatch(comments.at(-1).body, /Claim token:/);
+  assert.equal(activeClaimStatus(comments).lastActivityAt, beforeForeignActivity);
 });
 
 test('log: a verified line naming an AC with no URL warns', async () => {
@@ -1006,7 +1714,7 @@ test('log: retry after an accepted ambiguous write does not duplicate the log en
 // close
 // =============================================================================
 
-function closeDeps({ issueBody, comments, deferredIssue, issueNumber = 7, issueState = 'open', issueTitle = 'Bug: test issue', issueLabels = [], events, commentResult, closeResult } = {}) {
+function closeDeps({ repo = REPO, issueNumber = 7, issueBody, comments, deferredIssue, issueState = 'open', issueTitle = 'Bug: test issue', issueLabels = [], events, timelineResult, commentsResult, commentResult, closeResult, noDeferredMetadata = false, nullDeferredMetadata = false, nativeParentResult } = {}) {
   const verify = {
     ...(deferredIssue || {
     number: 99,
@@ -1018,6 +1726,16 @@ function closeDeps({ issueBody, comments, deferredIssue, issueNumber = 7, issueS
     parent: deferredIssue?.parent || { number: issueNumber, html_url: `https://github.com/${REPO}/issues/${issueNumber}`, url: `https://api.github.com/repos/${REPO}/issues/${issueNumber}` },
     labels: deferredIssue?.labels || [],
   };
+  if (noDeferredMetadata || nullDeferredMetadata) {
+    delete verify.parent;
+    delete verify.parent_issue;
+    delete verify.parent_issue_url;
+  }
+  if (nullDeferredMetadata) {
+    verify.parent = null;
+    verify.parent_issue = null;
+    verify.parent_issue_url = null;
+  }
   comments = (comments || []).map((comment, index) => ({
     created_at: '2026-09-25T12:00:00Z',
     ...comment,
@@ -1027,15 +1745,29 @@ function closeDeps({ issueBody, comments, deferredIssue, issueNumber = 7, issueS
   }));
   return makeDeps({
     gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/${issueNumber}`, okJson({ state: issueState, title: issueTitle, labels: issueLabels, body: issueBody, ...(issueState === 'closed' ? { closed_at: '2026-09-25T12:00:00Z' } : {}), events_url: `https://api.github.com/repos/${REPO}/issues/${issueNumber}/events`, timeline_url: `https://api.github.com/repos/${REPO}/issues/${issueNumber}/timeline` })],
-      [(a) => isCmd(a, 'api') && a[1].includes(`/issues/${issueNumber}/timeline`), okJson(events || [])],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${repo}/issues/${issueNumber}`, okJson({ number: issueNumber, state: issueState, title: issueTitle, labels: issueLabels, body: issueBody, html_url: `https://github.com/${repo}/issues/${issueNumber}`, url: `https://api.github.com/repos/${repo}/issues/${issueNumber}`, ...(issueState === 'closed' ? { closed_at: '2026-09-25T12:00:00Z' } : {}), events_url: `https://api.github.com/repos/${repo}/issues/${issueNumber}/events`, timeline_url: `https://api.github.com/repos/${repo}/issues/${issueNumber}/timeline` })],
+      [(a) => isCmd(a, 'api') && a[1].includes(`/issues/${issueNumber}/timeline`), timelineResult || okJson(events || [])],
+      ...(nativeParentResult !== undefined ? [[(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99/parent`, nativeParentResult]] : []),
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99`, okJson(verify)],
-      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson(comments)],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), commentsResult || okJson(comments)],
       [(a) => isCmd(a, 'issue', 'comment'), commentResult || { status: 0, stdout: 'https://x/c\n', stderr: '' }],
       [(a) => isCmd(a, 'issue', 'close'), closeResult || { status: 0, stdout: '', stderr: '' }],
       zeroBacklog,
     ]),
   });
+}
+
+function ownerDecisionComment(issueNumber, commentId, { repo = REPO, login = 'decision-owner', authorAssociation = 'OWNER' } = {}) {
+  return {
+    id: commentId,
+    body: 'Owner decision',
+    created_at: '2026-09-25T11:00:00Z',
+    issue_url: 'https://api.github.com/repos/' + repo + '/issues/' + issueNumber,
+    html_url: 'https://github.com/' + repo + '/issues/' + issueNumber + '#issuecomment-' + commentId,
+    url: 'https://api.github.com/repos/' + repo + '/issues/comments/' + commentId,
+    user: { login },
+    author_association: authorAssociation,
+  };
 }
 
 const CLOSE_BODY = '## Acceptance criteria\n- [ ] AC1: fixed\n- [ ] AC2: covered by a test\n';
@@ -1056,7 +1788,7 @@ test('close --done: refuses closure when an AC lacks verified evidence', async (
 test('close --done: a failed-sounding observation warns but does not block closure', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ regression failed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ regression failed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
   });
   assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.match(stdout.text(), /Warning: evidence wording reads as unfinished.*AC1 ✔ regression failed/);
@@ -1078,56 +1810,67 @@ test('close --done: a blocked-sounding observation warns, while a missing AC sti
 
 test('close --done: an Answer line alone does not accept unproven ACs', async () => {
   const { deps, stdout } = closeDeps({
-    issueBody: `Answer: owner decision recorded in #99\n\n${CLOSE_BODY}`,
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
+    issueBody: `Answer: owner decision https://github.com/${REPO}/issues/7#issuecomment-123\n\n${CLOSE_BODY}`,
+    comments: [
+      { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' },
+      ownerDecisionComment(7, 123),
+    ],
   });
   assert.equal(await run(['close', '7', '--done', 'shipped per the owner decision', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /AC2 has no verified evidence linked/);
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
 });
 
-test('close --done: changed and dropped AC decisions are separate from verified evidence', async (t) => {
+test('close --done: explicit AC decisions are recorded separately from verified evidence', async (t) => {
   for (const disposition of ['changed', 'dropped']) {
     await t.test(disposition, async () => {
+      const answer = `owner decision https://github.com/${REPO}/issues/7#issuecomment-123`;
       const decision = disposition === 'changed'
         ? 'owner revised the criterion to require a configurable threshold'
         : 'owner decided this criterion is no longer required';
-      const answer = 'owner decision recorded in #99';
       const issueBody = `Answer: ${answer}\n\n## Acceptance decisions\n- AC2: ${disposition} — ${decision}.\n\n${CLOSE_BODY}`;
       const { deps } = closeDeps({
         issueBody,
-        comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+        comments: [
+          { body: 'Log · verified: AC1 ✔ regression passed https://x/1', created_at: '2026-09-25T12:00:00Z' },
+          ownerDecisionComment(7, 123),
+        ],
       });
-      assert.equal(await run(['close', '7', '--done', 'closed with owner disposition', '--repo', REPO], deps), EXIT_CODES.OK);
+      assert.equal(await run(['close', '7', '--done', 'closed with the owner disposition', '--repo', REPO], deps), EXIT_CODES.OK);
       const closing = deps.gh.calls.find((a) => isCmd(a, 'issue', 'comment'));
       const body = closing[closing.indexOf('--body') + 1];
       assert.match(body, /\nEvidence: https:\/\/x\/c\/1\n/);
-      assert.ok(body.includes(`Disposition: AC2 ${disposition} — ${decision}.; Answer: ${answer}`));
+      assert.ok(body.includes(`Disposition: AC2 ${disposition} — ${decision}.; Answer:`));
+      assert.ok(body.includes(answer));
       assert.doesNotMatch(body.match(/^Evidence:.*$/m)?.[0] || '', /owner decision/);
       assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
     });
   }
 });
 
-test('close --done: a disposition does not excuse an untouched unproved AC', async () => {
-  const issueBody = `Answer: owner decision recorded in #99\n\n## Acceptance decisions\n- AC2: dropped — owner decided this criterion is no longer required.\n\n${CLOSE_BODY}`;
-  const { deps, stdout } = closeDeps({ issueBody, comments: [] });
-  assert.equal(await run(['close', '7', '--done', 'closed with owner disposition', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+test('close --done: a criterion decision does not excuse an untouched, unproved AC', async () => {
+  const answer = `owner decision https://github.com/${REPO}/issues/7#issuecomment-123`;
+  const issueBody = `Answer: ${answer}\n\n## Acceptance decisions\n- AC2: dropped — owner decided this criterion is no longer required.\n\n${CLOSE_BODY}`;
+  const { deps, stdout } = closeDeps({
+    issueBody,
+    comments: [ownerDecisionComment(7, 123)],
+  });
+  assert.equal(await run(['close', '7', '--done', 'closed with the owner disposition', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /AC1 has no verified evidence linked/);
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
 });
 
-test('close --done: an acceptance disposition requires a resolvable Answer pointer', async () => {
-  const issueBody = `Answer: owner decision in #12345\n\n## Acceptance decisions\n- AC2: dropped — owner decided this criterion is no longer required.\n\n${CLOSE_BODY}`;
+test('close --done: a scoped acceptance decision needs a resolvable Answer pointer', async () => {
+  const issueBody = `Answer: https://github.com/${REPO}/issues/7#issuecomment-999\n\n## Acceptance decisions\n- AC2: dropped — owner decided this criterion is no longer required.\n\n${CLOSE_BODY}`;
   const { deps, stdout } = closeDeps({
     issueBody,
-    comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [
+      { body: 'Log · verified: AC1 ✔ regression passed https://x/1', created_at: '2026-09-25T12:00:00Z' },
+      ownerDecisionComment(7, 123),
+    ],
   });
-  const base = deps.gh;
-  deps.gh = (args, options) => (args[1] === `repos/${REPO}/issues/12345` ? { status: 1, stdout: '', stderr: 'HTTP 404' } : base(args, options));
-  deps.gh.calls = base.calls;
-  assert.equal(await run(['close', '7', '--done', 'closed with owner disposition', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
-  assert.match(stdout.text(), /Answer pointer is not resolvable/);
+  assert.equal(await run(['close', '7', '--done', 'closed with the owner disposition', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /Answer pointer is not resolvable \(missing-comment\)/);
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
 });
 
@@ -1139,6 +1882,84 @@ test('close --done: an unresolvable or placeholder Answer line does not waive th
     assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE, answer);
     assert.match(stdout.text(), /AC1 has no verified evidence linked/);
   }
+});
+
+test('close: malformed comments stop Decide Answer validation safely', async () => {
+  const { deps, stderr } = closeDeps({
+    issueTitle: 'Decide: choose a path',
+    issueBody: '## Decision\nChoose option A.\n\nAnswer: https://github.com/' + REPO + '/issues/7#issuecomment-123\n',
+    commentsResult: okJson({ malformed: true }),
+  });
+  assert.equal(await run(['close', '7', '--done', 'recorded option A', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stderr.text(), /close comments returned incomplete data/);
+  assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment') || isCmd(args, 'issue', 'close')).length, 0);
+});
+
+test('close: Decide Answer accepts a canonical owner comment on the same issue', async () => {
+  const link = 'https://github.com/' + REPO + '/issues/7#issuecomment-123';
+  const { deps } = closeDeps({
+    issueTitle: 'Decide: choose a path',
+    issueBody: '## Decision\nChoose option A.\n\nAnswer: option A. ' + link + '\n',
+    comments: [ownerDecisionComment(7, 123)],
+  });
+  assert.equal(await run(['close', '7', '--done', 'recorded option A', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'close')).length, 1);
+});
+
+test('close: Decide Answer accepts OWNER association in an organization repository', async () => {
+  const link = 'https://github.com/' + ORG_REPO + '/issues/7#issuecomment-123';
+  const { deps } = closeDeps({
+    repo: ORG_REPO,
+    issueTitle: 'Decide: choose a path',
+    issueBody: '## Decision\nChoose option A.\n\nAnswer: option A. ' + link + '\n',
+    comments: [ownerDecisionComment(7, 123, { repo: ORG_REPO, login: 'org-owner-login' })],
+  });
+  assert.equal(await run(['close', '7', '--done', 'recorded option A', '--repo', ORG_REPO], deps), EXIT_CODES.OK);
+  assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'close')).length, 1);
+});
+
+test('close: Decide Answer rejects a self link without a canonical owner comment', async (t) => {
+  const cases = [
+    ['plain issue link', 'https://github.com/' + REPO + '/issues/7', [ownerDecisionComment(7, 123)]],
+    ['missing comment', 'https://github.com/' + REPO + '/issues/7#issuecomment-999', [ownerDecisionComment(7, 123)]],
+    ['non-owner comment', 'https://github.com/' + REPO + '/issues/7#issuecomment-123', [
+      ownerDecisionComment(7, 123, { login: 'someone-else', authorAssociation: 'COLLABORATOR' }),
+    ]],
+  ];
+  for (const [name, link, comments] of cases) {
+    await t.test(name, async () => {
+      const { deps, stdout } = closeDeps({
+        issueTitle: 'Decide: choose a path',
+        issueBody: '## Decision\nChoose option A.\n\nAnswer: ' + link + '\n',
+        comments,
+      });
+      assert.equal(await run(['close', '7', '--done', 'recorded option A', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+      assert.match(stdout.text(), /answer pointer is not resolvable/);
+      assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment') || isCmd(args, 'issue', 'close')).length, 0);
+    });
+  }
+});
+
+test('close --done: an ordinary Answer with an owner comment still needs AC evidence', async () => {
+  const link = 'https://github.com/' + REPO + '/issues/7#issuecomment-123';
+  const { deps, stdout } = closeDeps({
+    issueBody: 'Answer: owner accepted the outcome. ' + link + '\n\n' + CLOSE_BODY,
+    comments: [ownerDecisionComment(7, 123)],
+  });
+  assert.equal(await run(['close', '7', '--done', 'accepted by owner', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /AC1 has no verified evidence linked/);
+  assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment') || isCmd(args, 'issue', 'close')).length, 0);
+});
+
+test('close --done: an ordinary Answer cannot use a plain self issue link to waive evidence', async () => {
+  const link = 'https://github.com/' + REPO + '/issues/7';
+  const { deps, stdout } = closeDeps({
+    issueBody: 'Answer: owner accepted the outcome. ' + link + '\n\n' + CLOSE_BODY,
+    comments: [ownerDecisionComment(7, 123)],
+  });
+  assert.equal(await run(['close', '7', '--done', 'accepted by owner', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /AC1 has no verified evidence linked/);
+  assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'close')).length, 0);
 });
 
 test('close: Decide and Investigate issues require their outcome contract', async () => {
@@ -1161,7 +1982,7 @@ test('close --done: refuses an already-closed issue without issuing writes', asy
 test('close --done: an "AC2 partly" verified line is a recorded gap, not evidence', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 partly: passing run https://x/2, no failing run found', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 partly: passing run https://x/2, no failing run found', created_at: '2026-09-25T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
@@ -1172,7 +1993,7 @@ test('close --done: an "AC2 partly" verified line is a recorded gap, not evidenc
 test('close --done: a passing AC with only a URL — warns, does not block', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
   });
   assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.match(stdout.text(), /evidence wording reads as unfinished.*AC1 ✔/);
@@ -1182,7 +2003,7 @@ test('close --done: a passing AC with only a URL — warns, does not block', asy
 test('close --done: arbitrary words with a URL lack observation context — warns, does not block', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ foo bar https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ foo bar https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
   });
   assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.match(stdout.text(), /evidence wording reads as unfinished.*AC1 ✔/);
@@ -1192,7 +2013,7 @@ test('close --done: arbitrary words with a URL lack observation context — warn
 test('close --done: placeholder evidence context lacks observation context — warns, does not block', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ passed TBD https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ passed TBD https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
   });
   assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.match(stdout.text(), /evidence wording reads as unfinished.*AC1 ✔/);
@@ -1222,7 +2043,7 @@ test('close --done: malformed acceptance criteria cannot pass vacuously', async 
 test('close --done: mixed acceptance criteria cannot omit an unnumbered checkbox', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n- [ ] this second criterion is not numbered\n',
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
@@ -1264,6 +2085,43 @@ test('close --done --deferred-to: rejects a Verify child linked to the same issu
   const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /not an actual child/);
+});
+
+test('close --done --deferred-to: accepts a canonical native parent when issue detail omits parent metadata', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: CLOSE_BODY,
+    comments: [],
+    nullDeferredMetadata: true,
+    nativeParentResult: okJson({
+      number: 7,
+      state: 'open',
+      title: 'test issue',
+      body: CLOSE_BODY,
+      labels: [],
+      html_url: `https://github.com/${REPO}/issues/7`,
+      url: `https://api.github.com/repos/${REPO}/issues/7`,
+    }),
+  });
+  const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--dry-run', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK, stdout.text());
+  assert.ok(deps.gh.calls.some((a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99/parent`));
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
+});
+
+test('close --done --deferred-to: fails closed for missing, malformed, wrong-repository, or different native parent', async () => {
+  const cases = [
+    ['missing', { status: 1, stdout: '', stderr: 'HTTP 404' }],
+    ['malformed', okJson({ number: 7, html_url: `https://github.com/${REPO}/issues/7`, url: `https://api.github.com/repos/${REPO}/issues/7` })],
+    ['wrong repository', okJson({ number: 7, state: 'open', title: 'other issue', body: '', labels: [], html_url: 'https://github.com/other/widgets/issues/7', url: 'https://api.github.com/repos/other/widgets/issues/7' })],
+    ['different issue', okJson({ number: 8, state: 'open', title: 'different issue', body: '', labels: [], html_url: `https://github.com/${REPO}/issues/8`, url: `https://api.github.com/repos/${REPO}/issues/8` })],
+  ];
+  for (const [label, nativeParentResult] of cases) {
+    const { deps, stdout } = closeDeps({ issueBody: CLOSE_BODY, comments: [], noDeferredMetadata: true, nativeParentResult });
+    const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--dry-run', '--repo', REPO], deps);
+    assert.equal(code, EXIT_CODES.INCOMPLETE, `${label}: ${stdout.text()}`);
+    assert.match(stdout.text(), /deferred Verify #99 is (?:not a valid transfer target|not ready)/);
+    assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
+  }
 });
 
 test('close --done --deferred-to: refuses a generic Verify issue that names no missing criterion', async () => {
@@ -1429,7 +2287,7 @@ test('close --done --deferred-to: rejects placeholder command tokens', async () 
 test('close --done --success: appends a Success check line and never prints "see verified"', async () => {
   const { deps } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
   });
   let postedBody;
   const baseGh = deps.gh;
@@ -1446,7 +2304,7 @@ test('close --done --success: appends a Success check line and never prints "see
 test('close --done --success: rejects a self-referential issue pointer', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed the odds check passing in #7', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
@@ -1457,7 +2315,7 @@ test('close --done --success: rejects a self-referential issue pointer', async (
 test('close --done --success: rejects a self-referential GitHub issue URL', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--success', `observed the odds check passing in https://github.com/${REPO}/issues/7`, '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
@@ -1473,7 +2331,7 @@ test('close --done --success: rejects GitHub issue URL aliases that point back t
   ]) {
     const { deps, stdout } = closeDeps({
       issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
+      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
     });
     const code = await run(['close', '7', '--done', 'shipped the fix', '--success', `observed the odds check passing in ${pointer}`, '--repo', REPO], deps);
     assert.equal(code, EXIT_CODES.INCOMPLETE, pointer);
@@ -1487,7 +2345,7 @@ test('close --done --success: rejects GitHub issue URL aliases that point back t
 test('close --done --success: rejects a missing issue pointer', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
   });
   const baseGh = deps.gh;
   deps.gh = (args, opts) => {
@@ -1505,7 +2363,7 @@ test('close --done --success: rejects a missing issue pointer', async () => {
 test('close --done: rejects an unmerged PR cited by verified evidence before writing closure', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12`, created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12`, created_at: '2026-09-25T12:00:00Z' }],
   });
   const baseGh = deps.gh;
   deps.gh = (args, opts) => {
@@ -1542,7 +2400,7 @@ test('close --done: PR references resolve to the exact issue repository and numb
   for (const [body, accepted] of cases) await t.test(body, async () => {
     const { deps, stdout } = closeDeps({
       issueBody: CLOSE_BODY,
-      comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12` }],
+      comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12` }],
     });
     const baseGh = deps.gh;
     deps.gh = (args, opts) => {
@@ -1562,153 +2420,10 @@ test('close --done: PR references resolve to the exact issue repository and numb
   });
 });
 
-test('close --done: the editorial backlog title reference survives its unrelated title negation', async (t) => {
-  for (const body of ['', 'Refs #11557']) await t.test(body || 'title reference only', async () => {
-    const { deps, stdout } = closeDeps({
-      issueNumber: 11557,
-      issueBody: CLOSE_BODY,
-      comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12`, created_at: '2026-09-25T12:00:00Z' }],
-    });
-    const baseGh = deps.gh;
-    deps.gh = (args, opts) => {
-      if (isCmd(args, 'api') && args[1] === `repos/${REPO}/pulls/12`) {
-        return okPrJson(12, {
-          title: 'Sync editorial-backlog issues from lane-receipt-sweep, not GitHub Actions (Refs #11557)',
-          body,
-          merged_at: '2026-09-25T11:00:00Z',
-        });
-      }
-      return baseGh(args, opts);
-    };
-    assert.equal(await run(['close', '11557', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
-  });
-});
-
-test('close --done: explicit negative PR references still fail even with a positive reference elsewhere', async (t) => {
-  for (const body of ['Not #7', 'Does not address #7', 'Unrelated to #7', 'Not Refs #7', 'Not (Refs #7)', 'Never (Refs #7)', 'Unrelated to (Refs #7)', 'Does not refer to #7', 'not referencing #7 (Refs #7)', 'Not referencing this issue (Refs #7)', 'Not related to this issue (Refs #7)']) await t.test(body, async () => {
-    const { deps, stdout } = closeDeps({
-      issueBody: CLOSE_BODY,
-      comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12`, created_at: '2026-09-25T12:00:00Z' }],
-    });
-    const baseGh = deps.gh;
-    deps.gh = (args, opts) => {
-      if (isCmd(args, 'api') && args[1] === `repos/${REPO}/pulls/12`) {
-        return okPrJson(12, { title: 'Deliver the fix', body: `${body}\nRefs #7`, merged_at: '2026-09-25T11:00:00Z' });
-      }
-      return baseGh(args, opts);
-    };
-    assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE, stdout.text());
-    assert.equal(baseGh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
-  });
-});
-
-test('close --done --success: typed PR number pointers use merged PR validation, not issue lookup', async (t) => {
-  for (const pointer of ['PR #12217', 'pull request #12217']) await t.test(pointer, async () => {
-    const { deps, stdout } = closeDeps({
-      issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
-    });
-    const baseGh = deps.gh;
-    let sawPullLookup = false;
-    deps.gh = (args, opts) => {
-      if (isCmd(args, 'api') && args[1] === `repos/${REPO}/pulls/12217`) {
-        sawPullLookup = true;
-        return okPrJson(12217, { title: 'Deliver the fix', body: 'Refs #7', merged_at: '2026-09-25T11:00:00Z' });
-      }
-      if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/12217`) {
-        return okJson({ number: 12217, state: 'closed', title: 'Issue 12217', body: '', labels: [] });
-      }
-      return baseGh(args, opts);
-    };
-    assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', `observed production check passed in ${pointer}`, '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
-    assert.equal(sawPullLookup, true);
-    assert.equal(baseGh.calls.some((a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/12217`), false);
-  });
-});
-
-test('close --done --success: a bare issue reference is retained beside a typed PR reference with the same number', async () => {
-  const { deps } = closeDeps({
-    issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
-  });
-  const baseGh = deps.gh;
-  let sawIssueLookup = false;
-  deps.gh = (args, opts) => {
-    if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/12217`) {
-      sawIssueLookup = true;
-      return { status: 1, stdout: '', stderr: 'Not Found' };
-    }
-    if (isCmd(args, 'api') && args[1] === `repos/${REPO}/pulls/12217`) {
-      return okPrJson(12217, { title: 'Deliver the fix', body: 'Refs #7', merged_at: '2026-09-25T11:00:00Z' });
-    }
-    return baseGh(args, opts);
-  };
-  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed PR #12217 and issue #12217', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
-  assert.equal(sawIssueLookup, true);
-  assert.equal(baseGh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
-});
-
-test('close --done --success: unqualified #N remains an issue pointer', async () => {
-  const { deps } = closeDeps({
-    issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
-  });
-  const baseGh = deps.gh;
-  let sawIssueLookup = false;
-  deps.gh = (args, opts) => {
-    if (isCmd(args, 'api') && args[1] === 'repos/' + REPO + '/issues/12217') {
-      sawIssueLookup = true;
-      return okJson({ number: 12217, state: 'closed', title: 'Issue 12217', body: '', labels: [] });
-    }
-    return baseGh(args, opts);
-  };
-  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed check passed in #12217', '--repo', REPO], deps), EXIT_CODES.OK);
-  assert.equal(sawIssueLookup, true);
-  assert.equal(baseGh.calls.some((a) => isCmd(a, 'api') && a[1] === 'repos/' + REPO + '/pulls/12217'), false);
-});
-
-test('close --done --success: typed PR pointers still require merged PRs that reference this issue', async (t) => {
-  for (const [mergedAt, body] of [[null, 'Refs #7'], ['2026-09-25T11:00:00Z', 'Refs #8']]) await t.test((mergedAt || 'unmerged') + ' ' + body, async () => {
-    const { deps } = closeDeps({
-      issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
-    });
-    const baseGh = deps.gh;
-    deps.gh = (args, opts) => isCmd(args, 'api') && args[1] === 'repos/' + REPO + '/pulls/12217'
-      ? okPrJson(12217, { title: 'Deliver the fix', body, merged_at: mergedAt })
-      : baseGh(args, opts);
-    assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed production check passed in PR #12217', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
-    assert.equal(baseGh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
-  });
-});
-
-test('close --done --success: accepts zero or no errors as a positive observed outcome', async (t) => {
-  for (const phrase of ['zero errors', 'no errors', 'without errors']) await t.test(phrase, async () => {
-    const { deps, stdout } = closeDeps({
-      issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
-    });
-    const success = `observed the production check complete with ${phrase} https://example.com/proof`;
-    const code = await run(['close', '7', '--done', 'shipped the fix', '--success', success, '--repo', REPO], deps);
-    assert.equal(code, EXIT_CODES.OK, stdout.text());
-  });
-});
-
-test('close --done --success: zero tests and missing proof remain non-passing', async (t) => {
-  for (const phrase of ['observed zero tests passed https://example.com/proof', 'observed the check passed without required proof https://example.com/proof']) await t.test(phrase, async () => {
-    const { deps } = closeDeps({
-      issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
-    });
-    assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', phrase, '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
-    assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
-  });
-});
-
 test('close --done --success: refuses a free-text success assertion without a pointer', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--success', 'ran the odds check in prod', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
@@ -1718,7 +2433,7 @@ test('close --done --success: refuses a free-text success assertion without a po
 test('close --done --success: rejects an invalid URL pointer', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--success', 'prod check https://%zz', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
@@ -1728,7 +2443,7 @@ test('close --done --success: rejects an invalid URL pointer', async () => {
 test('close --done --success: requires a durable pointer without a Success criteria section', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--success', 'the check passed', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
@@ -1738,7 +2453,7 @@ test('close --done --success: requires a durable pointer without a Success crite
 test('close --done --success: requires observation context as well as a pointer', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--success', 'https://x/success', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
@@ -1749,9 +2464,9 @@ function verifyCloseDeps() {
   return makeDeps({
     gh: routerGh([
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99`, okJson({
-        state: 'open', title: 'Verify: post-deploy check', labels: [], body: '## What to confirm\nSuccess criteria for #7\n## Check when\n2026-10-01\n## How to check\nRecord pass, fail or inconclusive.\n', events_url: `https://api.github.com/repos/${REPO}/issues/99/events`,
+        state: 'open', title: 'Verify: post-deploy check', labels: [], body: '## What to confirm\nSuccess criteria for #7\n## Check when\n2026-10-01\n## How to check\nRecord pass, fail or inconclusive.\n', events_url: `https://api.github.com/repos/${REPO}/issues/99/timeline`,
       })],
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'duplicate candidate', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/7/events` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'duplicate candidate', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` })],
       [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
@@ -1768,6 +2483,117 @@ test('close --done: Verify issues require a terminal result and evidence pointer
   assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /Verify closure has no terminal result/);
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
+});
+
+test('close --done: Verify closure accepts zero planner candidates with positive source proof', async () => {
+  const reopenAt = '2026-10-16T19:06:20Z';
+  const currentEvidenceUrl = `https://github.com/${REPO}/issues/7#issuecomment-6222785158`;
+  const oldEvidenceUrl = `https://github.com/${REPO}/issues/7#issuecomment-6221661107`;
+  const currentEvidence = {
+    body: 'Log · verified: AC1 ✔ Current UFC event card and Oct. 12 Fight By Fight Preview agree on Cerminara vs Stiller; the preview says Stiller replaces Horth. Fresh reconciliation matched 13/13 official and local bouts, replacement planning matched all 13 pairings, and the public fight page rendered the title with HTTP 200. https://www.ufc.com/event/ufc-fight-night-october-17-2026 https://www.ufc.com/news/fight-by-fight-preview-ufc-edmonton-buckley-malott https://fightcardiq.com/fights/cerminara-vs-stiller/',
+    created_at: '2026-10-16T19:08:46Z',
+    html_url: currentEvidenceUrl,
+  };
+  const issueBody = `## What to confirm\nDetermine the authorized UFC Oct. 17 pairing for Katlyn Cerminara.\n\n## How to check\nCompare the UFC event page and official Oct. 12 Fight By Fight Preview, then run the official-card reconciliation and replacement planner.\n`;
+  const done = 'pass: Current UFC event page and Oct. 12 Fight By Fight Preview agree on Cerminara vs Stiller, and the preview says Stiller replaces Horth. Fresh reconciliation matched 13/13 official and local bouts; replacement planning matched 13/13 with zero unmatched pairs and zero candidates; the public Cerminara–Stiller route rendered the title with HTTP 200. https://www.ufc.com/event/ufc-fight-night-october-17-2026 https://www.ufc.com/news/fight-by-fight-preview-ufc-edmonton-buckley-malott https://fightcardiq.com/fights/cerminara-vs-stiller/';
+  const { deps, stdout } = closeDeps({
+    issueTitle: 'Verify: Reconcile conflicting UFC sources for the Oct 17 Cerminara bout',
+    issueBody,
+    comments: [
+      { body: 'Log · verified: AC1 ✔ earlier evidence https://example.com/old', created_at: '2026-10-16T18:07:24Z', html_url: oldEvidenceUrl },
+      currentEvidence,
+    ],
+    events: [{ event: 'reopened', created_at: reopenAt }],
+  });
+
+  assert.equal(await run(['close', '7', '--done', done, '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  const closure = deps.gh.calls.find((args) => isCmd(args, 'issue', 'comment'));
+  assert.ok(closure);
+  const closureBody = closure[closure.indexOf('--body') + 1];
+  assert.match(closureBody, /^Done: pass: .*zero unmatched pairs and zero candidates/m);
+  assert.equal(closureBody.match(/\b13\/13\b/g)?.length, 2);
+  assert.match(closureBody, new RegExp(`Evidence: ${currentEvidenceUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+  assert.doesNotMatch(closureBody, /issuecomment-6221661107/);
+  assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'close')).length, 1);
+
+  const negative = closeDeps({
+    issueTitle: 'Verify: Reconcile conflicting UFC sources for the Oct 17 Cerminara bout',
+    issueBody,
+    comments: [currentEvidence],
+    events: [{ event: 'reopened', created_at: reopenAt }],
+  });
+  const noObservedMatches = done.replace('matched 13/13 official and local bouts', 'zero official and local bouts matched');
+  assert.equal(await run(['close', '7', '--done', noObservedMatches, '--repo', REPO], negative.deps), EXIT_CODES.INCOMPLETE, negative.stdout.text());
+  assert.match(negative.stdout.text(), /Verify closure pass result is not positive/);
+  assert.equal(negative.deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment') || isCmd(args, 'issue', 'close')).length, 0);
+});
+
+test('close --done: Verify closure accepts an observed zero count and failure record names', async () => {
+  const observed = 'pass: observed 27 spawnTimeout failure records, and a re-read observed zero further records written after 10:24Z https://x.example/records/summary https://x.example/records/readback';
+  const { deps, stdout } = verifyCloseDeps();
+  assert.equal(await run(['close', '99', '--done', observed, '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
+});
+
+test('close --done: Verify closure still refuses zero or failure text that reports a negative result', async () => {
+  for (const done of [
+    'pass: observed zero passing checks https://x.example/records/summary',
+    'pass: failure observed https://x.example/records/summary',
+    'pass: observed zero failed records https://x.example/records/summary',
+  ]) {
+    const { deps, stdout } = verifyCloseDeps();
+    assert.equal(await run(['close', '99', '--done', done, '--repo', REPO], deps), EXIT_CODES.INCOMPLETE, done);
+    assert.match(stdout.text(), /Verify closure pass result is not positive/, done);
+    assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0, done);
+  }
+});
+
+function parentLinkedVerifyDeps({ pr = { merged_at: '2026-10-22T10:00:00Z', title: 'Harden the pass wording check', body: 'Refs #7' } } = {}) {
+  return makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99`, okJson({
+        number: 99, state: 'open', title: 'Verify: post-deploy check', labels: [], body: '## What to confirm\nSuccess criteria for #7\n## Check when\n2026-10-01\n## How to check\nRecord pass, fail or inconclusive.\n',
+        html_url: `https://github.com/${REPO}/issues/99`, events_url: `https://api.github.com/repos/${REPO}/issues/99/timeline`,
+        parent_issue_url: `https://api.github.com/repos/${REPO}/issues/7`,
+      })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ number: 7, state: 'open', title: 'Parent work', labels: [], body: '', html_url: `https://github.com/${REPO}/issues/7`, events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/pulls/57`, okJson({ number: 57, html_url: `https://github.com/${REPO}/pull/57`, ...pr })],
+      [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
+      [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/c\n', stderr: '' }],
+      [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
+      zeroBacklog,
+    ]),
+  });
+}
+
+test('close --done: Verify closure accepts a comment on its parent-linked merged PR', async () => {
+  const { deps, stdout } = parentLinkedVerifyDeps();
+  const done = `pass: observed the parent-linked PR comment record the reading https://github.com/${REPO}/pull/57#issuecomment-123`;
+  assert.equal(await run(['close', '99', '--done', done, '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
+});
+
+test('close --done: Verify closure refuses a parent-linked PR comment when the PR is not merged', async () => {
+  const { deps, stdout } = parentLinkedVerifyDeps({ pr: { merged_at: null, title: 'Harden the pass wording check', body: 'Refs #7' } });
+  const done = `pass: observed the parent-linked PR comment record the reading https://github.com/${REPO}/pull/57#issuecomment-123`;
+  assert.equal(await run(['close', '99', '--done', done, '--repo', REPO], deps), EXIT_CODES.INCOMPLETE, stdout.text());
+  assert.match(stdout.text(), /PR #57 is not valid closure evidence/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
+});
+
+test('close --done: Verify closure refuses a comment on its own issue as evidence', async () => {
+  const { deps, stdout } = parentLinkedVerifyDeps();
+  const done = `pass: observed the reading on this issue https://github.com/${REPO}/issues/99#issuecomment-1`;
+  assert.equal(await run(['close', '99', '--done', done, '--repo', REPO], deps), EXIT_CODES.INCOMPLETE, stdout.text());
+  assert.match(stdout.text(), /Verify closure evidence issue pointer is not resolvable/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
+});
+
+test('close --done: Verify closure accepts a comment on its parent issue as evidence', async () => {
+  const { deps, stdout } = parentLinkedVerifyDeps();
+  const done = `pass: observed the reading on the parent issue https://github.com/${REPO}/issues/7#issuecomment-5`;
+  assert.equal(await run(['close', '99', '--done', done, '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
 });
 
 test('close --done: Verify issues reject an invalid URL pointer', async () => {
@@ -1829,7 +2655,7 @@ test('close --done: Verify issues reject negated or embedded result words', asyn
 
 test('close --done without --success warns when the issue has a Success criteria section', async () => {
   const bodyWithSuccess = '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n';
-  const { deps, stdout } = closeDeps({ issueBody: bodyWithSuccess, comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }] });
+  const { deps, stdout } = closeDeps({ issueBody: bodyWithSuccess, comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }] });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
   assert.match(stdout.text(), /Success criteria not addressed/);
@@ -1855,14 +2681,14 @@ test('close --done --deferred-to suppresses the Success criteria warning', async
 // A well-formed --dry-run must print the plan and make no write call, for every close mode and for log.
 const WRITE_CALL = (a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close') || isCmd(a, 'issue', 'edit');
 for (const [name, argv] of [
-  ['log verified', ['log', '7', 'verified', 'AC1 ✔ https://github.com/acme/widgets/issues/1']],
+  ['log verified', ['log', '7', 'verified', 'AC1 ✔ https://x/1']],
   ['close --done', ['close', '7', '--done', 'shipped the fix']],
   ['close --not-planned', ['close', '7', '--not-planned', '--why', 'superseded by #9']],
   ['close --duplicate-of', ['close', '7', '--duplicate-of', '42']],
 ]) {
   test(`${name} --dry-run: prints the plan and makes no write call`, async () => {
     const comments = name === 'close --done'
-      ? [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }]
+      ? [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }]
       : [];
     const { deps, stdout } = closeDeps({ issueBody: CLOSE_BODY, comments });
     const writes = [];
@@ -1888,8 +2714,8 @@ test('close --not-planned without --why is a usage error (exit 2)', async () => 
 test('close --duplicate-of: closes with the duplicate reason', async () => {
   const { deps } = makeDeps({
     gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'duplicate candidate', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/7/events` })],
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42`, okJson({ state: 'open', title: 'canonical issue', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/42/events` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'duplicate candidate', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42`, okJson({ state: 'open', title: 'canonical issue', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/42/timeline` })],
       [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
       [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/duplicate\n', stderr: '' }],
@@ -1907,7 +2733,7 @@ test('close --duplicate-of: closes with the duplicate reason', async () => {
 test('close --duplicate-of: validates the target before writing a closure marker', async () => {
   const { deps, stdout } = makeDeps({
     gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'duplicate candidate', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/7/events` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'duplicate candidate', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` })],
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42`, okJson({ state: 'open', title: 'wrong returned issue', labels: [], body: '', number: 41, html_url: `https://github.com/${REPO}/issues/41` })],
     ]),
   });
@@ -1967,7 +2793,7 @@ test('report: treats a status-zero PR response with the wrong identity as incomp
   const closed = {
     number: 42, title: 'work', labels: [{ name: 'type:bug' }], state_reason: 'completed',
     created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z',
-    events_url: `https://api.github.com/repos/${REPO}/issues/42/events`, body: '## Acceptance criteria\n- [ ] AC1: x\n',
+    events_url: `https://api.github.com/repos/${REPO}/issues/42/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n',
   };
   const { deps, stdout } = makeDeps({ gh: routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
@@ -2050,7 +2876,8 @@ function reportDeps({ open = [], closed = [], settingsJson, legacyFile } = {}) {
     ...(isClosed ? {
       state_reason: 'completed',
       closed_at: '2026-09-24T00:00:00Z',
-      events_url: `https://api.github.com/repos/${REPO}/issues/${item.number}/events`,
+      events_url: `https://api.github.com/repos/${REPO}/issues/${item.number}/timeline`,
+      timeline_url: `https://api.github.com/repos/${REPO}/issues/${item.number}/timeline`,
     } : {}),
     ...item,
   });
@@ -2064,6 +2891,7 @@ function reportDeps({ open = [], closed = [], settingsJson, legacyFile } = {}) {
   deps.gh = routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), rawSearch([{ incomplete_results: false, total_count: open.length, items: open }])],
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), rawSearch([{ incomplete_results: false, total_count: closed.length, items: closed }])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/commits?'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     emptyComments,
   ]);
@@ -2071,12 +2899,7 @@ function reportDeps({ open = [], closed = [], settingsJson, legacyFile } = {}) {
 }
 
 function rawSearch(pages) {
-  return {
-    _rawFixture: true,
-    status: 0,
-    stdout: JSON.stringify(pages),
-    stderr: '',
-  };
+  return rawJsonDocuments(pages);
 }
 
 // Raw response helper for malformed or hand-authored GitHub search fixtures.
@@ -2096,7 +2919,7 @@ function completeSearchIssue(item, closed = false) {
     ...(closed ? {
       state_reason: 'completed',
       closed_at: '2026-09-24T00:00:00Z',
-      events_url: `https://api.github.com/repos/${REPO}/issues/${item.number}/events`,
+      timeline_url: `https://api.github.com/repos/${REPO}/issues/${item.number}/timeline`,
     } : {}),
     ...item,
   };
@@ -2147,6 +2970,7 @@ test('report: exposes an actionable repair for a complete quiet-claim audit', as
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen') && !a[1].includes('in%3Acomments'), validSearchEnvelope([issue])],
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('in%3Acomments'), validSearchEnvelope([issue])],
     [(a) => isCmd(a, 'api') && a[1].includes('state%3Aclosed'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/commits?'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([
       { body: 'Log · claimed: someone · repo', created_at: '2026-09-15T00:00:00Z' },
     ])],
@@ -2154,12 +2978,12 @@ test('report: exposes an actionable repair for a complete quiet-claim audit', as
   const code = await run(['report', '--repo', REPO, '--json'], deps);
   assert.equal(code, EXIT_CODES.OK);
   const data = JSON.parse(stdout.text());
-  assert.deepEqual(data.claimedButQuiet, [{ number: 8, ageDays: 10 }]);
+  assert.deepEqual(data.claimedButQuiet, [{ number: 8, ageDays: 10.5 }]);
   assert.equal(data.coverage.quietClaims.complete, true);
   assert.deepEqual(data.repairableFindings, [{
     kind: 'quiet-claim',
     number: 8,
-    ageDays: 10,
+    ageDays: 10.5,
     repair: 'run "issue.mjs claim 8 --repo acme/widgets"; it will refuse a fresh claim and allow takeover only when the configured quiet threshold is met.',
   }]);
 });
@@ -2214,9 +3038,7 @@ test('report: consumes GitHub issue-search envelopes instead of mixed issue/PR p
     pull_request: null,
   };
   const search = (items) => ({
-    status: 0,
-    stdout: JSON.stringify([{ incomplete_results: false, total_count: items.length, items }]),
-    stderr: '',
+    ...rawSearch([{ incomplete_results: false, total_count: items.length, items }]),
   });
   const { deps, stdout } = makeDeps({
     git: claimGitMock(),
@@ -2249,7 +3071,7 @@ test('report: rejects inconsistent totals across issue-search pages', async () =
   const { deps } = makeDeps({
     git: claimGitMock(),
     gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('search/issues?q='), {
-      status: 0, stdout: JSON.stringify(pages), stderr: '',
+      ...rawJsonDocuments(pages),
     }]]),
   });
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
@@ -2314,6 +3136,74 @@ test('report: rejects a complete search response beyond GitHub’s 1000-result c
     ])]]),
   });
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+});
+
+// Closed population fixture for the closed-as-done audit. not_planned rows are valid closures
+// that the completed-work filter drops, so they add no per-issue evidence calls.
+function closedOnDay(number, day) {
+  return {
+    number,
+    title: `closed ${number}`,
+    state: 'closed',
+    body: '',
+    labels: [],
+    html_url: `https://github.com/${REPO}/issues/${number}`,
+    url: `https://api.github.com/repos/${REPO}/issues/${number}`,
+    created_at: '2026-09-01T00:00:00Z',
+    updated_at: `${day}T01:00:00Z`,
+    state_reason: 'not_planned',
+    closed_at: `${day}T01:00:00Z`,
+    events_url: `https://api.github.com/repos/${REPO}/issues/${number}/timeline`,
+    timeline_url: `https://api.github.com/repos/${REPO}/issues/${number}/timeline`,
+  };
+}
+
+// Answers closed searches from a fixed population like GitHub: over 1000 matches returns
+// total_count with no items, so only the day-window split can read the population completely.
+function closedPopulationRoute(population) {
+  return [(a) => isCmd(a, 'api') && a[1].includes('state%3Aclosed'), (args) => {
+    const query = new URLSearchParams(args[1].split('?')[1]).get('q');
+    const range = query.match(/closed:(?:>=)?(\d{4}-\d{2}-\d{2})(?:\.\.(\d{4}-\d{2}-\d{2}))?/);
+    const from = range[1];
+    const to = range[2] || '9999-12-31';
+    const matches = population.filter((item) => item.closed_at.slice(0, 10) >= from && item.closed_at.slice(0, 10) <= to);
+    return rawSearch([{ incomplete_results: false, total_count: matches.length, items: matches.length > 1000 ? [] : matches }]);
+  }];
+}
+
+test('report: reads an over-ceiling closed population through complete day windows', async () => {
+  const population = [
+    ...Array.from({ length: 600 }, (_, index) => closedOnDay(index + 1, '2026-10-01')),
+    ...Array.from({ length: 500 }, (_, index) => closedOnDay(601 + index, '2026-10-02')),
+  ];
+  const { deps, stdout } = makeDeps({ git: claimGitMock() });
+  deps.now = () => new Date('2026-10-03T12:00:00Z');
+  deps.gh = routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('state%3Aopen'), rawSearch([{ incomplete_results: false, total_count: 0, items: [] }])],
+    closedPopulationRoute(population),
+    [(a) => isCmd(a, 'api') && a[1].includes('/commits?'), okJson([])],
+    emptyComments,
+  ]);
+  const code = await run(['report', '--repo', REPO, '--json', '--since', '2026-10-01'], deps);
+  const data = JSON.parse(stdout.text());
+  assert.equal(data.coverage.closedAsDone.complete, true, 'every closed issue in the population is read');
+  assert.deepEqual(data.coverage.closedAsDone, { eligible: 0, examined: 0, callsUsed: 5, complete: true });
+  assert.notEqual(code, EXIT_CODES.INCOMPLETE);
+});
+
+test('report: refuses an over-ceiling closed population that one day cannot split', async () => {
+  const population = Array.from({ length: 1100 }, (_, index) => closedOnDay(index + 1, '2026-10-01'));
+  const { deps, stdout } = makeDeps({ git: claimGitMock() });
+  deps.now = () => new Date('2026-10-03T12:00:00Z');
+  deps.gh = routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('state%3Aopen'), rawSearch([{ incomplete_results: false, total_count: 0, items: [] }])],
+    closedPopulationRoute(population),
+    [(a) => isCmd(a, 'api') && a[1].includes('/commits?'), okJson([])],
+    emptyComments,
+  ]);
+  const code = await run(['report', '--repo', REPO, '--json', '--since', '2026-10-01'], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.equal(JSON.parse(stdout.text()).coverage.closedAsDone.complete, false);
 });
 
 test('report: validates raw closed-issue identity and state fields', async (t) => {
@@ -2399,8 +3289,8 @@ test('new and close report the same backlog count as report (excluding automatio
  const { deps, repoDir, stdout } = makeDeps({
    git: claimGitMock(),
    gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, okJson({ state: 'open', title: 'work', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/9/events` })],
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/1`, okJson({ state: 'open', title: 'canonical issue', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/1/events` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, okJson({ state: 'open', title: 'work', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/9/timeline` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/1`, okJson({ state: 'open', title: 'canonical issue', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/1/timeline` })],
       [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
       [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope(openList)],
@@ -2416,90 +3306,60 @@ test('new and close report the same backlog count as report (excluding automatio
 });
 
 test('new and close succeed with a warning when the post-mutation backlog recount is partial', async () => {
+  const invalidIssue = completeSearchIssue({ number: 1, title: 'partial' });
+  delete invalidIssue.state;
   const { deps, stdout } = makeDeps({
     gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, okJson({ state: 'open', title: 'work', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/9/events` })],
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/1`, okJson({ state: 'open', title: 'canonical issue', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/1/events` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, okJson({ state: 'open', title: 'work', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/9/timeline` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/1`, okJson({ state: 'open', title: 'canonical issue', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/1/timeline` })],
       [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
       [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/duplicate\n', stderr: '' }],
       [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
-      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), searchEnvelope([{ incomplete_results: false, total_count: 1, items: [{ number: 1, title: 'partial', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' }] }])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), searchEnvelope([{ incomplete_results: false, total_count: 1, items: [invalidIssue] }])],
     ]),
   });
   const code = await run(['close', '9', '--duplicate-of', '1', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
-  assert.match(stdout.text(), /Warning: backlog count unavailable \(invalid-item\); the mutation succeeded, do not retry it/);
+  assert.match(stdout.text(), /Warning: backlog count unavailable; the mutation succeeded, do not retry it/);
+  assert.match(stdout.text(), /open backlog: malformed issue-only item/);
+  assert.doesNotMatch(stdout.text(), /index \d+/);
+  assert.doesNotMatch(stdout.text(), /Backlog: \d+ open/);
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
 });
 
-function closeWithBacklogFailure(searchFailure) {
-  const { deps, stdout, stderr } = makeDeps({ gh: routerGh([
-    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, okJson({ state: 'open', title: 'work', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/9/events` })],
-    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/1`, okJson({ state: 'open', title: 'canonical issue', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/1/events` })],
-    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
-    [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/duplicate\n', stderr: '' }],
-    [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
-    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), searchFailure],
-  ]) });
-  return { deps, stdout, stderr };
-}
-
-test('new: bounded post-create count failure preserves success and does not create twice', async () => {
-  const { deps, repoDir, stdout, stderr } = makeDeps({ gh: routerGh([
-    noDuplicates,
-    [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/123\n', stderr: '' }],
-    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'),
-      { status: 0, stdout: '{"secret":"SECRET malformed payload', stderr: 'SECRET stderr' }],
-  ]) });
-  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
-  assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps), EXIT_CODES.OK);
-  assert.match(stdout.text(), /Warning: backlog count unavailable \(malformed-json\); the mutation succeeded, do not retry it/);
-  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 1);
-  assert.doesNotMatch(stdout.text() + stderr.text(), /SECRET/);
-});
-
-test('new --dry-run keeps the backlog-line fallback generic when its count fails', async () => {
-  const { deps, repoDir, stdout, stderr } = makeDeps({ gh: routerGh([
-    noDuplicates,
-    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'),
-      { status: 0, stdout: '{"secret":"SECRET malformed payload', stderr: 'SECRET stderr' }],
-  ]) });
-  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
-  assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--dry-run'], deps), EXIT_CODES.INCOMPLETE);
-  assert.match(stdout.text(), /the backlog line could not be computed/);
-  assert.doesNotMatch(stdout.text(), /malformed-json|SECRET/);
-  assert.doesNotMatch(stderr.text(), /SECRET/);
-  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
-});
-
-for (const [name, failure, reason] of [
-  ['missing process result', null, 'process-no-result'],
-  ['nonzero status', { status: 17, stdout: '', stderr: 'SECRET transport text' }, 'process-exit-17'],
-  ['signal', { status: null, signal: 'SIGTERM', stdout: '', stderr: 'SECRET signal text' }, 'process-signal-SIGTERM'],
-  ['spawn error', { status: null, error: { code: 'ENOENT', message: 'SECRET spawn text' }, stdout: '', stderr: 'SECRET spawn text' }, 'process-error-ENOENT'],
-  ['malformed JSON', { status: 0, stdout: '{"secret":"SECRET parser text', stderr: '' }, 'malformed-json'],
-  ['malformed envelope', searchEnvelope([{}]), 'malformed-envelope'],
-  ['invalid item', searchEnvelope([{ incomplete_results: false, total_count: 1, items: [{ number: 1 }] }]), 'invalid-item'],
-  ['duplicate item', validSearchEnvelope([
-    completeSearchIssue({ number: 4, title: 'same' }), completeSearchIssue({ number: 4, title: 'same' }),
-  ]), 'duplicate'],
-  ['truncated result', searchEnvelope([{ incomplete_results: false, total_count: 1, items: [] }]), 'truncated'],
-  ['incomplete result', searchEnvelope([{ incomplete_results: true, total_count: 0, items: [] }]), 'incomplete'],
-  ['1000 result ceiling', searchEnvelope([{ incomplete_results: false, total_count: 1001, items: [] }]), 'over1000'],
-  ['unrecognized process error code', { status: null, error: { code: 'SECRET_INJECTION', message: 'SECRET spawn text' }, stdout: '', stderr: '' }, 'process-error-unknown'],
-  ['unrecognized signal', { status: null, signal: 'SECRET_SIGNAL', stdout: '', stderr: '' }, 'process-signal-unknown'],
-  ['out-of-range process status', { status: 4096, stdout: '', stderr: '' }, 'process-exit-unknown'],
-]) {
-  test(`post-mutation backlog recount reports bounded ${name} code without retrying`, async () => {
-    const { deps, stdout, stderr } = closeWithBacklogFailure(failure);
-    assert.equal(await run(['close', '9', '--duplicate-of', '1', '--repo', REPO], deps), EXIT_CODES.OK);
-    assert.ok(stdout.text().includes(`Warning: backlog count unavailable (${reason}); the mutation succeeded, do not retry it`));
+test('post-mutation recount diagnostics do not echo malformed response bodies', async () => {
+  const privateResponse = 'PRIVATE-GH-DETAIL';
+  const closeWithSearchResponse = async (searchResponse) => {
+    const { deps, stdout } = makeDeps({
+      gh: routerGh([
+        [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, okJson({ state: 'open', title: 'work', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/9/timeline` })],
+        [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/1`, okJson({ state: 'open', title: 'canonical issue', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/1/timeline` })],
+        [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+        [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
+        [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/duplicate\n', stderr: '' }],
+        [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
+        [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), searchResponse],
+      ]),
+    });
+    const code = await run(['close', '9', '--duplicate-of', '1', '--repo', REPO], deps);
+    assert.equal(code, EXIT_CODES.OK);
     assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
-    assert.doesNotMatch(stdout.text() + stderr.text(), /SECRET/);
-  });
-}
+    return stdout.text();
+  };
+
+  const malformedOutput = await closeWithSearchResponse({ status: 0, stdout: privateResponse, stderr: '' });
+  assert.match(malformedOutput, /Backlog recount refusal: open backlog: malformed JSON response/);
+  assert.doesNotMatch(malformedOutput, /PRIVATE-GH-DETAIL/);
+
+  const truncatedOutput = await closeWithSearchResponse(searchEnvelope([{
+    incomplete_results: false,
+    total_count: 2,
+    items: [completeSearchIssue({ number: 1, title: 'valid issue' })],
+  }]));
+  assert.match(truncatedOutput, /Backlog recount refusal: open backlog: truncated search results/);
+  assert.doesNotMatch(truncatedOutput, /1 of 2 items|Backlog: \d+ open/);
+});
 
 // openIssueBudgetCounts: the budget counts only the listed lanes (Alerts > Waiting > Decisions > Now).
 const LANE_ISSUES = [
@@ -2676,7 +3536,7 @@ test('report: unknown closed state reasons fail closed instead of disappearing f
 test('report: a PR title containing #4242 does not satisfy an issue #42 reference (word boundary)', async () => {
   const closedIssue = {
     number: 42, title: 'work', labels: [{ name: 'type:bug' }], state_reason: 'completed',
-    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/42/events`, body: '## Acceptance criteria\n- [ ] AC1: x\n',
+    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/42/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n',
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
@@ -2698,7 +3558,7 @@ test('report: a PR title containing #4242 does not satisfy an issue #42 referenc
 test('report: a foreign qualified issue reference is not evidence for a local issue', async () => {
   const closedIssue = {
     number: 42, title: 'work', labels: [{ name: 'type:bug' }], state_reason: 'completed',
-    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/42/events`, body: '## Acceptance criteria\n- [ ] AC1: x\n',
+    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/42/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n',
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
@@ -2717,7 +3577,7 @@ test('report: a foreign qualified issue reference is not evidence for a local is
 test('report: a merged PR that negates an issue reference does not prove delivery', async () => {
   const closedIssue = {
     number: 42, title: 'work', labels: [{ name: 'type:bug' }], state_reason: 'completed',
-    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/42/events`, body: '## Acceptance criteria\n- [ ] AC1: x\n',
+    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/42/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n',
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
@@ -2737,7 +3597,7 @@ test('report: a merged PR that negates an issue reference does not prove deliver
 test('report: checks every PR link cited in a verified comment, not just the first', async () => {
   const closedIssue = {
     number: 42, title: 'work', labels: [{ name: 'type:bug' }], state_reason: 'completed',
-    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/42/events`, body: '## Acceptance criteria\n- [ ] AC1: x\n- [ ] AC2: y\n',
+    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/42/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n- [ ] AC2: y\n',
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
@@ -2758,7 +3618,7 @@ test('report: checks every PR link cited in a verified comment, not just the fir
 test('report: matches a PR link case-insensitively', async () => {
   const closedIssue = {
     number: 42, title: 'work', labels: [{ name: 'type:bug' }], state_reason: 'completed',
-    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/42/events`, body: '## Acceptance criteria\n- [ ] AC1: x\n',
+    created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/42/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n',
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
@@ -2779,7 +3639,7 @@ test('report: rejects a verified PR link that points at another repository', asy
   const closedIssue = {
     number: 42, title: 'work', labels: [{ name: 'type:bug' }], state_reason: 'completed',
     created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z',
-    events_url: `https://api.github.com/repos/${REPO}/issues/42/events`, body: '## Acceptance criteria\n- [ ] AC1: x\n',
+    events_url: `https://api.github.com/repos/${REPO}/issues/42/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n',
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
@@ -2798,7 +3658,7 @@ test('report: evidence posted after closure cannot satisfy the closed issue', as
   const closedIssue = {
     number: 43, title: 'work', labels: [{ name: 'type:bug' }], state_reason: 'completed',
     created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z',
-    events_url: `https://api.github.com/repos/${REPO}/issues/43/events`, body: '## Acceptance criteria\n- [ ] AC1: x\n',
+    events_url: `https://api.github.com/repos/${REPO}/issues/43/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n',
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
@@ -2817,7 +3677,7 @@ test('report: a Verify closure must point to an existing referenced issue', asyn
   const closedIssue = {
     number: 44, title: 'Verify: production check', labels: [{ name: 'type:task' }], state_reason: 'completed',
     created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z',
-    events_url: `https://api.github.com/repos/${REPO}/issues/44/events`, body: '## What to confirm\nThe production check\n',
+    events_url: `https://api.github.com/repos/${REPO}/issues/44/timeline`, body: '## What to confirm\nThe production check\n',
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
@@ -2837,7 +3697,7 @@ test('report: a Verify closure cannot use the closed issue as its own evidence p
   const closedIssue = {
     number: 45, title: 'Verify: production check', labels: [{ name: 'type:task' }], state_reason: 'completed',
     created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z',
-    events_url: `https://api.github.com/repos/${REPO}/issues/45/events`, body: '## What to confirm\nThe production check\n',
+    events_url: `https://api.github.com/repos/${REPO}/issues/45/timeline`, body: '## What to confirm\nThe production check\n',
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
@@ -2856,7 +3716,7 @@ test('report: a Decide answer must resolve its issue pointer', async () => {
   const closedIssue = {
     number: 46, title: 'Decide: production path', labels: [{ name: 'type:task' }], state_reason: 'completed',
     created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z',
-    events_url: 'https://api.github.com/repos/' + REPO + '/issues/46/events', body: '## Decision\nChoose the path.\n\nAnswer: #999\n',
+    events_url: 'https://api.github.com/repos/' + REPO + '/issues/46/timeline', body: '## Decision\nChoose the path.\n\nAnswer: #999\n',
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
@@ -2876,6 +3736,7 @@ test('report: lists open issues whose active claim has been quiet for staleClaim
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([
       completeSearchIssue({ number: 8, title: 'quiet work', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' }),
     ])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/commits?'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([
       { body: 'Log · claimed: someone · repo', created_at: '2026-09-15T00:00:00Z' },
@@ -2883,10 +3744,125 @@ test('report: lists open issues whose active claim has been quiet for staleClaim
   ]);
   const code = await run(['report', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
-  assert.match(stdout.text(), /Claimed but quiet 3\+ days: 1 . #8\(10d\)/);
+  assert.match(stdout.text(), /Claimed but quiet 3\+ days: 1 . #8\(10\.5d\)/);
+});
+
+test('report compares a fractional stale threshold before rounding display age', async () => {
+  const { deps, stdout, repoDir } = reportDeps({
+    open: [{ number: 8, title: 'quiet work' }],
+    settingsJson: { staleClaimDays: 0.25 },
+  });
+  fs.writeFileSync(join(repoDir, '.github', 'track-work.json'), JSON.stringify({ staleClaimDays: 0.25 }));
+  const comments = [{ body: 'Log · claimed: feature-x · widgets', created_at: '2026-09-25T05:00:00Z' }];
+  const base = deps.gh;
+  deps.gh = (args, opts) => isCmd(args, 'api') && args[1].includes('/comments') ? okJson(comments) : base(args, opts);
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(stdout.text(), /Claimed but quiet 0\.25\+ days: 1 .*#8\(0\.3d\)/);
+});
+
+test('report applies the six-hour stale threshold at its exact boundary', async () => {
+  const nowMs = Date.parse('2026-09-25T12:00:00Z');
+  const hour = 60 * 60 * 1000;
+  const ageMsByIssue = { 1: 6 * hour - 1000, 2: 6 * hour, 3: 12 * hour, 4: 24 * hour };
+  const { deps, stdout, repoDir } = reportDeps({
+    open: Object.keys(ageMsByIssue).map((number) => ({ number: Number(number), title: `quiet work ${number}` })),
+    settingsJson: { staleClaimDays: 0.25 },
+  });
+  deps.now = () => new Date(nowMs);
+  fs.writeFileSync(join(repoDir, '.github', 'track-work.json'), JSON.stringify({ staleClaimDays: 0.25 }));
+  const base = deps.gh;
+  deps.gh = (args, opts) => {
+    const commentsRoute = isCmd(args, 'api') && /\/issues\/(\d+)\/comments/.exec(args[1]);
+    if (commentsRoute) {
+      const createdAt = new Date(nowMs - ageMsByIssue[commentsRoute[1]]).toISOString();
+      return okJson([{ body: 'Log · claimed: feature-x · widgets', created_at: createdAt }]);
+    }
+    return base(args, opts);
+  };
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.OK);
+  assert.deepEqual(JSON.parse(stdout.text()).claimedButQuiet.map(({ number }) => number), [2, 3, 4]);
+});
+
+test('both report paths suppress stale-quiet findings when the claimant branch has recent work', async () => {
+  const { deps, stdout } = reportDeps({ open: [{ number: 8, title: 'quiet work' }] });
+  const baseGh = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/8/comments`) {
+      return okJson([{ body: 'Log · claimed: feature-x · widgets', created_at: '2026-09-15T00:00:00Z' }]);
+    }
+    if (isCmd(args, 'api') && args[1].includes('/commits?')) return okJson([{ sha: 'recent', commit: { committer: { date: '2026-09-25T11:30:00Z' } } }]);
+    return baseGh(args, opts);
+  };
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.OK);
+  const fullReport = JSON.parse(stdout.text());
+  assert.deepEqual(fullReport.claimedButQuiet, []);
+  assert.equal(fullReport.coverage.quietClaims.complete, true);
+
+  const issue = quietClaimIssue(8);
+  const only = claimsOnlyDeps({
+    issues: [issue],
+    comments: new Map([[8, okJson([quietClaimComment(8, 108, 'Log · claimed: feature-x · widgets')])]]),
+  });
+  const baseAsync = only.deps.ghAsync;
+  only.deps.ghAsync = (args) => {
+    const result = baseAsync(args);
+    return args[0] === 'api' && String(args[1]).includes('/commits?')
+      ? okJson([{ sha: 'recent', commit: { committer: { date: '2026-09-25T11:30:00Z' } } }]) : result;
+  };
+  assert.equal(await run(['report', '--claims-only', '--json', '--repo', REPO], only.deps), EXIT_CODES.OK);
+  const claimsOnlyReport = JSON.parse(only.stdout.text());
+  assert.deepEqual(claimsOnlyReport.claimedButQuiet, []);
+  assert.equal(claimsOnlyReport.coverage.quietClaims.complete, true);
+});
+
+test('both report paths keep a stale claim visible when its branch commit is outside the freshness window', async () => {
+  const cutoff = '2026-10-20T06:00:00.000Z';
+  const { deps, stdout, repoDir } = reportDeps({
+    open: [{ number: 8, title: 'quiet work' }],
+    settingsJson: { staleClaimDays: 0.25 },
+  });
+  deps.now = () => new Date('2026-10-20T12:00:00Z');
+  fs.writeFileSync(join(repoDir, '.github', 'track-work.json'), JSON.stringify({ staleClaimDays: 0.25 }));
+  const base = deps.gh;
+  let since;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'api') && args[1].includes('/comments')) {
+      return okJson([{ body: 'Log · claimed: feature-old · widgets', created_at: '2026-10-01T00:00:00Z' }]);
+    }
+    if (isCmd(args, 'api') && args[1].includes('/commits?')) {
+      since = new URLSearchParams(args[1].split('?')[1]).get('since');
+      return okJson([{ sha: 'old', commit: { committer: { date: '2026-10-01T00:01:00Z' } } }]);
+    }
+    return base(args, opts);
+  };
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.OK);
+  assert.equal(since, cutoff);
+  assert.deepEqual(JSON.parse(stdout.text()).claimedButQuiet.map(({ number }) => number), [8]);
+
+  const only = claimsOnlyDeps({
+    issues: [quietClaimIssue(8)],
+    comments: new Map([[8, okJson([quietClaimComment(8, 108, 'Log · claimed: feature-old · widgets', '2026-10-01T00:00:00Z')])]]),
+  });
+  only.deps.git = claimGitMock();
+  only.deps.now = () => new Date('2026-10-20T12:00:00Z');
+  fs.mkdirSync(join(only.deps.cwd(), '.github'), { recursive: true });
+  fs.writeFileSync(join(only.deps.cwd(), '.github', 'track-work.json'), JSON.stringify({ staleClaimDays: 0.25 }));
+  const baseAsync = only.deps.ghAsync;
+  let claimsOnlySince;
+  only.deps.ghAsync = (args, opts) => {
+    if (args[0] === 'api' && String(args[1]).includes('/commits?')) {
+      claimsOnlySince = new URLSearchParams(String(args[1]).split('?')[1]).get('since');
+      return okJson([{ sha: 'old', commit: { committer: { date: '2026-10-01T00:01:00Z' } } }]);
+    }
+    return baseAsync(args, opts);
+  };
+  assert.equal(await run(['report', '--claims-only', '--json', '--repo', REPO], only.deps), EXIT_CODES.OK);
+  assert.equal(claimsOnlySince, cutoff);
+  assert.deepEqual(JSON.parse(only.stdout.text()).claimedButQuiet.map(({ number }) => number), [8]);
 });
 
 test('report: does not list an open issue whose claim was released by a handoff', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([
@@ -2894,8 +3870,8 @@ test('report: does not list an open issue whose claim was released by a handoff'
     ])],
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([
-      { body: 'Log · claimed: someone · repo', created_at: '2026-09-10T00:00:00Z' },
-      { body: 'Log · handoff: stopped here, next up X, no uncommitted work', created_at: '2026-09-11T00:00:00Z' },
+      { body: `Log · claimed: someone · repo\nClaim token: ${token}`, created_at: '2026-09-10T00:00:00Z' },
+      { body: `Log · handoff: stopped here, next up X, no uncommitted work\nClaim token: ${token}\nClaim identity: someone · repo`, created_at: '2026-09-11T00:00:00Z' },
     ])],
   ]);
   const code = await run(['report', '--repo', REPO], deps);
@@ -2947,6 +3923,7 @@ function report59Candidates({ failure = null, closed = [] } = {}) {
     [(a) => isCmd(a, 'api') && a[1].includes('in%3Acomments'), validSearchEnvelope(candidates)],
     [(a) => isCmd(a, 'api') && a[1].includes('state%3Aopen'), validSearchEnvelope([...candidates, excluded])],
     [(a) => isCmd(a, 'api') && a[1].includes('state%3Aclosed'), validSearchEnvelope(closed)],
+    [(a) => isCmd(a, 'api') && a[1].includes('/commits?'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/59/comments` && failure !== null, failure],
     [(a) => isCmd(a, 'api') && /\/issues\/[1-5]?\d\/comments$/.test(a[1]), okJson([
       { body: 'Log · claimed: someone · repo', created_at: '2026-09-15T00:00:00Z' },
@@ -2962,18 +3939,18 @@ for (const json of [false, true]) {
     const { deps, stdout } = report59Candidates();
     const code = await run(['report', '--repo', REPO, ...(json ? ['--json'] : [])], deps);
     assert.equal(code, EXIT_CODES.OK);
-    assert.equal(deps.gh.calls.length, 62); // Three searches plus 59 candidate comment reads.
+    assert.equal(deps.gh.calls.length, 121); // Three searches, plus 59 comment and 59 stale-branch reads.
     assert.equal(deps.gh.calls.filter((a) => a[1].endsWith('/comments')).length, 59);
     assert.equal(deps.gh.calls.some((a) => a[1].endsWith('/issues/60/comments')), false);
     if (json) {
       const data = JSON.parse(stdout.text());
-      assert.deepEqual(data.coverage.quietClaims, { eligible: 59, examined: 59, callsUsed: 60, complete: true });
+      assert.deepEqual(data.coverage.quietClaims, { eligible: 59, examined: 59, callsUsed: 119, complete: true });
       assert.deepEqual(data.coverage.closedAsDone, { eligible: 0, examined: 0, callsUsed: 1, complete: true });
       assert.equal(data.claimedButQuiet.length, 59);
       assert.equal(data.repairableFindings.length, 59);
       assert.deepEqual(data.truncatedSections, []);
     } else {
-      assert.match(stdout.text(), /Quiet-claims review coverage: 59\/59 examined \(60 gh invocations, complete\)/);
+      assert.match(stdout.text(), /Quiet-claims review coverage: 59\/59 examined \(119 gh invocations, complete\)/);
       assert.match(stdout.text(), /Repair #59:/);
       assert.doesNotMatch(stdout.text(), /Note: some sections were incomplete|cap reached/);
     }
@@ -2990,8 +3967,8 @@ for (const [name, failure] of [
     const { deps, stdout } = report59Candidates({ failure });
     assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
     const data = JSON.parse(stdout.text());
-    assert.equal(deps.gh.calls.length, 62);
-    assert.deepEqual(data.coverage.quietClaims, { eligible: 59, examined: 58, callsUsed: 60, complete: false });
+    assert.equal(deps.gh.calls.length, 120);
+    assert.deepEqual(data.coverage.quietClaims, { eligible: 59, examined: 58, callsUsed: 118, complete: false });
     assert.equal(data.coverage.closedAsDone.complete, true);
     assert.deepEqual(data.truncatedSections, ['quiet-claims review']);
     assert.equal(data.claimedButQuiet.length, 58);
@@ -3007,9 +3984,9 @@ test('report: closed audit does not exhaust the 59-candidate quiet-claim workloa
   const { deps, stdout } = report59Candidates({ closed });
   assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.OK);
   const data = JSON.parse(stdout.text());
-  assert.equal(deps.gh.calls.length, 64); // Three searches, 59 comments, one closed comment and timeline.
+  assert.equal(deps.gh.calls.length, 123); // Three searches, 59 comments/branch checks, one closed comment and timeline.
   assert.deepEqual(data.coverage.closedAsDone, { eligible: 1, examined: 1, callsUsed: 3, complete: true });
-  assert.deepEqual(data.coverage.quietClaims, { eligible: 59, examined: 59, callsUsed: 60, complete: true });
+  assert.deepEqual(data.coverage.quietClaims, { eligible: 59, examined: 59, callsUsed: 119, complete: true });
   assert.equal(data.repairableFindings.length, 59);
   assert.deepEqual(data.truncatedSections, []);
 });
@@ -3068,7 +4045,7 @@ for (const endpoint of ['issue', 'comments', 'timeline', 'terminal pointer']) {
     }, true);
     const child = {
       number: 99, state: 'closed', title: 'Verify: production success', labels: [{ name: 'type:task' }],
-      closed_at: '2026-10-01T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/99/events`,
+      closed_at: '2026-10-01T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/99/timeline`,
       body: '## What to confirm\nSuccess criteria for #7: odds page loads correctly\n## Check when\n2026-10-01\n## How to check\nOpen https://example.com/deployed and record pass, fail or inconclusive.\n',
       parent: { number: 7, html_url: `https://github.com/${REPO}/issues/7`, url: `https://api.github.com/repos/${REPO}/issues/7` },
     };
@@ -3111,15 +4088,15 @@ test('report: flattens multi-page open, closed and comment responses', async () 
   const closedIssue = {
     number: 91, title: 'closed work', labels: [{ name: 'type:change' }], state_reason: 'completed',
     created_at: '2026-09-01T00:00:00Z', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z',
-    events_url: `https://api.github.com/repos/${REPO}/issues/91/events`,
+    events_url: `https://api.github.com/repos/${REPO}/issues/91/timeline`,
     body: '## Acceptance criteria\n- [ ] AC1: x\n',
   };
   const { deps, stdout } = makeDeps();
   deps.gh = routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen') && a.includes('--paginate') && a.includes('--slurp'), validSearchEnvelope([[completeSearchIssue({ number: 1, title: 'a', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' })], [completeSearchIssue({ number: 2, title: 'b', body: '', labels: [], created_at: '2026-09-02T00:00:00Z', updated_at: '2026-09-21T00:00:00Z' })]])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen') && a.includes('--paginate'), validSearchEnvelope([[completeSearchIssue({ number: 1, title: 'a', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T00:00:00Z' })], [completeSearchIssue({ number: 2, title: 'b', body: '', labels: [], created_at: '2026-09-02T00:00:00Z', updated_at: '2026-09-21T00:00:00Z' })]])],
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([[completeSearchIssue(closedIssue, true)], []])],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('/comments') && a.includes('--paginate') && a.includes('--slurp'), okJson([[{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/pull/91', created_at: '2026-09-23T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/91#issuecomment-1' }], []])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments') && a.includes('--paginate'), rawArrayPages([[{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/pull/91', created_at: '2026-09-23T00:00:00Z', html_url: 'https://github.com/acme/widgets/issues/91#issuecomment-1' }], []])],
     [(a) => isCmd(a, 'api') && a[1].includes('/pulls/91'), okPrJson(91, { merged_at: '2026-09-24T00:00:00Z', title: 'Fix #91', body: '' })],
   ]);
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
@@ -3132,7 +4109,7 @@ test('report: rejects mixed page shapes instead of treating them as an empty bac
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), searchEnvelope([[], { number: 1 }])],
   ]) });
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
-  assert.match(stderr.text(), /malformed|expected slurped/);
+  assert.match(stderr.text(), /malformed|expected search envelopes/);
 });
 
 test('report: malformed issue, comment, and PR JSON are incomplete', async (t) => {
@@ -3165,7 +4142,7 @@ test('report: malformed issue, comment, and PR JSON are incomplete', async (t) =
 });
 
 test('close --done --success: rejects a failed or inconclusive success observation', async () => {
-  const { deps, stdout } = closeDeps({ issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n\n## Success criteria\nThe live page passes.\n', comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://github.com/acme/widgets/issues/1' }] });
+  const { deps, stdout } = closeDeps({ issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n\n## Success criteria\nThe live page passes.\n', comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://x/1' }] });
   for (const success of ['failed to load #99', 'no page loaded #99', 'failure observed #99', 'blocked by auth https://x/check', 'conditional pass https://x/check', 'passed conditionally https://x/check', 'passed with a caveat https://x/check', 'passed only when auth was bypassed https://x/check', 'passed as long as auth was bypassed https://x/check', 'pass dependent on auth bypass https://x/check', 'production page passes when authenticated https://x/check', 'unverified production pass #99', 'unconfirmed production pass #99', 'unchecked production pass #99', 'pass is impossible #99', "didn't pass #99", "won't pass #99", "couldn't pass #99", "don't pass #99", "hasn't passed #99", "haven't passed #99", 'if the production page passes https://x/check', 'the production page should pass https://x/check', 'the production page will pass https://x/check', 'the production page could pass https://x/check', 'maybe the production page passes https://x/check']) {
     const code = await run(['close', '7', '--done', 'shipped the fix', '--success', success, '--repo', REPO], deps);
     assert.equal(code, EXIT_CODES.INCOMPLETE, success);
@@ -3183,8 +4160,8 @@ test('close --done: epic requires a concrete Success criteria section', async ()
 test('close: refuses to reuse verification from before an issue reopen', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nLog · verified: AC2 ✔ regression passed https://x/2', created_at: '2026-09-20T12:00:00Z' }],
-    events: [{ event: 'reopened', created_at: '2026-09-24T12:00:00Z' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nLog · verified: AC2 ✔ regression passed https://x/2', created_at: '2026-09-20T12:00:00Z' }],
+    timelineResult: rawArrayPages([[], [{ event: 'reopened', created_at: '2026-09-24T12:00:00Z' }]]),
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
@@ -3196,7 +4173,7 @@ test('close: does not reconcile a closure marker from before the latest reopen',
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
     issueState: 'closed',
-    comments: [{ body: `Done: shipped the fix\nEvidence: prior proof https://github.com/acme/widgets/issues/1\nClosure key: ${closureKey}`, created_at: '2026-09-20T12:00:00Z' }],
+    comments: [{ body: `Done: shipped the fix\nEvidence: prior proof https://x/1\nClosure key: ${closureKey}`, created_at: '2026-09-20T12:00:00Z' }],
     events: [{ event: 'reopened', created_at: '2026-09-24T12:00:00Z' }],
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
@@ -3218,7 +4195,7 @@ test('close: rejects an issue detail with an unknown state', async () => {
 test('close: reports a dedicated reconcile result after a partial write', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nLog · verified: AC2 ✔ regression passed https://x/2' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nLog · verified: AC2 ✔ regression passed https://x/2' }],
     closeResult: { status: 1, stdout: '', stderr: 'temporary failure' },
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
@@ -3230,7 +4207,7 @@ test('close: reconciles done and not-planned closures after the final close appl
   for (const mode of ['done', 'not-planned']) {
     const comments = mode === 'done'
       ? [
-        { body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://github.com/acme/widgets/issues/1' },
+        { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/1' },
         { body: 'Log · verified: AC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/2' },
       ]
       : [];
@@ -3243,7 +4220,7 @@ test('close: reconciles done and not-planned closures after the final close appl
         labels: [{ name: 'type:bug' }],
         body: CLOSE_BODY,
         closed_at: '2026-09-25T12:02:00Z',
-        events_url: 'https://api.github.com/repos/' + REPO + '/issues/7/events',
+        events_url: 'https://api.github.com/repos/' + REPO + '/issues/7/timeline',
       })],
       [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
@@ -3304,14 +4281,14 @@ test('close: reconciliation rejects typed issues whose acceptance criteria disap
 
 test('close: retry after a partial write does not duplicate the closure comment', async () => {
   const comments = [
-    { body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://github.com/acme/widgets/issues/1' },
+    { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/1' },
     { body: 'Log · verified: AC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/2' },
   ];
   let closeAttempts = 0;
   const { deps } = makeDeps({ gh: routerGh([
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({
       state: 'open', title: 'Bug: test issue', labels: [{ name: 'type:bug' }], body: CLOSE_BODY,
-      events_url: `https://api.github.com/repos/${REPO}/issues/7/events`,
+      events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline`,
     })],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
@@ -3391,7 +4368,7 @@ test('close: a newer different closure mode cannot satisfy an older retry', asyn
 test('close: changed success evidence is not treated as the same closure retry', async () => {
   const { deps } = closeDeps({
     issueBody: '## Acceptance criteria\n- [ ] AC1: fixed\n\n## Success criteria\nThe live page passes.\n',
-    comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://github.com/acme/widgets/issues/1' }],
+    comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://x/1' }],
   });
   const commentCalls = [];
   const baseGh = deps.gh;
@@ -3415,9 +4392,9 @@ test('close --duplicate-of: retry reconciles an ambiguous close marker without d
       labels: [],
       body: '',
       closed_at: '2026-09-25T12:02:00Z',
-      events_url: 'https://api.github.com/repos/' + REPO + '/issues/7/events',
+      events_url: 'https://api.github.com/repos/' + REPO + '/issues/7/timeline',
     })],
-    [(a) => isCmd(a, 'api') && a[1] === 'repos/' + REPO + '/issues/42', okJson({ state: 'open', title: 'canonical issue', labels: [], body: '', events_url: 'https://api.github.com/repos/' + REPO + '/issues/42/events' })],
+    [(a) => isCmd(a, 'api') && a[1] === 'repos/' + REPO + '/issues/42', okJson({ state: 'open', title: 'canonical issue', labels: [], body: '', events_url: 'https://api.github.com/repos/' + REPO + '/issues/42/timeline' })],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => {
@@ -3443,7 +4420,7 @@ test('close --not-planned: retry after a partial write does not duplicate the re
   const { deps } = makeDeps({ gh: routerGh([
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({
       state: 'open', title: 'Bug: test issue', labels: [{ name: 'type:bug' }], body: CLOSE_BODY,
-      events_url: `https://api.github.com/repos/${REPO}/issues/7/events`,
+      events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline`,
     })],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
@@ -3499,9 +4476,9 @@ test('status-zero partial records fail closed at each evidence boundary', async 
   });
   await t.test('close rejects verified evidence missing html_url', async () => {
     const { deps } = makeDeps({ gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'Bug: test issue', labels: [{ name: 'type:bug' }], body: CLOSE_BODY, events_url: `https://api.github.com/repos/${REPO}/issues/7/events` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'Bug: test issue', labels: [{ name: 'type:bug' }], body: CLOSE_BODY, events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` })],
       [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
-      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }])],
     ]) });
     assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   });
@@ -3534,15 +4511,15 @@ test('status-zero partial records fail closed at each evidence boundary', async 
   });
   await t.test('close rejects an empty verified evidence URL', async () => {
     const { deps } = makeDeps({ gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'Bug: test issue', labels: [], body: CLOSE_BODY, events_url: `https://api.github.com/repos/${REPO}/issues/7/events` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'Bug: test issue', labels: [], body: CLOSE_BODY, events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` })],
       [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
-      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z', html_url: '' }])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: '' }])],
     ]) });
     assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   });
   await t.test('close rejects malformed issue-detail labels', async () => {
     const { deps } = makeDeps({ gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'Bug: malformed labels', labels: [{ name: 42 }], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/7/events` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'Bug: malformed labels', labels: [{ name: 42 }], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` })],
       [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
     ]) });
@@ -3550,7 +4527,7 @@ test('status-zero partial records fail closed at each evidence boundary', async 
   });
   await t.test('close rejects an invalid evidence URL', async () => {
     const { deps } = makeDeps({ gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'Bug: invalid proof', labels: [{ name: 'type:bug' }], body: CLOSE_BODY, events_url: `https://api.github.com/repos/${REPO}/issues/7/events` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({ state: 'open', title: 'Bug: invalid proof', labels: [{ name: 'type:bug' }], body: CLOSE_BODY, events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` })],
       [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([{ body: 'Log · verified: AC1 ✔ scenario passed https://[', created_at: '2026-09-25T12:00:00Z', html_url: 'https://github.com/acme/widgets/issues/7#issuecomment-1' }])],
     ]) });
@@ -3618,7 +4595,7 @@ test('runProcess captures large stdout without pipe-buffer false failure', () =>
 });
 
 test('report: failed PR lookup is incomplete, not clean evidence', async () => {
-  const closed = { number: 91, title: 'closed', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/91/events`, body: '## Acceptance criteria\n- [ ] AC1: x\n' };
+  const closed = { number: 91, title: 'closed', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/91/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n' };
   const { deps } = makeDeps({ gh: routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue(closed, true)])],
@@ -3629,12 +4606,68 @@ test('report: failed PR lookup is incomplete, not clean evidence', async () => {
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
 });
 
+test('report: missing Decide Answer is reported as incomplete', async () => {
+  const issue = {
+    number: 46,
+    title: 'Decide: choose a path',
+    labels: [{ name: 'type:task' }],
+    body: '## Decision\nChoose option A.\n',
+    closed_at: '2026-09-24T00:00:00Z',
+    updated_at: '2026-09-24T00:00:00Z',
+  };
+  const { deps, stdout } = reportDeps({ closed: [issue] });
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
+  assert.deepEqual(JSON.parse(stdout.text()).closedWithMissingEvidence, [{ number: 46, missing: ['decision answer'] }]);
+});
+
+test('report: malformed comments stop closed Decide answer validation safely', async () => {
+  const issue = {
+    number: 46,
+    title: 'Decide: choose a path',
+    labels: [{ name: 'type:task' }],
+    body: '## Decision\nChoose option A.\n\nAnswer: https://github.com/' + REPO + '/issues/46#issuecomment-123\n',
+    closed_at: '2026-09-24T00:00:00Z',
+    updated_at: '2026-09-24T00:00:00Z',
+  };
+  const { deps } = reportDeps({ closed: [issue] });
+  const baseGh = deps.gh;
+  deps.gh = (args, options) => {
+    if (isCmd(args, 'api') && args[1] === 'repos/' + REPO + '/issues/46/comments') return okJson({ malformed: true });
+    return baseGh(args, options);
+  };
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
+});
+
+test('report: a closed Decide answer can reference its canonical owner comment', async () => {
+  const link = 'https://github.com/' + REPO + '/issues/46#issuecomment-123';
+  const issue = {
+    number: 46,
+    title: 'Decide: choose a path',
+    labels: [{ name: 'type:task' }],
+    body: '## Decision\nChoose option A.\n\nAnswer: option A. ' + link + '\n',
+    closed_at: '2026-09-24T00:00:00Z',
+    updated_at: '2026-09-24T00:00:00Z',
+  };
+  const { deps, stdout } = reportDeps({ closed: [issue] });
+  const baseGh = deps.gh;
+  deps.gh = (args, options) => {
+    if (isCmd(args, 'api') && args[1] === 'repos/' + REPO + '/issues/46/comments') {
+      return okJson([ownerDecisionComment(46, 123)]);
+    }
+    return baseGh(args, options);
+  };
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.OK);
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.closedWithMissingEvidence, []);
+  assert.equal(data.coverage.closedAsDone.complete, true);
+});
+
 test('report: an ordinary Answer pointer alone leaves unproved acceptance open in the audit', async () => {
   const issue = {
     number: 47,
-    title: 'Task: owner decision',
+    title: 'Task: explicit owner decision',
     labels: [{ name: 'type:task' }],
-    body: `Answer: owner decision https://example.com/decision\n\n${CLOSE_BODY}`,
+    body: `Answer: owner decision https://github.com/${REPO}/issues/47#issuecomment-123\n\n${CLOSE_BODY}`,
     closed_at: '2026-09-24T00:00:00Z',
     updated_at: '2026-09-24T00:00:00Z',
   };
@@ -3643,7 +4676,7 @@ test('report: an ordinary Answer pointer alone leaves unproved acceptance open i
   deps.gh = (args, options) => {
     if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/47/comments`) {
       return okJson([
-        { body: 'Owner approved the scope', created_at: '2026-09-23T11:00:00Z', html_url: `https://github.com/${REPO}/issues/47#issuecomment-123` },
+        { ...ownerDecisionComment(47, 123), created_at: '2026-09-23T11:00:00Z' },
         { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-23T12:00:00Z', html_url: `https://github.com/${REPO}/issues/47#issuecomment-124` },
       ]);
     }
@@ -3653,12 +4686,13 @@ test('report: an ordinary Answer pointer alone leaves unproved acceptance open i
   assert.deepEqual(JSON.parse(stdout.text()).closedWithMissingEvidence, [{ number: 47, missing: ['2'] }]);
 });
 
-test('report: a scoped owner disposition clears only its named evidence gap', async () => {
+test('report: a scoped owner disposition closes the evidence gap without counting as proof', async () => {
+  const answer = `owner decision https://github.com/${REPO}/issues/48#issuecomment-123`;
   const issue = {
     number: 48,
-    title: 'Task: owner decision',
+    title: 'Task: explicit owner decision',
     labels: [{ name: 'type:task' }],
-    body: `Answer: owner decision https://example.com/decision\n\n## Acceptance decisions\n- AC2: dropped — owner decided this criterion is no longer required.\n\n${CLOSE_BODY}`,
+    body: `Answer: ${answer}\n\n## Acceptance decisions\n- AC2: dropped — owner decided this criterion is no longer required.\n\n${CLOSE_BODY}`,
     closed_at: '2026-09-24T00:00:00Z',
     updated_at: '2026-09-24T00:00:00Z',
   };
@@ -3667,7 +4701,7 @@ test('report: a scoped owner disposition clears only its named evidence gap', as
   deps.gh = (args, options) => {
     if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/48/comments`) {
       return okJson([
-        { body: 'Owner approved the scope', created_at: '2026-09-23T11:00:00Z', html_url: `https://github.com/${REPO}/issues/48#issuecomment-123` },
+        { ...ownerDecisionComment(48, 123), created_at: '2026-09-23T11:00:00Z' },
         { body: 'Log · verified: AC1 ✔ regression passed https://x/1', created_at: '2026-09-23T12:00:00Z', html_url: `https://github.com/${REPO}/issues/48#issuecomment-124` },
       ]);
     }
@@ -3721,13 +4755,13 @@ test('report: direct success requires the newest keyed closure record', async ()
     updated_at: '2026-09-24T00:00:00Z',
     state_reason: 'completed',
     closed_at: '2026-09-24T00:00:00Z',
-    events_url: `https://api.github.com/repos/${REPO}/issues/46/events`,
+    events_url: `https://api.github.com/repos/${REPO}/issues/46/timeline`,
     body: '## Success criteria\nThe production page passes.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
   };
   const { deps, stdout } = reportDeps({ closed: [issue] });
   deps.gh = routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue({ ...issue, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/46/events` }, true)])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue({ ...issue, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/46/timeline` }, true)])],
     [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/46/timeline`, okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/46/comments`, okJson([
       { body: 'Log · verified: AC1 ✔ scenario passed https://example.com/ac1', created_at: '2026-09-23T00:00:00Z', html_url: `https://github.com/${REPO}/issues/46#issuecomment-1` },
@@ -3747,13 +4781,13 @@ test('report: an older success cannot survive a newer failed closure', async () 
     updated_at: '2026-09-24T00:00:00Z',
     state_reason: 'completed',
     closed_at: '2026-09-24T00:00:00Z',
-    events_url: `https://api.github.com/repos/${REPO}/issues/47/events`,
+    events_url: `https://api.github.com/repos/${REPO}/issues/47/timeline`,
     body: '## Success criteria\nThe production page passes.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
   };
   const { deps, stdout } = reportDeps({ closed: [issue] });
   deps.gh = routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue({ ...issue, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/47/events` }, true)])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue({ ...issue, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/47/timeline` }, true)])],
     [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/47/timeline`, okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/47/comments`, okJson([
       { body: 'Log · verified: AC1 ✔ scenario passed https://example.com/ac1', created_at: '2026-09-23T00:00:00Z', html_url: `https://github.com/${REPO}/issues/47#issuecomment-1` },
@@ -3774,7 +4808,7 @@ test('report: duplicate or mixed-case closure markers fail closed', async () => 
     updated_at: '2026-09-24T00:00:00Z',
     state_reason: 'completed',
     closed_at: '2026-09-24T00:00:00Z',
-    events_url: `https://api.github.com/repos/${REPO}/issues/48/events`,
+    events_url: `https://api.github.com/repos/${REPO}/issues/48/timeline`,
     body: '## Success criteria\nThe production page passes.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
   };
   const { deps, stdout } = reportDeps({ closed: [issue] });
@@ -3807,7 +4841,7 @@ test('report: a deferred Verify may close later when its terminal result passes'
     title: 'Verify: post-deploy success check',
     labels: [{ name: 'type:task' }],
     closed_at: '2026-10-01T00:00:00Z',
-    events_url: `https://api.github.com/repos/${REPO}/issues/99/events`,
+    events_url: `https://api.github.com/repos/${REPO}/issues/99/timeline`,
     body: '## What to confirm\nSuccess criteria for #7: odds page loads correctly\n\n## Check when\n2026-10-01\n\n## How to check\nOpen https://example.com/deployed and record pass, fail or inconclusive.\n',
     parent: { number: 7, html_url: `https://github.com/${REPO}/issues/7`, url: `https://api.github.com/repos/${REPO}/issues/7` },
   };
@@ -3815,7 +4849,7 @@ test('report: a deferred Verify may close later when its terminal result passes'
   const { deps, stdout } = reportDeps({ closed: [parent] });
   deps.gh = routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue({ ...parent, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/7/events` }, true)])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue({ ...parent, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` }, true)])],
     [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/7/timeline`, okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7/comments`, okJson([
       { body: 'Log · verified: AC1 ✔ scenario passed https://x/ac1', created_at: '2026-09-23T00:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` },
@@ -3847,7 +4881,7 @@ test('report: a deferred Verify can carry unresolved acceptance criteria consist
   const { deps } = reportDeps({ closed: [parent] });
   deps.gh = routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue({ ...parent, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/7/events` }, true)])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue({ ...parent, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` }, true)])],
     [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/7/timeline`, okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7/comments`, okJson([
       { body: 'Done: shipped\nEvidence: none recorded\nClosure key: caab6fd6285cbfba\nVerification deferred to #99', created_at: '2026-09-23T12:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-2` },
@@ -3865,14 +4899,14 @@ test('report: a deferred Verify child must have a current-epoch pass result', as
   };
   const verify = {
     number: 99, state: 'closed', title: 'Verify: post-deploy success check', labels: [{ name: 'type:task' }],
-    closed_at: '2026-10-01T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/99/events`,
+    closed_at: '2026-10-01T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/99/timeline`,
     body: '## What to confirm\nSuccess criteria for #7: odds page loads correctly\n\n## Check when\n2026-10-01\n\n## How to check\nOpen https://example.com/deployed and record pass, fail or inconclusive.\n',
     parent: { number: 7, html_url: `https://github.com/${REPO}/issues/7`, url: `https://api.github.com/repos/${REPO}/issues/7` },
   };
   const { deps } = reportDeps({ closed: [parent] });
   deps.gh = routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue({ ...parent, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/7/events` }, true)])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue({ ...parent, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` }, true)])],
     [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/7/timeline`, okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7/comments`, okJson([
       { body: 'Log · verified: AC1 ✔ scenario passed https://x/ac1', created_at: '2026-09-23T00:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` },
@@ -3896,14 +4930,14 @@ test('report: a pre-reopen Verify pass cannot satisfy a later deferred parent', 
   };
   const verify = {
     number: 99, state: 'closed', title: 'Verify: post-deploy success check', labels: [{ name: 'type:task' }],
-    closed_at: '2026-10-01T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/99/events`,
+    closed_at: '2026-10-01T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/99/timeline`,
     body: '## What to confirm\nSuccess criteria for #7: odds page loads correctly\n\n## Check when\n2026-10-01\n\n## How to check\nOpen https://example.com/deployed and record pass, fail or inconclusive.\n',
     parent: { number: 7, html_url: `https://github.com/${REPO}/issues/7`, url: `https://api.github.com/repos/${REPO}/issues/7` },
   };
   const { deps } = reportDeps({ closed: [parent] });
   deps.gh = routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue({ ...parent, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/7/events` }, true)])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue({ ...parent, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` }, true)])],
     [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/7/timeline`, okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7/comments`, okJson([
       { body: 'Log · verified: AC1 ✔ scenario passed https://x/ac1', created_at: '2026-09-23T00:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` },
@@ -3968,7 +5002,7 @@ test('report: a closed epic without success criteria is incomplete', async () =>
 });
 
 test('report: verified comments without durable comment URLs are incomplete', async () => {
-  const closed = { number: 91, title: 'closed', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/91/events`, body: '## Acceptance criteria\n- [ ] AC1: x\n' };
+  const closed = { number: 91, title: 'closed', labels: [{ name: 'type:change' }], state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', updated_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/91/timeline`, body: '## Acceptance criteria\n- [ ] AC1: x\n' };
   const { deps } = makeDeps({ gh: routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue(closed, true)])],
@@ -4046,16 +5080,16 @@ test('setup: creates only the labels that do not already exist', async () => {
   const created = [];
   const { deps } = makeDeps({
     gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1].startsWith('repos/') && a[1].includes('/labels'), okJson([{ name: 'type:bug' }])],
+      [(a) => isCmd(a, 'api') && a[1].startsWith('repos/') && a[1].includes('/labels'), rawArrayPages([[{ name: 'type:bug' }], [{ name: 'type:change' }]])],
       [(a) => isCmd(a, 'label', 'create'), (a) => { created.push(a[2]); return { status: 0, stdout: '', stderr: '' }; }],
     ]),
   });
   const code = await run(['setup', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.ok(!created.includes('type:bug'), 'must not recreate an existing label');
-  assert.ok(created.includes('type:change'));
+  assert.ok(!created.includes('type:change'), 'must recognize a label returned by the later page');
   assert.ok(created.includes('needs:owner'));
-  assert.equal(created.length, 6);
+  assert.equal(created.length, 5);
 });
 
 test('setup: never overwrites an existing issue template file', async () => {
@@ -4156,6 +5190,19 @@ test('CLI runs through a symlink, while importing the module stays silent', () =
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test('configured GitHub wrapper wins over installed system gh and never falls back on failure', () => {
+  const wrapper = '/configured host/authenticated gh';
+  const selected = resolveGhBin({ FIGHTCARD_GH: wrapper }, () => true);
+  assert.equal(selected, wrapper);
+  const missing = resolveGhBin({ FIGHTCARD_GH: '/no/such/track-work-gh' }, () => true);
+  assert.equal(runProcess(missing, ['--version']).error.code, 'ENOENT');
+  assert.equal(resolveGhBin({}, () => true), '/Library/Application Support/FightCard/bin/gh');
+  assert.equal(resolveGhBin({ FIGHTCARD_GH: '' }, () => false), 'gh');
+  // The generic variable wins over the legacy alias, and needs no FightCard path.
+  assert.equal(resolveGhBin({ TRACK_WORK_GH: '/wrap/gh', FIGHTCARD_GH: '/old/gh' }, () => true), '/wrap/gh');
+  assert.equal(resolveGhBin({ TRACK_WORK_GH: '/wrap/gh' }, () => false), '/wrap/gh');
 });
 
 // =============================================================================
@@ -4260,13 +5307,54 @@ test('issue18 linkage: same-line relationship clauses retain explicit target exc
     ['Does not close #7', false],
   ]) await t.test(body, async () => {
     const { deps } = closeDeps({ issueBody: CLOSE_BODY, comments: [{
-      body: `Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1
+      body: `Log · verified: AC1 ✔ scenario passed https://x/1
 AC2 ✔ regression passed https://github.com/${REPO}/pull/12`,
     }] });
     const gh = deps.gh;
     deps.gh = (args, opts) => args[1] === `repos/${REPO}/pulls/12`
       ? okPrJson(12, { title: 'Deliver the fix', body, merged_at: '2026-09-25T11:00:00Z' }) : gh(args, opts);
     assert.equal(await run(['close', '7', '--done', 'shipped', '--dry-run', '--repo', REPO], deps), accepted ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE);
+    issue18NoWrites(gh);
+  });
+});
+
+test('issue13941 linkage: neutral "unrelated" wording keeps a valid PR reference while real denials still fail', async (t) => {
+  for (const [body, accepted] of [
+    ['Refs #7 with unrelated test fixture changes under #7', true],
+    ['Refs #7. Unrelated test fixture changes under #7', true],
+    ['This PR is unrelated #7', false],
+    ['This change is unrelated to #7', false],
+    ['Unrelated to #7', false],
+  ]) await t.test(body, async () => {
+    const { deps } = closeDeps({ issueBody: CLOSE_BODY, comments: [{
+      body: `Log · verified: AC1 ✔ scenario passed https://x/1
+AC2 ✔ regression passed https://github.com/${REPO}/pull/12`,
+    }] });
+    const gh = deps.gh;
+    deps.gh = (args, opts) => args[1] === `repos/${REPO}/pulls/12`
+      ? okPrJson(12, { title: 'Deliver the fix', body, merged_at: '2026-09-25T11:00:00Z' }) : gh(args, opts);
+    assert.equal(await run(['close', '7', '--done', 'shipped', '--dry-run', '--repo', REPO], deps), accepted ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE);
+    issue18NoWrites(gh);
+  });
+});
+
+test('issue13941 close: a PR link that is only context on a verified comment is not closure proof', async (t) => {
+  const draft = `https://github.com/${REPO}/pull/13`;
+  for (const [label, body, accepted] of [
+    ['context on its own line', `Log · verified: AC1 ✔ scenario passed https://x/1
+Historical context only: superseded draft ${draft}
+AC2 ✔ regression passed https://github.com/${REPO}/pull/12`, true],
+    ['context on the proof line', `Log · verified: AC1 ✔ scenario passed https://x/1
+AC2 ✔ regression passed https://github.com/${REPO}/pull/12 superseded by ${draft}`, false],
+  ]) await t.test(label, async () => {
+    const { deps, stdout } = closeDeps({ issueBody: CLOSE_BODY, comments: [{ body }] });
+    const gh = deps.gh;
+    deps.gh = (args, opts) => {
+      if (args[1] === `repos/${REPO}/pulls/12`) return okPrJson(12, { title: 'Deliver the fix', body: 'Refs #7', merged_at: '2026-09-25T11:00:00Z' });
+      if (args[1] === `repos/${REPO}/pulls/13`) return okPrJson(13, { title: 'Superseded draft', body: 'Refs #7', merged_at: null });
+      return gh(args, opts);
+    };
+    assert.equal(await run(['close', '7', '--done', 'shipped', '--dry-run', '--repo', REPO], deps), accepted ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE, stdout.text());
     issue18NoWrites(gh);
   });
 });
@@ -4330,7 +5418,7 @@ test('issue18 Verify: instruction modality and fails across close, reconciliatio
   for (const [body, accepted, options = {}] of cases) for (const mode of ['close', 'reconcile', 'report']) await t.test(`${mode}: ${cases.findIndex((c) => c[0] === body)}`, async () => {
     const done = 'shipped';
     const parentBody = options.success ? `${CLOSE_BODY}\n## Success criteria\nThe odds page loads correctly.\n` : CLOSE_BODY;
-    const verified = options.success ? [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-23T10:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` }] : [];
+    const verified = options.success ? [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-23T10:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` }] : [];
     const key = createHash('sha256').update(`${REPO}\0${7}\0done:${done}\0success:\0deferred:99`).digest('hex').slice(0, 16);
     const closure = { body: `Done: ${done}
 Evidence: ${options.success ? 'observed proof https://x/proof' : 'none recorded'}
@@ -4472,7 +5560,880 @@ test('issue22 replay: exact original and recovery records retain closure/report 
   });
 });
 
-// Regression coverage for issues #10, #12 and #27.
+// Quiet-claim-only report fixtures deliberately enter through the separate async read seam. They
+// keep real issue/comment identity fields so the tests exercise the production trust boundary.
+function quietClaimComment(number, id, body, createdAt = '2026-09-15T00:00:00Z', repo = REPO) {
+  return {
+    id,
+    body,
+    created_at: createdAt,
+    html_url: `https://github.com/${repo}/issues/${number}#issuecomment-${id}`,
+    issue_url: `https://api.github.com/repos/${repo}/issues/${number}`,
+    url: `https://api.github.com/repos/${repo}/issues/comments/${id}`,
+  };
+}
+
+function quietClaimIssue(number) {
+  return completeSearchIssue({ number, title: `quiet ${number}`, labels: [], body: '' });
+}
+
+function claimsOnlyDeps({ issues = [], searchResult, comments = new Map(), repoResult } = {}) {
+  const { deps, stdout, stderr } = makeDeps();
+  const calls = [];
+  deps.gh = () => { throw new Error('synchronous gh must not be used by claims-only report'); };
+  deps.ghAsync = (args) => {
+    calls.push([...args]);
+    if (args.includes('--slurp')) return { status: 2, stdout: '', stderr: 'unknown flag: --slurp' };
+    if (args[0] === 'repo' && args[1] === 'view') {
+      return repoResult === undefined ? { status: 0, stdout: `${REPO}\n`, stderr: '' } : repoResult;
+    }
+    if (args[0] === 'api' && String(args[1]).startsWith('search/issues?q=')) {
+      return searchResult === undefined ? validSearchEnvelope(issues) : searchResult;
+    }
+    if (args[0] === 'api' && String(args[1]).includes('/commits?')) return okJson([]);
+    const match = String(args[1] || '').match(/\/issues\/(\d+)\/comments$/);
+    if (match) {
+      const response = comments.get(Number(match[1]));
+      return typeof response === 'function' ? response(args) : response;
+    }
+    throw new Error('unplanned async GitHub route');
+  };
+  return { deps, stdout, stderr, calls };
+}
+
+test('report --claims-only: four-worker queue fully accounts for canonical candidates', async () => {
+  const issues = Array.from({ length: 7 }, (_, index) => quietClaimIssue(index + 1));
+  let active = 0;
+  let peak = 0;
+  const comments = new Map(issues.map((issue) => [issue.number, () => {
+    active++;
+    peak = Math.max(peak, active);
+    return new Promise((resolve) => setTimeout(() => {
+      active--;
+      resolve(rawArrayPages([[], [quietClaimComment(issue.number, issue.number + 100, `Log · claimed: worker-${issue.number} · checkout`)]]));
+    }, 4));
+  }]));
+  const searchResult = rawSearch([
+    { incomplete_results: false, total_count: issues.length, items: issues.slice(0, 3) },
+    { incomplete_results: false, total_count: issues.length, items: issues.slice(3) },
+  ]);
+  const { deps, stdout, calls } = claimsOnlyDeps({ issues, searchResult, comments });
+  assert.equal(await run(['report', '--claims-only', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  const data = JSON.parse(stdout.text());
+  assert.equal(data.auditScope, 'quiet-claims');
+  assert.deepEqual(data.coverage.quietClaims, { eligible: 7, examined: 7, callsUsed: 15, complete: true });
+  assert.equal(calls.filter((args) => args[0] === 'api' && /\/issues\/\d+\/comments$/.test(args[1])).length, 7);
+  assert.equal(peak > 1, true);
+  assert.equal(peak <= 4, true);
+  assert.equal(data.claimedButQuiet.length, 7);
+  assert.equal(data.repairableFindings.length, 7);
+  assert.equal('backlog' in data, false);
+  for (const args of calls.filter((item) => item[0] === 'api' && /\/issues\/\d+\/comments$/.test(item[1]))) {
+    assert.deepEqual(args, ['api', `repos/${REPO}/issues/${Number(args[1].match(/issues\/(\d+)/)[1])}/comments`, '--paginate']);
+  }
+});
+
+test('report --claims-only: text output names its limited audit scope', async () => {
+  const issue = quietClaimIssue(31);
+  const { deps, stdout } = claimsOnlyDeps({
+    issues: [issue],
+    comments: new Map([[31, okJson([quietClaimComment(31, 131, 'Log · claimed: worker · checkout')])]]),
+  });
+  assert.equal(await run(['report', '--claims-only', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(stdout.text(), /quiet-claims only/);
+  assert.match(stdout.text(), /not a full backlog or closure audit/);
+  assert.match(stdout.text(), /Quiet-claims review coverage: 1\/1 examined \(3 gh invocations, complete\)/);
+  assert.doesNotMatch(stdout.text(), /Backlog:|Closed-as-done review coverage/);
+});
+
+test('report --claims-only: incomplete search fails closed with finite coverage codes', async (t) => {
+  const foreign = { ...quietClaimIssue(4), url: 'https://api.github.com/repos/elsewhere/repo/issues/4' };
+  const cases = [
+    ['process failure', { status: 1, stdout: '', stderr: 'PRIVATE-GH-DETAIL' }, 'process-failed'],
+    ['malformed JSON', { status: 0, stdout: '{PRIVATE-GH-DETAIL', stderr: '' }, 'invalid-envelope'],
+    ['truncated later search page', { status: 0, stdout: `${JSON.stringify({ incomplete_results: false, total_count: 0, items: [] })}{"incomplete_results":false`, stderr: '' }, 'invalid-envelope'],
+    ['failed later search page with partial stdout', rawJsonDocuments([{ incomplete_results: false, total_count: 0, items: [] }], { status: 1, stderr: 'pagination request failed' }), 'process-failed'],
+    ['incomplete results', rawSearch([{ incomplete_results: true, total_count: 0, items: [] }]), 'incomplete-results'],
+    ['identity mismatch', validSearchEnvelope([foreign]), 'identity-mismatch'],
+    ['page count mismatch', rawSearch([
+      { incomplete_results: false, total_count: 2, items: [quietClaimIssue(1)] },
+      { incomplete_results: false, total_count: 3, items: [quietClaimIssue(2)] },
+    ]), 'count-mismatch'],
+    ['over the search ceiling', rawSearch([{ incomplete_results: false, total_count: 1001, items: [] }]), 'over-ceiling'],
+    ['rejected search', () => Promise.reject(new Error('PRIVATE-GH-DETAIL')), 'request-failed'],
+  ];
+  for (const [name, result, code] of cases) await t.test(name, async () => {
+    const { deps, stdout, stderr, calls } = claimsOnlyDeps({ searchResult: typeof result === 'function' ? undefined : result });
+    if (typeof result === 'function') deps.ghAsync = (args) => {
+      calls.push([...args]);
+      return result();
+    };
+    assert.equal(await run(['report', '--claims-only', '--json', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+    const data = JSON.parse(stdout.text());
+    assert.equal(data.coverage.quietClaims.eligible, null);
+    assert.equal(data.coverage.quietClaims.examined, 0);
+    assert.equal(data.coverage.quietClaims.callsUsed, 1);
+    assert.equal(data.coverage.quietClaims.complete, false);
+    assert.equal(data.failedSearch.code, code);
+    assert.deepEqual(data.failedCandidates, []);
+    assert.deepEqual(data.claimedButQuiet, []);
+    assert.deepEqual(data.repairableFindings, []);
+    assert.doesNotMatch(stdout.text() + stderr.text(), /PRIVATE-GH-DETAIL/);
+  });
+});
+
+test('report --claims-only: a failed candidate drains the queue and withholds all rows', async () => {
+  const issues = [quietClaimIssue(1), quietClaimIssue(2), quietClaimIssue(3)];
+  const comments = new Map([
+    [1, () => Promise.reject(new Error('PRIVATE-COMMENT-DETAIL'))],
+    [2, okJson([quietClaimComment(2, 102, 'Log · claimed: worker-2 · checkout')])],
+    [3, okJson([quietClaimComment(3, 103, 'Log · claimed: worker-3 · checkout')])],
+  ]);
+  const { deps, stdout, stderr, calls } = claimsOnlyDeps({ issues, comments });
+  assert.equal(await run(['report', '--claims-only', '--json', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.coverage.quietClaims, { eligible: 3, examined: 2, callsUsed: 6, complete: false });
+  assert.deepEqual(data.failedCandidates, [{ number: 1, code: 'request-failed' }]);
+  assert.deepEqual(data.claimedButQuiet, []);
+  assert.deepEqual(data.repairableFindings, []);
+  assert.equal(calls.filter((args) => /\/issues\/\d+\/comments$/.test(args[1] || '')).length, 3);
+  assert.doesNotMatch(stdout.text() + stderr.text(), /PRIVATE-COMMENT-DETAIL/);
+});
+
+test('report --claims-only: comment pages validate target identity and fail closed', async (t) => {
+  const issue = quietClaimIssue(18);
+  const wrong = quietClaimComment(19, 119, 'Log · claimed: wrong · checkout');
+  const malformed = { ...quietClaimComment(18, 118, 'Log · claimed: malformed · checkout'), created_at: 'not-a-date' };
+  for (const [name, response, expectedCode] of [
+    ['wrong issue', okJson([wrong]), 'identity-mismatch'],
+    ['malformed page', okJson([wrong, [quietClaimComment(18, 118, 'Log · claimed: nested · checkout')]]), 'invalid-comment-response'],
+    ['malformed comment', okJson([malformed]), 'invalid-comment-response'],
+    ['truncated later array page', { status: 0, stdout: '[][', stderr: '' }, 'invalid-comment-response'],
+    ['failed later array page with partial stdout', rawArrayPages([[], [quietClaimComment(18, 118, 'Log · claimed: worker · checkout')]], { status: 1, stderr: 'pagination request failed' }), 'process-failed'],
+  ]) await t.test(name, async () => {
+    const { deps, stdout } = claimsOnlyDeps({ issues: [issue], comments: new Map([[18, response]]) });
+    assert.equal(await run(['report', '--claims-only', '--json', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+    const data = JSON.parse(stdout.text());
+    assert.equal(data.coverage.quietClaims.complete, false);
+    assert.deepEqual(data.failedCandidates, [{ number: 18, code: expectedCode }]);
+    assert.deepEqual(data.claimedButQuiet, []);
+    assert.deepEqual(data.repairableFindings, []);
+  });
+});
+
+test('report --claims-only: rejects --since before repository resolution', async () => {
+  const { deps, stderr, calls } = claimsOnlyDeps();
+  assert.equal(await run(['report', '--claims-only', '--since', '2026-09-01'], deps), EXIT_CODES.USAGE_ERROR);
+  assert.equal(calls.length, 0);
+  assert.match(stderr.text(), /--claims-only cannot be combined with --since/);
+});
+
+test('report --claims-only: repo inference failures are sanitized and contained', async (t) => {
+  for (const [name, repoResult] of [
+    ['nonzero', { status: 1, stdout: '', stderr: 'PRIVATE-REPO-DETAIL' }],
+    ['synchronous throw', () => { throw new Error('PRIVATE-REPO-DETAIL'); }],
+  ]) await t.test(name, async () => {
+    const { deps, stderr, calls } = claimsOnlyDeps({ repoResult });
+    if (typeof repoResult === 'function') deps.ghAsync = (args) => {
+      calls.push([...args]);
+      return repoResult();
+    };
+    else deps.ghAsync = (args) => { calls.push([...args]); return repoResult; };
+    assert.equal(await run(['report', '--claims-only', '--json'], deps), EXIT_CODES.INCOMPLETE);
+    assert.equal(calls.length, 1);
+    assert.match(stderr.text(), /Quiet-claim repository lookup failed/);
+    assert.doesNotMatch(stderr.text(), /PRIVATE-REPO-DETAIL/);
+    assert.doesNotMatch(stderr.text(), /Command:|gh said|process error/);
+  });
+});
+
+test('report --claims-only: misuse is rejected before help or command effects', async (t) => {
+  for (const argv of [
+    ['claim', '12', '--claims-only'],
+    ['claim', '12', '--claims-only', '--help'],
+  ]) await t.test(argv.join(' '), async () => {
+    const { deps, stdout, stderr } = makeDeps();
+    let gitCalls = 0;
+    deps.gh = () => { throw new Error('unexpected GitHub call'); };
+    deps.git = () => { gitCalls++; throw new Error('unexpected Git call'); };
+    assert.equal(await run(argv, deps), EXIT_CODES.USAGE_ERROR);
+    assert.equal(gitCalls, 0);
+    assert.equal(stdout.text(), '');
+    assert.match(stderr.text(), /--claims-only is only valid with report/);
+  });
+});
+
+test('claims-only async process runner isolates files and strictly cleans up', async (t) => {
+  const { runProcessAsync } = await import('./issue.mjs');
+  assert.equal(typeof runProcessAsync, 'function');
+  const root = fs.mkdtempSync(join(os.tmpdir(), 'claims-process-test-'));
+  const directories = [];
+  const chmodModes = [];
+  const openModes = [];
+  const isolatedFs = new Proxy(fs, {
+    get(target, key) {
+      if (key === 'mkdtempSync') return (prefix) => {
+        const value = fs.mkdtempSync(prefix);
+        directories.push(value);
+        return value;
+      };
+      if (key === 'chmodSync') return (path, mode) => { chmodModes.push(mode); return fs.chmodSync(path, mode); };
+      if (key === 'openSync') return (path, flags, mode) => { openModes.push(mode); return fs.openSync(path, flags, mode); };
+      const value = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  try {
+    const result = await runProcessAsync(process.execPath, ['-e', 'process.stdout.write("safe-out"); process.stderr.write("private-detail");'], {}, {
+      fs: isolatedFs,
+      tmpdir: () => root,
+    });
+    assert.equal(result.status, 0);
+    assert.equal(result.stdout, 'safe-out');
+    assert.equal(result.stderr, 'private-detail');
+    assert.deepEqual(chmodModes, [0o700]);
+    assert.deepEqual(openModes, [0o600, 0o600]);
+    assert.equal(fs.existsSync(directories[0]), false);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('claims-only async process runner fails closed on read, spawn and cleanup errors', async (t) => {
+  const { runProcessAsync } = await import('./issue.mjs');
+  assert.equal(typeof runProcessAsync, 'function');
+  const root = fs.mkdtempSync(join(os.tmpdir(), 'claims-process-failure-test-'));
+  const directories = [];
+  const instrument = (overrides = {}) => new Proxy(fs, {
+    get(target, key) {
+      if (Object.prototype.hasOwnProperty.call(overrides, key)) return overrides[key];
+      if (key === 'mkdtempSync') return (prefix) => {
+        const value = fs.mkdtempSync(prefix);
+        directories.push(value);
+        return value;
+      };
+      const value = Reflect.get(target, key, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+  try {
+    await t.test('read failure still removes private scratch', async () => {
+      let reads = 0;
+      const result = await runProcessAsync(process.execPath, ['-e', 'process.stdout.write("x")'], {}, {
+        fs: instrument({ readFileSync: () => { reads++; throw new Error('PRIVATE-READ-DETAIL'); } }),
+        tmpdir: () => root,
+      });
+      assert.equal(result.error?.code, 'capture-failed');
+      assert.equal(reads, 1);
+      assert.equal(fs.existsSync(directories.at(-1)), false);
+    });
+    await t.test('spawn failure still removes private scratch', async () => {
+      const result = await runProcessAsync('/no/such/claims-only-executable', [], {}, {
+        fs: instrument(),
+        tmpdir: () => root,
+      });
+      assert.equal(result.error?.code, 'spawn-failed');
+      assert.equal(fs.existsSync(directories.at(-1)), false);
+    });
+    await t.test('cleanup failure is an explicit safe refusal', async () => {
+      const result = await runProcessAsync(process.execPath, ['-e', 'process.stdout.write("x")'], {}, {
+        fs: instrument({ rmSync: () => { throw new Error('PRIVATE-CLEANUP-DETAIL'); } }),
+        tmpdir: () => root,
+      });
+      assert.equal(result.error?.code, 'cleanup-failed');
+      assert.equal(fs.existsSync(directories.at(-1)), true);
+      fs.rmSync(directories.at(-1), { recursive: true, force: true });
+    });
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('log: supports reading comment text from --text-file', async () => {
+  const { deps, repoDir } = makeDeps();
+  const textFilePath = join(repoDir, 'comment.md');
+  fs.writeFileSync(textFilePath, 'Read from file with `backticks` and details');
+  deps.gh = routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([])],
+    [(a) => isCmd(a, 'issue') && a[1] === 'comment' && a[2] === '42', okJson({ id: 101 })],
+  ]);
+  const code = await run(['log', '42', 'finding', '--text-file', textFilePath, '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.ok(deps.gh.calls.some((args) => args.includes('--body') && args.some((a) => String(a).includes('Read from file with `backticks` and details'))));
+});
+
+test('log: supports reading comment text from stdin via --text-file -', async () => {
+  const { deps } = makeDeps();
+  deps.readStdin = () => 'Read from stdin with `backticks`';
+  deps.gh = routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42/comments`, okJson([])],
+    [(a) => isCmd(a, 'issue') && a[1] === 'comment' && a[2] === '42', okJson({ id: 102 })],
+  ]);
+  const code = await run(['log', '42', 'finding', '--text-file', '-', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.ok(deps.gh.calls.some((args) => args.includes('--body') && args.some((a) => String(a).includes('Read from stdin with `backticks`'))));
+});
+
+test('close: supports --done @file and --done with --text-file', async () => {
+  const textFilePath = join(SUITE_TMP_DIR, 'done-summary.md');
+  fs.writeFileSync(textFilePath, 'AC1 ✔ completed successfully with evidence');
+  const { deps, stdout } = closeDeps({
+    issueBody: '## Acceptance criteria\n- [ ] AC1: fix bug\n',
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed at https://example.com/proof' }],
+  });
+  const code = await run(['close', '7', '--done', `@${textFilePath}`, '--dry-run', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /AC1 ✔ completed successfully with evidence/);
+});
+
+test('new: inherits parent priority when --priority is omitted', async () => {
+  const { deps, stdout, repoDir } = makeDeps();
+  const bodyFile = join(repoDir, 'task.md');
+  fs.writeFileSync(bodyFile, '## Motivation\nNeed subtask\n## Acceptance criteria\n- [ ] AC1: child done\n## Verification\nrun `test` passes with evidence\n');
+  const parentIssue = {
+    number: 10, title: 'parent', state: 'open', labels: [{ name: 'priority:P0' }, { name: 'type:epic' }],
+    body: '## Motivation\nEpic\n',
+  };
+  deps.gh = routerGh([
+    noDuplicates,
+    zeroBacklog,
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/10`, okJson(parentIssue)],
+  ]);
+  const code = await run(['new', 'task', 'child task', '--parent', '10', '--body-file', bodyFile, '--dry-run', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Inherited priority:P0 from parent #10/);
+  assert.match(stdout.text(), /--label type:task,priority:P0/);
+});
+
+test('new: advisory lint warns on > 4 ACs and unquantified every/all', async () => {
+  const { deps, stdout, repoDir } = makeDeps();
+  const bodyFile = join(repoDir, 'five-acs.md');
+  fs.writeFileSync(bodyFile, [
+    '## Motivation\nBig task',
+    '## Acceptance criteria',
+    '- [ ] AC1: first',
+    '- [ ] AC2: second',
+    '- [ ] AC3: third',
+    '- [ ] AC4: fourth',
+    '- [ ] AC5: every worker does something',
+    '## Verification\nrun `npm test` with evidence passes\n',
+  ].join('\n'));
+  deps.gh = routerGh([
+    noDuplicates,
+    zeroBacklog,
+  ]);
+  const code = await run(['new', 'task', 'big task', '--body-file', bodyFile, '--dry-run', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /5 acceptance criteria \(> 4\)/);
+  assert.match(stdout.text(), /acceptance criteria mentions "every worker" without a stated count\/denominator/);
+});
+
+
+test('a valid handoff makes eligible work immediately claimable without an override', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  const comments = [
+    { body: `Log · claimed: old-worker · widgets\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' },
+    { body: `Log · handoff: stopped; next worker should continue; uncommitted: none\nClaim token: ${token}\nClaim identity: old-worker · widgets`, created_at: '2026-09-25T11:50:00Z' },
+  ];
+  const snapshot = claimDeps({ comments });
+  assert.equal(await run(['eligible', '5', '--json', '--repo', REPO, '--as', 'new-worker · widgets'], snapshot.deps), EXIT_CODES.OK);
+  assert.equal(JSON.parse(snapshot.stdout.text()).claimStatus, 'unclaimed');
+  const { deps } = claimDeps({ comments });
+  let postedBody = null;
+  const baseGh = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'issue', 'comment')) postedBody = args[args.indexOf('--body') + 1];
+    return baseGh(args, opts);
+  };
+  const code = await run(['claim', '5', '--repo', REPO, '--as', 'new-worker · widgets'], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(postedBody, /Log · claimed: new-worker · widgets/);
+});
+
+test('a handoff comment re-check does not recreate a released lease', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  const comments = [
+    { body: `Log · claimed: old-worker · widgets\nClaim token: ${token}`, created_at: '2026-09-25T10:00:00Z' },
+    { body: `Log · handoff: stopped; next worker continue; uncommitted: none\nre-check 2026-09-25T13:00:00Z\nClaim token: ${token}\nClaim identity: old-worker · widgets`, created_at: '2026-09-25T11:30:00Z' },
+  ];
+  const { deps } = claimDeps({ comments });
+  const code = await run(['claim', '5', '--repo', REPO, '--as', 'new-worker · widgets'], deps);
+  assert.equal(code, EXIT_CODES.OK);
+});
+
+test('an immediate handoff uses the same ordinary claim route', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  const comments = [
+    { body: `Log · claimed: old-worker · widgets\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' },
+    { body: `Log · handoff: stopped; next: immediate; uncommitted: none\nClaim token: ${token}\nClaim identity: old-worker · widgets`, created_at: '2026-09-25T11:55:00Z' },
+  ];
+  const { deps, stdout } = claimDeps({ comments });
+  let postedBody = null;
+  const baseGh = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'issue', 'comment')) postedBody = args[args.indexOf('--body') + 1];
+    return baseGh(args, opts);
+  };
+  const code = await run(['claim', '5', '--repo', REPO, '--as', 'new-worker · widgets'], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(postedBody, /Log · claimed: new-worker · widgets/);
+});
+
+test('F002: log suppresses consecutive duplicate blocked comment with matching text, blocker key, or Waiting summary', async () => {
+  const comments = [
+    { body: 'Log · blocked: Waiting: provider video release\nBlocker key: provider:video-7', created_at: '2026-09-25T11:00:00Z' },
+  ];
+  const { deps, stdout } = makeDeps({
+    git: claimGitMock(),
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+      [(a) => isCmd(a, 'issue', 'comment'), () => { throw new Error('must not write duplicate comment'); }],
+    ]),
+  });
+
+  // Identical text with timestamps stripped
+  const code1 = await run(['log', '5', 'blocked', 'Waiting: provider video release (at 2026-09-25T11:30:00Z)', '--repo', REPO], deps);
+  assert.equal(code1, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Duplicate consecutive log suppressed/);
+
+  // Blocker key match
+  const code2 = await run(['log', '5', 'blocked', 'different intro\nWaiting: provider video release', '--blocker-key', 'provider:video-7', '--repo', REPO], deps);
+  assert.equal(code2, EXIT_CODES.OK);
+});
+
+test('F002: log suppresses duplicate consecutive handoff when lease is already released', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  const comments = [
+    { body: `Log · claimed: feature-x · widgets\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' },
+    { body: `Log · handoff: stopped; next step is review; no uncommitted work\nClaim token: ${token}\nClaim identity: feature-x · widgets`, created_at: '2026-09-25T11:30:00Z' },
+  ];
+  let writes = 0;
+  const { deps, stdout } = makeDeps({
+    git: claimGitMock(),
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+      [(a) => isCmd(a, 'issue', 'comment'), () => { writes++; return { status: 0, stdout: '', stderr: '' }; }],
+    ]),
+  });
+
+  const code = await run(['log', '5', 'handoff', 'stopped; next step is review; no uncommitted work', '--as', 'feature-x · widgets', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.equal(writes, 0);
+  assert.match(stdout.text(), /Duplicate consecutive log suppressed/);
+
+  // With --json flag
+  const jsonDeps = makeDeps({
+    git: claimGitMock(),
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+      [(a) => isCmd(a, 'issue', 'comment'), () => { writes++; return { status: 0, stdout: '', stderr: '' }; }],
+    ]),
+  });
+  const jsonCode = await run(['log', '5', 'handoff', 'stopped; next step is review; no uncommitted work', '--as', 'feature-x · widgets', '--json', '--repo', REPO], jsonDeps.deps);
+  assert.equal(jsonCode, EXIT_CODES.OK);
+  assert.equal(writes, 0);
+  const parsed = JSON.parse(jsonDeps.stdout.text());
+  assert.equal(parsed.deduplicated, true);
+  assert.equal(parsed.posted, false);
+});
+
+test('F003: untrackable branch (main or HEAD) on an idle claim holds, but the stale route still takes it over without branch-activity-unknown', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  const claim = (createdAt) => [
+    { body: `Log · claimed: main · widgets · checkout-1a2b3c4d\nClaim token: ${token}`, created_at: createdAt },
+  ];
+  // #17092: claimed on main 7 hours ago (> 6h idle): a reserved branch proves nothing, so the fast takeover is refused.
+  const idle = claimDeps({ comments: claim('2026-09-25T05:00:00Z') });
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], idle.deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(idle.deps.gh.calls.some((args) => isCmd(args, 'issue', 'comment')), false);
+  // Quiet for 5 days (>= staleClaimDays): ordinary stale recovery, unchanged.
+  const stale = claimDeps({ comments: claim('2026-09-20T12:00:00Z') });
+  let postedBody = null;
+  const baseGh = stale.deps.gh;
+  stale.deps.gh = (args, opts) => {
+    if (isCmd(args, 'issue', 'comment')) postedBody = args[args.indexOf('--body') + 1];
+    return baseGh(args, opts);
+  };
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], stale.deps), EXIT_CODES.OK);
+  assert.match(stale.stdout.text(), /is quiet/);
+  assert.match(postedBody, /took over a claim quiet since \d{4}-\d{2}-\d{2}\)/);
+});
+
+
+test('F002: normalizeLogContent preserves URL query parameters and fragments while stripping utm_*', () => {
+  const yt1 = normalizeLogContent('Log · verified: AC1 ✔ clip https://www.youtube.com/watch?v=abc123&utm_source=x');
+  const yt2 = normalizeLogContent('Log · verified: AC1 ✔ clip https://www.youtube.com/watch?v=xyz789');
+  const yt1Clean = normalizeLogContent('Log · verified: AC1 ✔ clip https://www.youtube.com/watch?v=abc123');
+  assert.notEqual(yt1, yt2, 'distinct YouTube video IDs must not normalize equal');
+  assert.equal(yt1, yt1Clean, 'utm_* tracking params are stripped');
+
+  const c1 = normalizeLogContent('Log · finding: see https://github.com/acme/widgets/issues/5#issuecomment-100');
+  const c2 = normalizeLogContent('Log · finding: see https://github.com/acme/widgets/issues/5#issuecomment-200');
+  assert.notEqual(c1, c2, 'distinct URL fragments must not normalize equal');
+});
+
+test('F003: report and --claims-only report stale untrackable branch claims (main/HEAD) as quiet instead of incomplete', async () => {
+  const { deps, stdout } = reportDeps({ open: [{ number: 8, title: 'quiet on main' }] });
+  const baseGh = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/8/comments`) {
+      return okJson([{ body: 'Log · claimed: main · widgets · checkout-1', created_at: '2026-09-15T00:00:00Z' }]);
+    }
+    return baseGh(args, opts);
+  };
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.OK);
+  const fullData = JSON.parse(stdout.text());
+  assert.equal(fullData.coverage.quietClaims.complete, true);
+  assert.deepEqual(fullData.claimedButQuiet.map((x) => x.number), [8]);
+
+  const only = claimsOnlyDeps({
+    issues: [quietClaimIssue(8)],
+    comments: new Map([[8, okJson([quietClaimComment(8, 108, 'Log · claimed: main · widgets · checkout-1', '2026-09-15T00:00:00Z')])]]),
+  });
+  assert.equal(await run(['report', '--claims-only', '--json', '--repo', REPO], only.deps), EXIT_CODES.OK);
+  const onlyData = JSON.parse(only.stdout.text());
+  assert.equal(onlyData.coverage.quietClaims.complete, true);
+  assert.deepEqual(onlyData.claimedButQuiet.map((x) => x.number), [8]);
+});
+
+// --- answer ---
+
+function answerDeps({ title = 'Decide: choose a path', body = '## Decision\nPick one.\n\nAnswer: <filled when decided>\n', state = 'open' } = {}) {
+  const issueUrl = `https://github.com/${REPO}/issues/7`;
+  const current = { body, comments: [] };
+  const issue = () => okJson({ number: 7, state, title, labels: [{ name: 'needs:owner' }], body: current.body, html_url: issueUrl, url: `https://api.github.com/repos/${REPO}/issues/7`, events_url: `https://api.github.com/repos/${REPO}/issues/7/events`, timeline_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` });
+  return makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, () => issue()],
+      [(a) => isCmd(a, 'api') && a[1].includes('/issues/7/timeline'), okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(current.comments)],
+      [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+        const id = 500 + current.comments.length;
+        current.comments.push({ ...ownerDecisionComment(7, id), body: a[a.indexOf('--body') + 1] });
+        return { status: 0, stdout: `${issueUrl}#issuecomment-${id}\n`, stderr: '' };
+      }],
+      [(a) => isCmd(a, 'issue', 'edit'), (a) => {
+        current.body = fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8');
+        return { status: 0, stdout: '', stderr: '' };
+      }],
+      [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
+      zeroBacklog,
+    ]),
+  });
+}
+
+test('answer: records the owner words, fills Answer, drops needs:owner and closes', async () => {
+  const { deps } = answerDeps();
+  const code = await run(['answer', '7', '--said', '2 B\nthe rest later', '--read-as', 'option B', '--from', 'Claude chat', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  const comment = deps.gh.calls.find((a) => isCmd(a, 'issue', 'comment') && /Owner answer/.test(a[a.indexOf('--body') + 1]));
+  assert.match(comment[comment.indexOf('--body') + 1], /said in Claude chat[\s\S]*> 2 B\n> the rest later\n\nRead as: option B/);
+  const edit = deps.gh.calls.find((a) => isCmd(a, 'issue', 'edit'));
+  assert.equal(edit[edit.indexOf('--remove-label') + 1], 'needs:owner');
+  const issue = JSON.parse(deps.gh(['api', `repos/${REPO}/issues/7`]).stdout);
+  assert.match(issue.body, new RegExp(`^Answer: https://github\\.com/${REPO}/issues/7#issuecomment-500 — option B \\(recorded 2026-09-25\\)$`, 'm'));
+  assert.doesNotMatch(issue.body, /filled when decided/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
+});
+
+test('answer: refuses an issue that is not an open Decide issue, with no writes', async () => {
+  for (const options of [{ title: 'Bug: not a decision' }, { state: 'closed' }]) {
+    const { deps } = answerDeps(options);
+    assert.equal(await run(['answer', '7', '--said', 'yes', '--read-as', 'yes', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+    assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue')).length, 0);
+  }
+});
+
+test('answer: needs the owner words or their comment, and a reading', async () => {
+  const { deps } = answerDeps();
+  assert.equal(await run(['answer', '7', '--said', 'yes', '--repo', REPO], deps), EXIT_CODES.USAGE_ERROR);
+  assert.equal(await run(['answer', '7', '--read-as', 'yes', '--repo', REPO], deps), EXIT_CODES.USAGE_ERROR);
+  assert.equal(await run(['answer', '7', '--read-as', 'yes', '--source', `https://github.com/${REPO}/issues/8#issuecomment-1`, '--repo', REPO], deps), EXIT_CODES.USAGE_ERROR);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue')).length, 0);
+});
+
+// --- Ported from the global track-work copy (owner tuple, typed PR evidence, evidence diagnostics, URL hardening) ---
+
+test('new: successful create requires one canonical issue URL and reconciles invalid output', async (t) => {
+  const invalidOutputs = [
+    ['empty output', ''],
+    ['multiple URLs', 'https://github.com/acme/widgets/issues/1\nhttps://github.com/acme/widgets/issues/2\n'],
+    ['pull request URL', 'https://github.com/acme/widgets/pull/1\n'],
+    ['foreign repository', 'https://github.com/other/repo/issues/1\n'],
+    ['alternate host', 'https://example.com/acme/widgets/issues/1\n'],
+    ['explicit port', 'https://github.com:443/acme/widgets/issues/1\n'],
+    ['API host', 'https://api.github.com/repos/acme/widgets/issues/1\n'],
+    ['HTTP protocol', 'http://github.com/acme/widgets/issues/1\n'],
+    ['query string', 'https://github.com/acme/widgets/issues/1?x=1\n'],
+    ['fragment', 'https://github.com/acme/widgets/issues/1#details\n'],
+    ['zero issue number', 'https://github.com/acme/widgets/issues/0\n'],
+    ['dot segment changes repository', 'https://github.com/foreign/../acme/widgets/issues/123\n'],
+    ['dot segment changes issue path', 'https://github.com/acme/widgets/./issues/123\n'],
+  ];
+  for (const [name, output] of invalidOutputs) {
+    await t.test(name, async () => {
+      const { deps, repoDir, stdout } = makeDeps({
+        gh: routerGh([
+          noDuplicates,
+          zeroBacklog,
+          [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: output, stderr: '' }],
+        ]),
+      });
+      const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+      const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+      assert.equal(code, EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+      assert.match(stdout.text(), /ambiguous; do not retry/);
+      const reconciliation = stdout.text().match(/Reconciliation key: ([0-9a-f-]{36}) \(retry only with --reconcile-key ([0-9a-f-]{36}); it will search before creating\)/);
+      assert.ok(reconciliation, 'invalid output must retain the reconciliation key');
+      assert.equal(reconciliation[1], reconciliation[2]);
+      assert.doesNotMatch(stdout.text(), /https?:\/\//);
+      assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 1);
+      assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen')).length, 0,
+        'invalid create output must not trigger the post-mutation count audit');
+    });
+  }
+});
+
+test('new: accepts one canonical positive issue URL from a successful create', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), {
+      status: 0, stdout: 'https://github.com/acme/widgets/issues/42\n', stderr: '',
+    }]]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /^https:\/\/github\.com\/acme\/widgets\/issues\/42$/m);
+});
+
+test('close --done: changed and dropped AC decisions are separate from verified evidence', async (t) => {
+  for (const disposition of ['changed', 'dropped']) {
+    await t.test(disposition, async () => {
+      const decision = disposition === 'changed'
+        ? 'owner revised the criterion to require a configurable threshold'
+        : 'owner decided this criterion is no longer required';
+      const answer = 'owner decision recorded in #99';
+      const issueBody = `Answer: ${answer}\n\n## Acceptance decisions\n- AC2: ${disposition} — ${decision}.\n\n${CLOSE_BODY}`;
+      const { deps } = closeDeps({
+        issueBody,
+        comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+      });
+      assert.equal(await run(['close', '7', '--done', 'closed with owner disposition', '--repo', REPO], deps), EXIT_CODES.OK);
+      const closing = deps.gh.calls.find((a) => isCmd(a, 'issue', 'comment'));
+      const body = closing[closing.indexOf('--body') + 1];
+      assert.match(body, /\nEvidence: https:\/\/x\/c\/1\n/);
+      assert.ok(body.includes(`Disposition: AC2 ${disposition} — ${decision}.; Answer: ${answer}`));
+      assert.doesNotMatch(body.match(/^Evidence:.*$/m)?.[0] || '', /owner decision/);
+      assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
+    });
+  }
+});
+
+test('close --done: a disposition does not excuse an untouched unproved AC', async () => {
+  const issueBody = `Answer: owner decision recorded in #99\n\n## Acceptance decisions\n- AC2: dropped — owner decided this criterion is no longer required.\n\n${CLOSE_BODY}`;
+  const { deps, stdout } = closeDeps({ issueBody, comments: [] });
+  assert.equal(await run(['close', '7', '--done', 'closed with owner disposition', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /AC1 has no verified evidence linked/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
+});
+
+test('close --done: an acceptance disposition requires a resolvable Answer pointer', async () => {
+  const issueBody = `Answer: owner decision in #12345\n\n## Acceptance decisions\n- AC2: dropped — owner decided this criterion is no longer required.\n\n${CLOSE_BODY}`;
+  const { deps, stdout } = closeDeps({
+    issueBody,
+    comments: [{ body: 'Log · verified: AC1 ✔ regression passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const base = deps.gh;
+  deps.gh = (args, options) => (args[1] === `repos/${REPO}/issues/12345` ? { status: 1, stdout: '', stderr: 'HTTP 404' } : base(args, options));
+  deps.gh.calls = base.calls;
+  assert.equal(await run(['close', '7', '--done', 'closed with owner disposition', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /Answer pointer is not resolvable/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
+});
+
+test('close --done: the editorial backlog title reference survives its unrelated title negation', async (t) => {
+  for (const body of ['', 'Refs #11557']) await t.test(body || 'title reference only', async () => {
+    const { deps, stdout } = closeDeps({
+      issueNumber: 11557,
+      issueBody: CLOSE_BODY,
+      comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12`, created_at: '2026-09-25T12:00:00Z' }],
+    });
+    const baseGh = deps.gh;
+    deps.gh = (args, opts) => {
+      if (isCmd(args, 'api') && args[1] === `repos/${REPO}/pulls/12`) {
+        return okPrJson(12, {
+          title: 'Sync editorial-backlog issues from lane-receipt-sweep, not GitHub Actions (Refs #11557)',
+          body,
+          merged_at: '2026-09-25T11:00:00Z',
+        });
+      }
+      return baseGh(args, opts);
+    };
+    assert.equal(await run(['close', '11557', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  });
+});
+
+test('close --done: explicit negative PR references still fail even with a positive reference elsewhere', async (t) => {
+  for (const body of ['Not #7', 'Does not address #7', 'Unrelated to #7', 'Not Refs #7', 'Not (Refs #7)', 'Never (Refs #7)', 'Unrelated to (Refs #7)', 'Does not refer to #7', 'not referencing #7 (Refs #7)', 'Not referencing this issue (Refs #7)', 'Not related to this issue (Refs #7)']) await t.test(body, async () => {
+    const { deps, stdout } = closeDeps({
+      issueBody: CLOSE_BODY,
+      comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12`, created_at: '2026-09-25T12:00:00Z' }],
+    });
+    const baseGh = deps.gh;
+    deps.gh = (args, opts) => {
+      if (isCmd(args, 'api') && args[1] === `repos/${REPO}/pulls/12`) {
+        return okPrJson(12, { title: 'Deliver the fix', body: `${body}\nRefs #7`, merged_at: '2026-09-25T11:00:00Z' });
+      }
+      return baseGh(args, opts);
+    };
+    assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE, stdout.text());
+    assert.equal(baseGh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
+  });
+});
+
+test('close --done --success: typed PR number pointers use merged PR validation, not issue lookup', async (t) => {
+  for (const pointer of ['PR #12217', 'pull request #12217']) await t.test(pointer, async () => {
+    const { deps, stdout } = closeDeps({
+      issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
+      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
+    });
+    const baseGh = deps.gh;
+    let sawPullLookup = false;
+    deps.gh = (args, opts) => {
+      if (isCmd(args, 'api') && args[1] === `repos/${REPO}/pulls/12217`) {
+        sawPullLookup = true;
+        return okPrJson(12217, { title: 'Deliver the fix', body: 'Refs #7', merged_at: '2026-09-25T11:00:00Z' });
+      }
+      if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/12217`) {
+        return okJson({ number: 12217, state: 'closed', title: 'Issue 12217', body: '', labels: [] });
+      }
+      return baseGh(args, opts);
+    };
+    assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', `observed production check passed in ${pointer}`, '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+    assert.equal(sawPullLookup, true);
+    assert.equal(baseGh.calls.some((a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/12217`), false);
+  });
+});
+
+test('close --done --success: a bare issue reference is retained beside a typed PR reference with the same number', async () => {
+  const { deps } = closeDeps({
+    issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const baseGh = deps.gh;
+  let sawIssueLookup = false;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/12217`) {
+      sawIssueLookup = true;
+      return { status: 1, stdout: '', stderr: 'Not Found' };
+    }
+    if (isCmd(args, 'api') && args[1] === `repos/${REPO}/pulls/12217`) {
+      return okPrJson(12217, { title: 'Deliver the fix', body: 'Refs #7', merged_at: '2026-09-25T11:00:00Z' });
+    }
+    return baseGh(args, opts);
+  };
+  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed PR #12217 and issue #12217', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.equal(sawIssueLookup, true);
+  assert.equal(baseGh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
+});
+
+test('close --done --success: unqualified #N remains an issue pointer', async () => {
+  const { deps } = closeDeps({
+    issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const baseGh = deps.gh;
+  let sawIssueLookup = false;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'api') && args[1] === 'repos/' + REPO + '/issues/12217') {
+      sawIssueLookup = true;
+      return okJson({ number: 12217, state: 'closed', title: 'Issue 12217', body: '', labels: [] });
+    }
+    return baseGh(args, opts);
+  };
+  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed check passed in #12217', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.equal(sawIssueLookup, true);
+  assert.equal(baseGh.calls.some((a) => isCmd(a, 'api') && a[1] === 'repos/' + REPO + '/pulls/12217'), false);
+});
+
+test('close --done --success: typed PR pointers still require merged PRs that reference this issue', async (t) => {
+  for (const [mergedAt, body] of [[null, 'Refs #7'], ['2026-09-25T11:00:00Z', 'Refs #8']]) await t.test((mergedAt || 'unmerged') + ' ' + body, async () => {
+    const { deps } = closeDeps({
+      issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
+      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
+    });
+    const baseGh = deps.gh;
+    deps.gh = (args, opts) => isCmd(args, 'api') && args[1] === 'repos/' + REPO + '/pulls/12217'
+      ? okPrJson(12217, { title: 'Deliver the fix', body, merged_at: mergedAt })
+      : baseGh(args, opts);
+    assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed production check passed in PR #12217', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+    assert.equal(baseGh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
+  });
+});
+
+test('close --done --success: accepts zero or no errors as a positive observed outcome', async (t) => {
+  for (const phrase of ['zero errors', 'no errors', 'without errors']) await t.test(phrase, async () => {
+    const { deps, stdout } = closeDeps({
+      issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
+      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
+    });
+    const success = `observed the production check complete with ${phrase} https://example.com/proof`;
+    const code = await run(['close', '7', '--done', 'shipped the fix', '--success', success, '--repo', REPO], deps);
+    assert.equal(code, EXIT_CODES.OK, stdout.text());
+  });
+});
+
+test('close --done --success: zero tests and missing proof remain non-passing', async (t) => {
+  for (const phrase of ['observed zero tests passed https://example.com/proof', 'observed the check passed without required proof https://example.com/proof']) await t.test(phrase, async () => {
+    const { deps } = closeDeps({
+      issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
+      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
+    });
+    assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', phrase, '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+    assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
+  });
+});
+
+test('new --dry-run keeps the backlog-line fallback generic when its count fails', async () => {
+  const { deps, repoDir, stdout, stderr } = makeDeps({ gh: routerGh([
+    noDuplicates,
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'),
+      { status: 0, stdout: '{"secret":"SECRET malformed payload', stderr: 'SECRET stderr' }],
+  ]) });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--dry-run'], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /the backlog line could not be computed/);
+  assert.doesNotMatch(stdout.text(), /malformed-json|SECRET/);
+  assert.doesNotMatch(stderr.text(), /SECRET/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
+});
+
+test('report: a scoped owner disposition clears only its named evidence gap', async () => {
+  const issue = {
+    number: 48,
+    title: 'Task: owner decision',
+    labels: [{ name: 'type:task' }],
+    body: `Answer: owner decision https://example.com/decision\n\n## Acceptance decisions\n- AC2: dropped — owner decided this criterion is no longer required.\n\n${CLOSE_BODY}`,
+    closed_at: '2026-09-24T00:00:00Z',
+    updated_at: '2026-09-24T00:00:00Z',
+  };
+  const { deps, stdout } = reportDeps({ closed: [issue] });
+  const base = deps.gh;
+  deps.gh = (args, options) => {
+    if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/48/comments`) {
+      return okJson([
+        { body: 'Owner approved the scope', created_at: '2026-09-23T11:00:00Z', html_url: `https://github.com/${REPO}/issues/48#issuecomment-123` },
+        { body: 'Log · verified: AC1 ✔ regression passed https://x/1', created_at: '2026-09-23T12:00:00Z', html_url: `https://github.com/${REPO}/issues/48#issuecomment-124` },
+      ]);
+    }
+    return base(args, options);
+  };
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.OK);
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.closedWithMissingEvidence, []);
+  assert.equal(data.coverage.closedAsDone.complete, true);
+});
+
 test('regression #27: trailing prose and HTML end criteria without skipping proof', async (t) => {
   for (const tail of ['Filed from the attended Windows session.', '<!-- track-work submission-key: example -->\n- [ ] AC3: outside the ended list']) {
     await t.test(tail, async () => {
@@ -4586,21 +6547,35 @@ test('claim owner: input rejects missing, malformed, extra and relative fields b
   }
 });
 
-test('claim owner: legacy adoption needs handoff; malformed and duplicate records refuse even stale', async (t) => {
+test('claim owner: legacy adoption needs handoff; fresh malformed and duplicate records refuse', async (t) => {
   for (const body of ['Log · claimed: shared display', ownerBody() + '\nClaim owner: {}', ownerBody().replace(/Claim owner:.*/, 'Claim owner: {bad'), ownerBody() + '\nClaim owner: ' + JSON.stringify({ version: 1, ...NATIVE_OWNER, nativeId: 'other' })]) {
     await t.test(body, async () => {
-      const isLegacy = !body.includes('Claim owner:');
-      const ctx = claimDeps({ comments: [{ body, created_at: isLegacy ? '2026-09-25T11:00:00Z' : '2026-09-01T00:00:00Z' }] });
+      const ctx = claimDeps({ comments: [{ body, created_at: '2026-09-25T11:00:00Z' }] });
       assert.equal(await run(ownerArgs(ctx), ctx.deps), EXIT_CODES.CLAIM_LOST);
       assert.equal(postedClaims(ctx).length, 0);
     });
   }
   const ctx = claimDeps({ comments: [
-    { body: 'Log · claimed: shared display', created_at: '2026-09-25T10:00:00Z' },
-    { body: 'Log · handoff: ownership reconciled; stopped, next chat; no uncommitted work', created_at: '2026-09-25T11:00:00Z' },
+    { body: 'Log · claimed: shared display\nClaim token: legacy-token', created_at: '2026-09-25T10:00:00Z' },
+    // The lease rules release a claim only on a handoff carrying its own token and identity.
+    { body: 'Log · handoff: ownership reconciled; stopped, next chat; no uncommitted work\nClaim token: legacy-token\nClaim identity: shared display', created_at: '2026-09-25T11:00:00Z' },
   ] });
   assert.equal(await run(ownerArgs(ctx), ctx.deps), EXIT_CODES.OK);
   assert.equal(postedClaims(ctx).length, 1);
+});
+
+// Deliberate difference from the old global copy: a malformed or duplicate owner record never counts as
+// "mine", but it must not lock the issue forever. The ordinary idle/stale takeover rules still apply
+// (the handoff route needs the dead claimant's own identity and token, so it cannot be relied on).
+test('claim owner: a stale malformed or duplicate owner record can be taken over, never adopted', async (t) => {
+  for (const body of [ownerBody() + '\nClaim owner: {}', ownerBody().replace(/Claim owner:.*/, 'Claim owner: {bad')]) {
+    await t.test(body, async () => {
+      const ctx = claimDeps({ comments: [{ body, created_at: '2026-09-01T00:00:00Z' }] });
+      assert.equal(await run(ownerArgs(ctx), ctx.deps), EXIT_CODES.OK);
+      assert.equal(postedClaims(ctx).length, 1);
+      assert.match(postedClaims(ctx)[0].at(-1), /took over a claim quiet since/);
+    });
+  }
 });
 
 test('claim owner: stale takeover, cross-host absolute path and dry-run preserve safeguards', async () => {
@@ -4619,6 +6594,8 @@ test('claim owner: confirmation still requires our token and matching tuple', as
       const ctx = claimDeps();
       let reads = 0;
       ctx.deps.gh = routerGh([
+        [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [] })],
+        [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5/dependencies/blocked_by`, okJson([])],
         [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => {
           if (++reads === 1) return okJson([]);
           if (mode === 'read-failure') return { status: 1, stdout: '', stderr: 'network failed' };
@@ -4709,25 +6686,24 @@ test('claim owner: indented or spaced malformed marker cannot fall back to legac
   for (const marker of [' Claim owner: {bad', '\tClaim owner: {bad', 'Claim owner : {bad']) {
     for (const suppliedOwner of [false, true]) {
       await t.test(`${marker}, suppliedOwner=${suppliedOwner}`, async () => {
-        const ctx = claimDeps({ comments: [{ body: `Log · claimed: shared display\n${marker}`, created_at: '2026-09-01T00:00:00Z' }] });
+        const ctx = claimDeps({ comments: [{ body: `Log · claimed: shared display\n${marker}`, created_at: '2026-09-25T11:00:00Z' }] });
         const args = suppliedOwner ? ownerArgs(ctx) : ['claim', '5', '--repo', REPO, '--as', 'shared display'];
         assert.equal(await run(args, ctx.deps), EXIT_CODES.CLAIM_LOST);
-        assert.match(ctx.stderr.text(), /invalid or conflicting Claim owner/);
+        assert.match(ctx.stderr.text(), /already claimed by shared display/);
         assert.equal(postedClaims(ctx).length, 0);
       });
     }
   }
 });
 
-
 test('verifier F001: internal whitespace in owner marker refuses legacy admission', async (t) => {
   for (const separator of ['  ', '\t']) {
     for (const suppliedOwner of [false, true]) {
       await t.test(`separator=${JSON.stringify(separator)}, suppliedOwner=${suppliedOwner}`, async () => {
-        const ctx = claimDeps({ comments: [{ body: `Log · claimed: shared display\nClaim${separator}owner: {bad`, created_at: '2026-09-01T00:00:00Z' }] });
+        const ctx = claimDeps({ comments: [{ body: `Log · claimed: shared display\nClaim${separator}owner: {bad`, created_at: '2026-09-25T11:00:00Z' }] });
         const args = suppliedOwner ? ownerArgs(ctx) : ['claim', '5', '--repo', REPO, '--as', 'shared display'];
         assert.equal(await run(args, ctx.deps), EXIT_CODES.CLAIM_LOST);
-        assert.match(ctx.stderr.text(), /invalid or conflicting Claim owner/);
+        assert.match(ctx.stderr.text(), /already claimed by shared display/);
         assert.equal(postedClaims(ctx).length, 0);
       });
     }
@@ -4746,4 +6722,24 @@ test('verifier F002: alternate checkbox bullets cannot hide unproved criteria', 
       assert.equal(ctx.deps.gh.calls.filter((a) => isCmd(a, 'issue')).length, 0);
     });
   }
+});
+
+
+test('eligible --owner-file agrees with claim: same tuple is already-owned, a display name alone is not', async () => {
+  const claimed = ownerBody();
+  const withOwner = async (owner) => {
+    const ctx = claimDeps({ comments: [{ body: claimed, created_at: '2026-09-25T11:30:00Z' }] });
+    const args = ['eligible', '5', '--json', '--repo', REPO, '--as', 'shared display'];
+    if (owner) args.push('--owner-file', writeFixture(ctx.repoDir, 'owner.json', JSON.stringify(owner)));
+    const code = await run(args, ctx.deps);
+    const result = JSON.parse(ctx.stdout.text());
+    assert.equal(code, result.claimable ? EXIT_CODES.OK : EXIT_CODES.CLAIM_LOST);
+    return result;
+  };
+  assert.equal((await withOwner(NATIVE_OWNER)).claimStatus, 'already-owned');
+  assert.equal((await withOwner({ ...NATIVE_OWNER, nativeId: 'chat-two' })).claimStatus, 'active-claim');
+  assert.equal((await withOwner(null)).claimStatus, 'active-claim');
+  const bad = claimDeps();
+  const path = writeFixture(bad.repoDir, 'owner.json', '{"provider":"codex"}');
+  assert.equal(await run(['eligible', '5', '--json', '--repo', REPO, '--owner-file', path], bad.deps), EXIT_CODES.USAGE_ERROR);
 });

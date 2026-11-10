@@ -14,12 +14,14 @@ An issue holds the current objective, acceptance criteria, ownership and unresol
 hold implementation scope, review discussion, check results and merge history. Deployment and runtime
 records hold production facts. Link these records instead of copying the entire specification.
 
-Apply the [entrypoint's issue-routing rule](../SKILL.md#choose-the-record), including repository-specific
-routes. An existing issue-free PR may be the complete record for its one bounded outcome: explain the
-objective, scope, verification, and remaining work. If neither an issue nor a PR exists, create one
-short issue before implementation unless the repository explicitly names another pre-edit record. Do
-not create an issue for every later PR, branch, or session, or solely to satisfy a PR template. If
-investigation reveals independently owned follow-up work, route it through the issue rules.
+Apply the [entrypoint's announce-then-proceed rule](../SKILL.md#choose-the-record). An existing PR
+can be the complete record for bounded work, including across sessions: record the objective, scope,
+executor, approach, progress, next action and verification without duplicating a linked issue or claim.
+Announce ownership with a compact PR comment/body update, then proceed; there is no helper PR-claim
+command and no extra approval or clock wait. Fresh work without a shared record starts with a short
+issue, not a placeholder commit or PR. Keep independently owned follow-up work in an issue.
+A PR announcement coordinates work; it neither releases another writer nor proves they stopped.
+Continuation still follows the repository's existing handoff and checkout-ownership procedure.
 
 One issue may take several PRs; one focused PR may address several closely related issues. Identify
 which criteria or slice each PR covers and what remains. Split by independently reviewable purpose,
@@ -32,7 +34,7 @@ ratio. This follows [Google's guidance on small changes](https://google.github.i
 | Several PRs cover one issue | Slice/criteria, other PR links when useful, remaining work | Keep open until required coverage and proof are complete |
 | One PR addresses several issues | Scope and closing condition for each issue | Evaluate each issue separately |
 | Stacked/dependent PRs | Base branch, prerequisite PR and merge order | An intermediate merge alone does not establish final integration |
-| Existing standalone PR without an issue | Objective, scope, working note and evidence | No issue needed for this bounded outcome |
+| Existing PR covers bounded work | Standalone objective, executor, scope, progress and evidence | Reuse the PR; a new session alone needs no issue |
 
 ## Describe the PR
 
@@ -45,20 +47,9 @@ Scale the record to the change and reuse the repository's template. Give a cold 
   revision/environment. Identify pending or unavailable proof explicitly.
 - Material risks and rollout/recovery considerations when they affect this change.
 
-For a PR-backed first edit, follow the entrypoint's [announcement rule](../SKILL.md#announce-before-editing).
-Put the implementation slice, approach and next action in the PR's `Working` note. If a linked issue
-claim identifies executor details, omit only those exact identity fields from the PR note; include any
-missing provider/session/host details when exposed. Without a linked claim, include the executor identity
-in the PR note. Name an accountable owner only when different from the executor. The helper has no PR
-claim command. Re-read the PR body immediately before editing and preserve concurrent changes; if another
-writer owns the same slice, follow the existing conflict route rather than opening a duplicate issue or PR.
-GitHub timestamps the PR update; do not invent a timestamp. A `Working` note is coordination, not a
-release or proof that a previous writer has stopped. PR-only continuation still follows the repository's
-existing delivery, handoff, and checkout-ownership rules before writing; do not infer ownership from the note.
-
-Keep the title and description about the final implementation as scope changes. When the PR is the
-canonical record for the whole bounded outcome, keep its acceptance requirements there; otherwise put
-new requirements in the issue criteria or a linked issue. PR discussion must not become their only home.
+Keep the title and description about the final implementation as scope changes. New requirements
+belong in the issue criteria, or the current PR body when the PR is the complete work record;
+independently owned work gets a linked issue. Discussion must not be their only home.
 Explain what changed and why, following [Google's description guidance](https://google.github.io/eng-practices/review/developer/cl-descriptions.html).
 Do not add empty ceremony to a typo PR or paste logs that belong in retained check artifacts.
 
