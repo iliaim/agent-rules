@@ -207,7 +207,7 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
   `log`, handoff and `eligible` match from any checkout. A label has no checkout-branch metadata: its claim is never
   looked up as a git branch and cannot be taken over at the 6-hour idle mark, only after `staleClaimDays` or by handoff. The label does not prove a session or checkout. A handoff releases only its matching active claim
   token, and unrelated comments do not renew activity. Before handing off, inspect the latest claim and handoff comments and
-  prove from the lifecycle owner/active marker that the checkout named by the default claim identity
+  prove from the host's session or worker-lifecycle record that the checkout named by the default claim identity
   has stopped and is not still working. If a claim used `--as` or its checkout cannot be identified,
   do not infer ownership from a matching session label: use the normal quiet-claim takeover route.
   A new session starts a new worktree and takes the work over through the issue, by claim takeover or

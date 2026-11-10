@@ -1295,9 +1295,9 @@ test('claim: ordinary quiet-stale recovery still takes over a --as label, a rese
   }
 });
 
-// AGENTS.md rule 1: every refusal names an achievable exit. A held idle claim whose claimant session is proven stopped
+// Every refusal names an achievable exit. A held idle claim whose claimant session is proven stopped
 // is released by `log N handoff ... --as "<claim identity>" --claim-token "<token>"` (token from `lease N --json`),
-// the same exact-identity-and-token route exit-worker's release-claims.py uses. Both holds must name it, and it must work.
+// the same exact-identity-and-token route a worker-exit wrapper uses. Both holds must name it, and it must work.
 test('claim: both idle holds name the handoff route, and a third party releases the claim only with its identity and token', async () => {
   for (const [claimant, quoted, commits] of [
     ['fightcard-a-worker-b', 'fightcard-a-worker-b', () => NOT_FOUND],

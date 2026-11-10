@@ -2409,7 +2409,7 @@ function cmdOwner(args, flags, deps) {
 }
 
 // The exit for a held claim whose claimant session is proven stopped: the same exact identity-and-token handoff
-// that tools/orchestration/release-claims.py issues for a worker exit-worker.sh stopped.
+// that a worker-exit wrapper issues for a worker it stopped.
 function claimReleaseRoute(n, identity) {
   return `if the claimant's session is proven stopped, an orchestrator releases it: read the token with \`lease ${n} --json\`, then run \`${shJoin(['log', n, 'handoff', 'stopped; next: ...; uncommitted: ...', '--as', identity, '--claim-token', '<token>'])}\``;
 }

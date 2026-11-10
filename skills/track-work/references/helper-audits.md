@@ -15,8 +15,8 @@ an ambiguous mutation or closure audit.
   proof: the claimant's identity must be the default `<branch> · <checkout> · checkout-<hash>` form on
   a non-reserved branch, and GitHub must answer that the branch has no recent commit. A `--as` label,
   a never-pushed branch (404) or any failed lookup holds the claim until the stale window instead, and
-  `claim` then exits 4 naming the exit. The exit for a claimant whose session is proven stopped (the
-  lifecycle owner/active marker, or `exit-worker.sh` for a registered worker, which hands off by itself):
+  `claim` then exits 4 naming the exit. The exit for a claimant whose session is proven stopped (proven
+  from the host's session or worker-lifecycle record, or a worker wrapper that hands off by itself):
   read `lease N --json`, then `log N handoff "stopped; next: ...; uncommitted: ..." --as "<identity>"
   --claim-token "<token>"`, and claim normally. The helper writes the takeover note in the claim
   comment itself, and re-reads comments after posting. If that final read names a
