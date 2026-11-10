@@ -6965,3 +6965,21 @@ test('claims --within-hours rejects non-positive or non-numeric values and repor
   await run(['report', '--claims-only', '--json', '--repo', REPO], deps);
   assert.doesNotMatch(decodeURIComponent(String(calls.find((a) => String(a[1]).startsWith('search/issues?q='))[1])), /updated:/);
 });
+
+test('claims --within-hours: boundaries, fractional label, scope on a failed search, text warning, no gh call on usage error', async () => {
+  for (const [value, ok] of [['8760', true], ['8761', false], ['0.5', true], ['.5', false], ['5.', false]]) {
+    const { deps, calls } = claimsScenario([]);
+    const code = await run(['claims', '--within-hours', value, '--repo', REPO], deps);
+    assert.equal(code === EXIT_CODES.OK, ok, value);
+    if (!ok) { assert.equal(code, EXIT_CODES.USAGE_ERROR, value); assert.equal(calls.length, 0, value); }
+  }
+  const half = claimsScenario([]);
+  await run(['claims', '--json', '--within-hours', '0.5', '--repo', REPO], half.deps);
+  assert.equal(JSON.parse(half.stdout.text()).coverage.scope, 'updated-within-0.5h');
+  const text = claimsScenario([]);
+  await run(['claims', '--within-hours', '6', '--repo', REPO], text.deps);
+  assert.match(text.stdout.text(), /NOT listed/);
+  const failed = claimsOnlyDeps({ searchResult: { status: 1, stdout: '', stderr: 'boom' } });
+  await run(['claims', '--json', '--within-hours', '6', '--repo', REPO], failed.deps);
+  assert.equal(JSON.parse(failed.stdout.text()).coverage.scope, 'updated-within-6h');
+});

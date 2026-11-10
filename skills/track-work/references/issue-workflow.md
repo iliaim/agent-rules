@@ -206,8 +206,8 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
   It looks at the same issues as the quiet-claim audit (open issues except the pinned report issue and
   automation-prefixed ones). Cost: one search plus one comments call per candidate (an open issue that has ever carried a claim comment) and no
   per-issue state or branch call. `--within-hours N` adds `updated:>=` to that one search so only issues touched in the
-  last N hours are read; `coverage.scope` says `all-open` or `updated-within-Nh`. The narrowed list never misses a claim
-  with activity inside the window (a claim comment bumps the issue's update time) but cannot show older, quiet claims. A failed read
+  last N hours are read; `coverage.scope` says `all-open` or `updated-within-Nh`. The narrowed list does not miss a claim
+  with activity inside the window (a claim comment bumps the issue's update time; give or take clock skew and search-index lag) but cannot show older, quiet claims, and `complete` then means complete within that scope. A failed read
   exits 6 with `coverage.complete: false` and the failing issues in `failedCandidates`, never as "no claim".
 - **Keep delivery ownership durable:** the executor is accountable unless a different delivery owner
   is needed. When it differs or transfers, use `owner N --owner NAME --next ACTION --acknowledged RECEIPT`
