@@ -36,8 +36,8 @@ import * as os from 'node:os';
 import { join, dirname, basename, parse as parsePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_IDLE_LEASE_MS, evaluateIssueEligibility, evaluateLeaseAge, parseWaitRecord } from './eligibility.mjs';
-import { activeClaimStatus, isOwnClaim, validClaimOwner } from './lease.mjs';
-export { activeClaimStatus, claimOwnerFromBody, isOwnClaim, sameClaimOwner, validClaimOwner } from './lease.mjs';
+import { activeClaimStatus, CLAIM_FIELD_NAMES, isOwnClaim, validClaimOwner } from './lease.mjs';
+export { activeClaimStatus, claimFieldsFromBody, claimOwnerFromBody, isOwnClaim, sameClaimOwner, validClaimOwner } from './lease.mjs';
 
 // --- Constants ---
 
@@ -97,6 +97,7 @@ const CLOSED_STATE_REASONS = new Set([null, 'completed', 'not_planned', 'duplica
 const VALUE_FLAGS = new Set([
   '--parent', '--blocked-by', '--priority', '--body-file', '--repo',
   '--done', '--deferred-to', '--why', '--duplicate-of', '--as', '--success', '--reconcile-key', '--claim-token', '--owner-file',
+  '--provider', '--host', '--session', '--orchestrator',
   '--owner', '--next', '--acknowledged',
   '--since', '--text-file', '--blocker-key',
   '--said', '--read-as', '--from', '--source',
@@ -1837,6 +1838,7 @@ function cmdLease(args, flags, deps) {
     identity: active.identity,
     token: active.token,
     lastActivityAt: Number.isFinite(active.lastActivityAt) ? new Date(active.lastActivityAt).toISOString() : null,
+    ...(Object.keys(active.fields || {}).length ? { fields: active.fields } : {}),
   } : null }));
   return EXIT_CODES.OK;
 }
@@ -2414,6 +2416,27 @@ function claimReleaseRoute(n, identity) {
   return `if the claimant's session is proven stopped, an orchestrator releases it: read the token with \`lease ${n} --json\`, then run \`${shJoin(['log', n, 'handoff', 'stopped; next: ...; uncommitted: ...', '--as', identity, '--claim-token', '<token>'])}\``;
 }
 
+// Optional informational claim fields: flag first, then TRACK_WORK_<NAME>. Returns null after a usage error.
+function readClaimFields(flags, deps) {
+  const env = deps.env || process.env;
+  const fields = {};
+  for (const name of CLAIM_FIELD_NAMES) {
+    const fromFlag = flags[name];
+    const envName = `TRACK_WORK_${name.toUpperCase()}`;
+    const raw = fromFlag !== undefined ? fromFlag : env[envName];
+    if (raw === undefined || raw === '') continue;
+    const label = fromFlag !== undefined ? `--${name}` : envName;
+    if (typeof raw !== 'string' || CLAIM_IDENTITY_FORBIDDEN.test(raw) || raw.trim() === '' || raw.length > 200) {
+      printUsage(deps, `${label} must be one line of at most 200 characters without control characters`,
+        'claim fields are written into line-oriented comments, so a line break could forge a claim line',
+        `pass a short single-line ${name} value`);
+      return null;
+    }
+    fields[name] = raw.trim();
+  }
+  return fields;
+}
+
 function cmdClaim(args, flags, deps) {
   const n = parseIssueNumber(args[0]);
   if (n === null) {
@@ -2425,6 +2448,8 @@ function cmdClaim(args, flags, deps) {
   const ownerRead = readClaimOwnerFile(flags, deps);
   if (!ownerRead.ok) return EXIT_CODES.USAGE_ERROR;
   const owner = ownerRead.owner;
+  const claimFields = readClaimFields(flags, deps);
+  if (!claimFields) return EXIT_CODES.USAGE_ERROR;
 
   const repo = repoOrFail(flags, deps);
   if (!repo) return EXIT_CODES.GH_FAILURE;
@@ -2521,6 +2546,7 @@ function cmdClaim(args, flags, deps) {
   }
 
   if (owner) body += `\nClaim owner: ${JSON.stringify(owner)}`;
+  for (const [name, value] of Object.entries(claimFields)) body += `\nClaim ${name}: ${value}`;
 
   const commentArgs = ['issue', 'comment', String(n), '--repo', repo, '--body', body];
   if (flags['dry-run']) {
@@ -3620,30 +3646,17 @@ async function readQuietCandidate(issue, repo, deps, incrementCalls) {
   }
 }
 
-async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
-  if (args.length) {
-    printUsage(deps, 'report does not accept positional arguments', 'report audits the repository backlog',
-      'use report [--claims-only] [--json] [--repo O/R]');
-    return EXIT_CODES.USAGE_ERROR;
-  }
-  if (flags.since !== undefined) {
-    printUsage(deps, '--claims-only cannot be combined with --since', '--since only narrows the closed-issue audit',
-      'omit --since for a complete quiet-claim audit');
-    return EXIT_CODES.USAGE_ERROR;
-  }
-
-  const fixedRepoFailure = 'Quiet-claim repository lookup failed; pass --repo owner/name or repair repository access.';
+// Shared by `report --claims-only` and `claims`: resolve the repo, read the open-issue candidates
+// (one search, paginated) and read each candidate's comments (one call per issue, four workers).
+// Returns { stop } when nothing can be reported, else the candidates with their per-issue outcomes.
+async function scanQuietClaimCandidates(flags, deps, state) {
   let repoResolution;
   try {
     repoResolution = await resolveQuietClaimsRepo(flags, deps);
   } catch {
-    print(deps.stderr, fixedRepoFailure);
-    return EXIT_CODES.INCOMPLETE;
+    return { stop: { kind: 'repo' } };
   }
-  if (!repoResolution.ok) {
-    print(deps.stderr, fixedRepoFailure);
-    return EXIT_CODES.INCOMPLETE;
-  }
+  if (!repoResolution.ok) return { stop: { kind: 'repo' } };
 
   let settings;
   try {
@@ -3651,20 +3664,14 @@ async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
   } catch {
     settings = { ...DEFAULT_SETTINGS, invalid: true };
   }
-  if (settings.invalid) {
-    const data = quietClaimsData({ failedSearch: { code: 'invalid-settings' } });
-    printQuietClaimsReport(deps, flags, data);
-    return EXIT_CODES.INCOMPLETE;
-  }
+  if (settings.invalid) return { stop: { kind: 'search', code: 'invalid-settings', callsUsed: 0 } };
 
   let nowMs;
   try {
     nowMs = deps.now().getTime();
     if (!Number.isFinite(nowMs)) throw new Error('invalid clock');
   } catch {
-    const data = quietClaimsData({ failedSearch: { code: 'request-failed' } });
-    printQuietClaimsReport(deps, flags, data);
-    return EXIT_CODES.INCOMPLETE;
+    return { stop: { kind: 'search', code: 'request-failed', callsUsed: 0 } };
   }
 
   const repo = repoResolution.repo;
@@ -3674,14 +3681,10 @@ async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
   try {
     searchResult = await deps.ghAsync(quietClaimSearchArgs(repo));
   } catch {
-    const data = quietClaimsData({ callsUsed, failedSearch: { code: 'request-failed' } });
-    printQuietClaimsReport(deps, flags, data);
-    return EXIT_CODES.INCOMPLETE;
+    return { stop: { kind: 'search', code: 'request-failed', callsUsed } };
   }
   if (!processSucceeded(searchResult)) {
-    const data = quietClaimsData({ callsUsed, failedSearch: { code: quietProcessFailureCode(searchResult) } });
-    printQuietClaimsReport(deps, flags, data);
-    return EXIT_CODES.INCOMPLETE;
+    return { stop: { kind: 'search', code: quietProcessFailureCode(searchResult), callsUsed } };
   }
 
   let searchParsed;
@@ -3691,18 +3694,14 @@ async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
     searchParsed = { ok: false, reason: 'malformed search envelope' };
   }
   if (!searchParsed.ok) {
-    const data = quietClaimsData({ callsUsed, failedSearch: { code: quietSearchFailureCode(searchResult, searchParsed) } });
-    printQuietClaimsReport(deps, flags, data);
-    return EXIT_CODES.INCOMPLETE;
+    return { stop: { kind: 'search', code: quietSearchFailureCode(searchResult, searchParsed), callsUsed } };
   }
 
   let candidates;
   try {
     candidates = countedOpenIssues(searchParsed.value, settings);
   } catch {
-    const data = quietClaimsData({ callsUsed, failedSearch: { code: 'invalid-envelope' } });
-    printQuietClaimsReport(deps, flags, data);
-    return EXIT_CODES.INCOMPLETE;
+    return { stop: { kind: 'search', code: 'invalid-envelope', callsUsed } };
   }
 
   const outcomes = new Array(candidates.length);
@@ -3732,6 +3731,35 @@ async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
   } catch {
     // Each worker contains its per-candidate errors; this remains a final fail-closed boundary.
   }
+  return { repo, settings, nowMs, candidates, outcomes, examined, callsUsed };
+}
+
+async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
+  if (args.length) {
+    printUsage(deps, 'report does not accept positional arguments', 'report audits the repository backlog',
+      'use report [--claims-only] [--json] [--repo O/R]');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  if (flags.since !== undefined) {
+    printUsage(deps, '--claims-only cannot be combined with --since', '--since only narrows the closed-issue audit',
+      'omit --since for a complete quiet-claim audit');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+
+  const fixedRepoFailure = 'Quiet-claim repository lookup failed; pass --repo owner/name or repair repository access.';
+  const scan = await scanQuietClaimCandidates(flags, deps, state);
+  if (scan.stop) {
+    if (scan.stop.kind === 'repo') {
+      print(deps.stderr, fixedRepoFailure);
+    } else {
+      const data = quietClaimsData({ callsUsed: scan.stop.callsUsed, failedSearch: { code: scan.stop.code } });
+      printQuietClaimsReport(deps, flags, data);
+    }
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const { repo, settings, nowMs, candidates, outcomes, examined } = scan;
+  let callsUsed = scan.callsUsed;
+  const incrementCalls = () => { callsUsed++; state.callsUsed = callsUsed; };
 
   const failedCandidates = [];
   const claimedButQuiet = [];
@@ -3830,6 +3858,74 @@ async function cmdReportClaimsOnly(args, flags, deps) {
     try { printQuietClaimsReport(deps, flags, data); } catch { /* remain a contained, fail-closed command */ }
     return EXIT_CODES.INCOMPLETE;
   }
+}
+
+// Read-only list of every active claim. Cost: one search plus one comments call per open issue, and
+// no per-issue state or branch call. State is by age only: live < 6h idle window <= idle < staleClaimDays <= stale.
+async function cmdClaims(args, flags, deps) {
+  if (args.length) {
+    printUsage(deps, 'claims does not accept positional arguments', 'claims lists every active claim in the repository',
+      'use claims [--json] [--repo O/R]');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  const state = { callsUsed: 0, eligible: null, examined: 0, candidateNumbers: [], outcomes: [] };
+  let scan;
+  try {
+    scan = await scanQuietClaimCandidates(flags, deps, state);
+  } catch {
+    scan = { stop: { kind: 'search', code: 'request-failed', callsUsed: state.callsUsed } };
+  }
+  if (scan.stop) {
+    if (scan.stop.kind === 'repo') {
+      print(deps.stderr, 'Claim repository lookup failed; pass --repo owner/name or repair repository access.');
+    } else {
+      const data = { claims: [], coverage: { eligible: null, examined: 0, callsUsed: scan.stop.callsUsed, complete: false }, failedSearch: { code: scan.stop.code }, failedCandidates: [] };
+      print(deps.stdout, flags.json ? JSON.stringify(data, null, 2) : `Claim search failure: ${scan.stop.code}`);
+    }
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const { settings, nowMs, candidates, outcomes, examined, callsUsed } = scan;
+  const claims = [];
+  const failedCandidates = [];
+  candidates.forEach((issue, index) => {
+    const outcome = outcomes[index] || { ok: false, code: 'request-failed' };
+    if (!outcome.ok) {
+      failedCandidates.push({ number: issue.number, code: QUIET_FAILURE_CODES.has(outcome.code) ? outcome.code : 'request-failed' });
+      return;
+    }
+    if (!outcome.active) return;
+    const age = evaluateLeaseAge({ lastActivityAt: outcome.active.lastActivityAt, nowMs, staleDays: settings.staleClaimDays, idleMs: IDLE_CLAIM_MS });
+    if (!age.valid) {
+      failedCandidates.push({ number: issue.number, code: 'invalid-comment-response' });
+      return;
+    }
+    const iso = (ms) => (Number.isFinite(ms) ? new Date(ms).toISOString() : null);
+    const claimedAt = new Date(outcome.active.earliest.created_at).getTime();
+    claims.push({
+      number: issue.number,
+      title: issue.title,
+      identity: outcome.active.identity,
+      claimedAt: iso(claimedAt),
+      lastActivityAt: iso(outcome.active.lastActivityAt),
+      ageHours: Math.round((age.elapsedMs / 3600000) * 10) / 10,
+      state: age.stale ? 'stale' : age.idle ? 'idle' : 'live',
+      ...(Object.keys(outcome.active.fields || {}).length ? { fields: outcome.active.fields } : {}),
+    });
+  });
+  const complete = failedCandidates.length === 0 && examined === candidates.length;
+  const data = { claims, coverage: { eligible: candidates.length, examined, callsUsed, complete }, failedSearch: null, failedCandidates };
+  if (flags.json) {
+    print(deps.stdout, JSON.stringify(data, null, 2));
+  } else {
+    print(deps.stdout, `Active claims: ${claims.length}`);
+    for (const claim of claims) {
+      const extra = Object.entries(claim.fields || {}).map(([k, v]) => `${k}=${v}`).join(' ');
+      print(deps.stdout, `#${claim.number} ${claim.state} ${claim.ageHours}h — ${claim.identity} — ${claim.title}${extra ? ` [${extra}]` : ''} (claimed ${claim.claimedAt}, last activity ${claim.lastActivityAt})`);
+    }
+    print(deps.stdout, `Coverage: ${examined}/${candidates.length} examined (${callsUsed} gh invocations${complete ? ', complete' : ', incomplete'})`);
+    for (const failure of failedCandidates) print(deps.stdout, `Claim read failure #${failure.number}: ${failure.code}`);
+  }
+  return complete ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
 }
 
 function cmdReport(args, flags, deps) {
@@ -4307,8 +4403,10 @@ function printHelp(deps) {
     '',
     'Commands:',
     '  new <kind> "<title>" [--parent N] [--blocked-by N,M] [--priority P0|P1] [--body-file F] [--reconcile-key K] [--dry-run] [--repo O/R]',
-    '  claim <N> [--as "<identity>"] [--owner-file F] [--dry-run] [--repo O/R]',
+    '  claim <N> [--as "<identity>"] [--owner-file F] [--provider P] [--host H] [--session S] [--orchestrator O] [--dry-run] [--repo O/R]',
+    '      (the four fields are optional and informational; they default from TRACK_WORK_PROVIDER/HOST/SESSION/ORCHESTRATOR and never affect ownership)',
     '  lease <N> --json [--repo O/R] (read-only active claimant identity/token)',
+    '  claims [--json] [--repo O/R] (read-only list of every active claim: issue, identity, claimed-at, last activity, age, live/idle/stale; 1 search + 1 comments call per open issue)',
     '  eligible <N> --json [--as "<identity>"] [--owner-file F] [--repo O/R] (read-only issue and lease admission snapshot)',
     '  owner <N> --owner NAME --next ACTION --acknowledged RECEIPT [--dry-run] [--repo O/R] (durable delivery owner)',
     '  log <N> <finding|handoff|verified|blocked> ["<text>"] [--text-file F|-] [--blocker-key K] [--claim-token T] [--dry-run] [--repo O/R]',
@@ -4343,7 +4441,7 @@ function printHelp(deps) {
 // C0/C1 controls (includes CR, LF, NEL, DEL) plus the Unicode line and paragraph separators.
 const CLAIM_IDENTITY_FORBIDDEN = /\p{Cc}|\p{Zl}|\p{Zp}/u;
 
-const COMMANDS = { new: cmdNew, claim: cmdClaim, lease: cmdLease, eligible: cmdEligible, owner: cmdOwner, log: cmdLog, close: cmdClose, answer: cmdAnswer, link: cmdLink, report: cmdReport, setup: cmdSetup };
+const COMMANDS = { new: cmdNew, claim: cmdClaim, lease: cmdLease, claims: cmdClaims, eligible: cmdEligible, owner: cmdOwner, log: cmdLog, close: cmdClose, answer: cmdAnswer, link: cmdLink, report: cmdReport, setup: cmdSetup };
 
 export async function run(argv, deps) {
   if (argv.includes('--claims-only') && argv[0] !== 'report') {
