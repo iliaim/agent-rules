@@ -4,8 +4,9 @@
 // Usage:
 //   node issue.mjs new <kind> "<title>" [--parent N] [--blocked-by N,M] [--priority P0|P1]
 //                     [--body-file F] [--dry-run] [--repo O/R]
-//   node issue.mjs claim <N> [--as "<identity>"] [--owner-file F] [--dry-run] [--repo O/R]
+//   node issue.mjs claim <N> [--as "<identity>"] [--owner-file F] [--provider P] [--host H] [--session S] [--orchestrator O] [--dry-run] [--repo O/R]
 //   node issue.mjs lease <N> --json [--repo O/R]
+//   node issue.mjs claims [--json] [--repo O/R]
 //   node issue.mjs eligible <N> --json [--as "<identity>"] [--owner-file F] [--repo O/R]
 //   node issue.mjs owner <N> --owner NAME --next ACTION --acknowledged RECEIPT [--dry-run] [--repo O/R]
 //   node issue.mjs log <N> <finding|handoff|verified|blocked> ["<text>"] [--text-file F|-] [--dry-run] [--repo O/R]
@@ -3861,7 +3862,8 @@ async function cmdReportClaimsOnly(args, flags, deps) {
 }
 
 // Read-only list of every active claim. Cost: one search plus one comments call per open issue, and
-// no per-issue state or branch call. State is by age only: live < 6h idle window <= idle < staleClaimDays <= stale.
+// no per-issue state or branch call. Candidates are the same as the quiet-claim audit's: open issues
+// minus the pinned report issue and automation-prefixed ones. State is by age only: live < 6h idle window <= idle < staleClaimDays <= stale.
 async function cmdClaims(args, flags, deps) {
   if (args.length) {
     printUsage(deps, 'claims does not accept positional arguments', 'claims lists every active claim in the repository',
@@ -3920,7 +3922,8 @@ async function cmdClaims(args, flags, deps) {
     print(deps.stdout, `Active claims: ${claims.length}`);
     for (const claim of claims) {
       const extra = Object.entries(claim.fields || {}).map(([k, v]) => `${k}=${v}`).join(' ');
-      print(deps.stdout, `#${claim.number} ${claim.state} ${claim.ageHours}h — ${claim.identity} — ${claim.title}${extra ? ` [${extra}]` : ''} (claimed ${claim.claimedAt}, last activity ${claim.lastActivityAt})`);
+      const line = `#${claim.number} ${claim.state} ${claim.ageHours}h — ${claim.identity} — ${claim.title}${extra ? ` [${extra}]` : ''} (claimed ${claim.claimedAt}, last activity ${claim.lastActivityAt})`;
+      print(deps.stdout, line.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
     }
     print(deps.stdout, `Coverage: ${examined}/${candidates.length} examined (${callsUsed} gh invocations${complete ? ', complete' : ', incomplete'})`);
     for (const failure of failedCandidates) print(deps.stdout, `Claim read failure #${failure.number}: ${failure.code}`);

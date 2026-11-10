@@ -6820,7 +6820,7 @@ test('claims: a failed comment read is reported as incomplete coverage, not as n
   assert.equal(data.failedCandidates[0].number, 5);
 });
 
-test('claims rejects positional arguments and unknown flags combos', async () => {
+test('claims rejects positional arguments', async () => {
   const { deps } = claimsScenario([]);
   assert.equal(await run(['claims', '5', '--repo', REPO], deps), EXIT_CODES.USAGE_ERROR);
 });
@@ -6901,4 +6901,32 @@ test('claim fields never feed an ownership decision', async () => {
   const elig = claimDeps({ comments: [fresh] });
   assert.equal(await run(['eligible', '5', '--json', '--repo', REPO, '--as', 'other-worker · widgets'], elig.deps), EXIT_CODES.OK);
   assert.equal(JSON.parse(elig.stdout.text()).claimStatus, 'already-owned');
+});
+
+test('claims text output strips control characters from GitHub-supplied titles and identities', async () => {
+  const { deps, stdout } = claimsScenario([
+    { number: 3, title: 'bad\u001b[31mtitle', comments: [quietClaimComment(3, 303, 'Log · claimed: who\rever\nClaim token: 66666666-6666-4666-8666-666666666666', '2026-09-25T11:00:00Z')] },
+  ]);
+  assert.equal(await run(['claims', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.doesNotMatch(stdout.text(), /\u001b|\r/);
+});
+
+test('claims: a failed search is incomplete with a failedSearch code and no claims', async () => {
+  const { deps, stdout } = claimsOnlyDeps({ searchResult: { status: 1, stdout: '', stderr: 'boom' } });
+  assert.equal(await run(['claims', '--json', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.claims, []);
+  assert.equal(data.coverage.complete, false);
+  assert.ok(data.failedSearch.code);
+});
+
+test('claim fields: length limit and blank values', async () => {
+  const run1 = async (value) => {
+    const { deps } = claimDeps({ comments: [] });
+    deps.env = {};
+    return run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets', '--host', value, '--dry-run'], deps);
+  };
+  assert.equal(await run1('h'.repeat(200)), EXIT_CODES.OK);
+  assert.equal(await run1('h'.repeat(201)), EXIT_CODES.USAGE_ERROR);
+  assert.equal(await run1('   '), EXIT_CODES.USAGE_ERROR);
 });

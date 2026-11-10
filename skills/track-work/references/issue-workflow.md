@@ -194,7 +194,8 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
   correlation lead; no provider cache is read. `report --json` lists `activeClaims` with each owner
   record and `ownerStatus` (`valid`, `legacy` or `invalid`).
 - **Optional claim labels:** `claim N` accepts `--provider`, `--host`, `--session` and `--orchestrator` (or
-  `TRACK_WORK_PROVIDER`, `TRACK_WORK_HOST`, `TRACK_WORK_SESSION`, `TRACK_WORK_ORCHESTRATOR`; a flag wins). Each is
+  `TRACK_WORK_PROVIDER`, `TRACK_WORK_HOST`, `TRACK_WORK_SESSION`, `TRACK_WORK_ORCHESTRATOR`; a flag wins, and an
+  invalid environment value makes every `claim` fail until it is fixed). Each is
   one line of at most 200 characters with no control characters or line separators, otherwise the claim is
   refused before any GitHub call. They are recorded as `Claim provider: …`-style lines on the claim comment and
   shown by `lease --json` (`active.fields`) and `claims`; absent fields are omitted and old claims without them
@@ -202,7 +203,8 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
 - **See every active claim:** `claims [--json] [--repo O/R]` is read-only and lists each active claim with issue
   number and title, identity, claimed-at, last activity, age in hours and a state by age only: `live` (inside the
   6h idle window), `idle` (6h or more) or `stale` (`staleClaimDays` or more). It never refuses on a quiet claim.
-  Cost: one search plus one comments call per open issue and no per-issue state or branch call. A failed read
+  It looks at the same issues as the quiet-claim audit (open issues except the pinned report issue and
+  automation-prefixed ones). Cost: one search plus one comments call per open issue and no per-issue state or branch call. A failed read
   exits 6 with `coverage.complete: false` and the failing issues in `failedCandidates`, never as "no claim".
 - **Keep delivery ownership durable:** the executor is accountable unless a different delivery owner
   is needed. When it differs or transfers, use `owner N --owner NAME --next ACTION --acknowledged RECEIPT`
