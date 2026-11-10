@@ -1238,11 +1238,11 @@ test('claim: --as sets a custom identity instead of the git branch', async () =>
   };
   const code = await run(['claim', '5', '--as', 'agent-42', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
-  // A bare label keeps the git branch first, so the branch-activity check sees a real branch.
-  assert.match(postedBody, /^Log · claimed: feature-x · agent-42\nClaim token: [0-9a-f-]{36}$/);
+  // A bare label is kept verbatim so later log/handoff/eligible calls match from any checkout.
+  assert.match(postedBody, /^Log · claimed: agent-42\nClaim token: [0-9a-f-]{36}$/);
 });
 
-test('claim: --as with its own " · " separator is kept verbatim, and without git a bare label is kept as given', async () => {
+test('claim: --as is kept verbatim, with or without a " · " separator and with or without git', async () => {
   const explicit = claimDeps({ comments: [] });
   assert.equal(await run(['claim', '5', '--as', 'feature-z · session-9', '--repo', REPO], explicit.deps), EXIT_CODES.OK);
   assert.match(explicit.deps.gh.calls.find((a) => isCmd(a, 'issue', 'comment'))[a_bodyIndex(explicit)], /^Log · claimed: feature-z · session-9\n/);

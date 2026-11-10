@@ -201,9 +201,10 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
   unchecked criteria and existing evidence. Delivery ownership is accountability, not exclusive permission
   to finish a validated PR or verified issue through `deliver-change`.
 - **Resumed claims after a worktree change:** the helper's default claim identity records the branch,
-  checkout name and checkout-path hash. `claim --as "<label>"` records `<branch> · <label>` (the label alone
-  when the branch is unknown), so the branch-activity check still reads a real branch; a label that already
-  contains ` · ` is used as given. The label does not prove a session or checkout. A handoff releases only its matching active claim
+  checkout name and checkout-path hash. `claim --as` replaces that identity with the supplied label, used exactly as given so
+  `log`, handoff and `eligible` match from any checkout. Only a label shaped `<branch> · <label>` lets the
+  branch-activity check read that branch; a bare label names no branch and is protected only by comments
+  and the idle/stale clocks. The label does not prove a session or checkout. A handoff releases only its matching active claim
   token, and unrelated comments do not renew activity. Before handing off, inspect the latest claim and handoff comments and
   prove from the lifecycle owner/active marker that the checkout named by the default claim identity
   has stopped and is not still working. If a claim used `--as` or its checkout cannot be identified,

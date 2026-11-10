@@ -1795,15 +1795,10 @@ function mutationAuditResult(deps, repo, settings) {
 // --- Claim identity / staleness (shared by `claim` and `report`) ---
 
 function computeIdentity(flags, deps) {
-  if (flags.as) {
-    // The branch-activity check reads the text before the first " · " as a git branch. Keep the
-    // branch first when the caller gave only a label; a label that already has its own " · "
-    // (or a checkout where the branch is unknown) is used as given.
-    if (String(flags.as).includes(' · ')) return flags.as;
-    const current = deps.git(['rev-parse', '--abbrev-ref', 'HEAD']);
-    const branch = current.status === 0 ? current.stdout.trim() : '';
-    return branch && !NON_BRANCH_NAMES.has(branch) ? `${branch} · ${flags.as}` : flags.as;
-  }
+  // A supplied label is used exactly as given, so later log/handoff/eligible calls with the same
+  // --as match from any checkout. Pass "<branch> · <label>" to have the branch-activity check read
+  // that branch; a bare label names no branch (see claimantCommitQuery).
+  if (flags.as) return flags.as;
   const branchResult = deps.git(['rev-parse', '--abbrev-ref', 'HEAD']);
   const topResult = deps.git(['rev-parse', '--show-toplevel']);
   if (branchResult.status !== 0 || topResult.status !== 0) {
