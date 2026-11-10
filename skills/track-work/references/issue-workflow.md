@@ -169,8 +169,10 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
   The shared evaluator at `scripts/eligibility.mjs --batch-json` in this skill accepts complete issue metadata and
   complete dependency-state arrays; missing or malformed fields remain unknown and fail closed.
   Date-only time waits use UTC midnight; timestamp waits compare the full instant.
-- **Claim before you start:** `claim N` (use `--as "<session name>"` when several agents share a
-  branch). Exit 4 means the issue is ineligible or another agent holds the claim; do not continue.
+- **Claim before you start:** `claim N` from your own worktree with its default
+  identity; do not pass `--as "<session name>"`, because a label has no checkout-branch metadata and
+  its claim cannot be taken over at the 6-hour idle mark (only after `staleClaimDays`, or by the
+  handoff below). Exit 4 means the issue is ineligible or another agent holds the claim; do not continue.
   A live claim held by another provider or session has no takeover override. Post a coordination
   comment on the issue; the holder can answer with a `handoff`. If the claim goes quiet, `claim N`
   takes it over through the normal quiet-claim route. Re-claiming your own issue is fine. Claims are bounded concurrency checks, not delivery ownership
@@ -202,9 +204,8 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
   to finish a validated PR or verified issue through `deliver-change`.
 - **Resumed claims after a worktree change:** the helper's default claim identity records the branch,
   checkout name and checkout-path hash. `claim --as` replaces that identity with the supplied label, used exactly as given so
-  `log`, handoff and `eligible` match from any checkout. Only a label shaped `<branch> · <label>` lets the
-  branch-activity check read that branch; a bare label names no branch and is protected only by comments
-  and the idle/stale clocks. The label does not prove a session or checkout. A handoff releases only its matching active claim
+  `log`, handoff and `eligible` match from any checkout. A label has no checkout-branch metadata: its claim is never
+  looked up as a git branch and cannot be taken over at the 6-hour idle mark, only after `staleClaimDays` or by handoff. The label does not prove a session or checkout. A handoff releases only its matching active claim
   token, and unrelated comments do not renew activity. Before handing off, inspect the latest claim and handoff comments and
   prove from the lifecycle owner/active marker that the checkout named by the default claim identity
   has stopped and is not still working. If a claim used `--as` or its checkout cannot be identified,

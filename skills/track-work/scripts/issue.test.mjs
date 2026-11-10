@@ -12,6 +12,7 @@ import * as os from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { run, runProcess, resolveGhBin, EXIT_CODES, activeClaimStatus, parseDeliveryOwner, normalizeLogContent } from './issue.mjs';
 
 const REPO = 'acme/widgets';
@@ -789,7 +790,7 @@ test('eligible treats the same claimant identity as admissible', async () => {
 test('eligible checks branch activity before allowing an idle takeover', async () => {
   const token = '11111111-1111-4111-8111-111111111111';
   const { deps, stdout } = claimDeps({ comments: [
-    { body: `Log · claimed: old-worker · widgets\nClaim token: ${token}`, created_at: '2026-09-25T04:00:00Z' },
+    { body: `Log · claimed: old-worker · widgets · checkout-1a2b3c4d\nClaim token: ${token}`, created_at: '2026-09-25T04:00:00Z' },
   ] });
   const base = deps.gh;
   deps.gh = (args, opts) => isCmd(args, 'api') && args[1].startsWith(`repos/${REPO}/commits?`)
@@ -815,7 +816,7 @@ test('eligible fails closed when claim comments are unknown', async () => {
 test('eligible reports unknown branch activity as incomplete, not a confirmed lease conflict', async () => {
   const token = '11111111-1111-4111-8111-111111111111';
   const { deps, stdout } = claimDeps({ comments: [
-    { body: `Log · claimed: old-worker · widgets\nClaim token: ${token}`, created_at: '2026-09-25T04:00:00Z' },
+    { body: `Log · claimed: old-worker · widgets · checkout-1a2b3c4d\nClaim token: ${token}`, created_at: '2026-09-25T04:00:00Z' },
   ] });
   const base = deps.gh;
   deps.gh = (args, opts) => isCmd(args, 'api') && args[1].startsWith(`repos/${REPO}/commits?`)
@@ -951,7 +952,7 @@ test('claim: unrelated comments do not renew claimant activity', async () => {
   });
   const base = deps.gh;
   const comments = [
-    { body: `Log · claimed: feature-y · widgets · checkout-1\nClaim token: ${token}`, created_at: '2026-09-25T05:00:00Z' },
+    { body: `Log · claimed: feature-y · widgets · checkout-1a2b3c4d\nClaim token: ${token}`, created_at: '2026-09-25T05:00:00Z' },
     { body: 'An unrelated person commented', created_at: '2026-09-25T11:55:00Z' },
   ];
   deps.gh = (args, opts) => {
@@ -1153,7 +1154,7 @@ test('claim: takes over a claim that has been quiet for staleClaimDays or more',
 // and no commit on the claimant's branch.
 function idleClaimDeps({ claimedAt, commits }) {
   const { deps, stdout, stderr } = claimDeps({
-    comments: [{ body: 'Log · claimed: feature-y · widgets · checkout-1', created_at: claimedAt, html_url: 'https://x/1' }],
+    comments: [{ body: 'Log · claimed: feature-y · widgets · checkout-1a2b3c4d', created_at: claimedAt, html_url: 'https://x/1' }],
   });
   let postedBody;
   const calls = [];
@@ -1173,7 +1174,7 @@ test('claim: a claim idle for 6 hours with no commits is taken over inside stale
   const code = await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.match(stdout.text(), /is idle/);
-  assert.match(posted(), /^Log · claimed: feature-x · widgets \(took over a claim quiet since 2026-09-25 05:00Z; idle 6h\+, previously claimed by feature-y · widgets · checkout-1\)\nClaim token: /);
+  assert.match(posted(), /^Log · claimed: feature-x · widgets \(took over a claim quiet since 2026-09-25 05:00Z; idle 6h\+, previously claimed by feature-y · widgets · checkout-1a2b3c4d\)\nClaim token: /);
   assert.ok(deps.gh.calls.some((a) => a[1]?.startsWith(`repos/${REPO}/commits?sha=feature-y`)));
 });
 
@@ -1201,18 +1202,246 @@ test('claim: an idle claim is held when the claimant branch has a recent commit,
   }
 });
 
-test('claim: an unpushed claimant branch (commits lookup 404) counts as idle', async () => {
+// #17092: these two used to count an unpushed or unidentifiable branch as idle and take the claim over after 6 hours.
+test('claim: an unpushed claimant branch (commits lookup 404/422) is not proven idle, so the claim holds', async () => {
   const { deps, posted } = idleClaimDeps({ claimedAt: '2026-09-25T05:00:00Z', commits: () => ({ status: 1, stdout: '', stderr: 'gh: No commit found for the provided \'sha\' (HTTP 422)' }) });
-  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps), EXIT_CODES.OK);
-  assert.match(posted(), /idle 6h\+/);
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(posted(), undefined);
 });
 
-test('claim: an unidentifiable claimant branch (e.g. no branch) allows takeover when idle without branch-activity-unknown', async () => {
+test('claim: an unidentifiable claimant branch (e.g. no branch) holds through the idle window', async () => {
   const { deps } = claimDeps({ comments: [
     { body: 'Log · claimed: no branch · widgets', created_at: '2026-09-25T05:00:00Z' },
   ] });
-  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps), EXIT_CODES.OK);
-  assert.equal(deps.gh.calls.some((args) => isCmd(args, 'issue', 'comment')), true);
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(deps.gh.calls.some((args) => isCmd(args, 'issue', 'comment')), false);
+});
+
+// #17092: the 6-hour takeover needs proof. Only a claimant whose identity is genuine checkout-branch metadata
+// (`<branch> · <checkout> · checkout-<8 hex>`, as the helper writes it by default) can be proven inactive, and only
+// by a successful, valid, empty branch-activity answer. A `--as` label, a reserved or missing branch and any
+// unusable answer hold the claim until the ordinary quiet-stale route; that route is unchanged.
+const IDLE_TOKEN = '11111111-1111-4111-8111-111111111111';
+const NOT_FOUND = { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' };
+
+async function idleAttempt({ claimant, claimedAt = '2026-09-25T05:00:00Z', commits = () => okJson([]), argv = ['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'] }) {
+  const { deps, stdout, stderr } = claimDeps({
+    comments: [{ body: `Log · claimed: ${claimant}\nClaim token: ${IDLE_TOKEN}`, created_at: claimedAt }],
+  });
+  const lookups = [];
+  let posted;
+  const base = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'issue', 'comment')) posted = args[args.indexOf('--body') + 1];
+    if (isCmd(args, 'api') && args[1].startsWith(`repos/${REPO}/commits?`)) {
+      lookups.push(args[1]);
+      return commits(args);
+    }
+    return base(args, opts);
+  };
+  const code = await run(argv, deps);
+  return { code, posted, lookups, stdout: stdout.text(), stderr: stderr.text() };
+}
+
+test('claim: a claimant without genuine checkout-branch metadata keeps its claim through the idle window and is never looked up as a branch', async () => {
+  for (const claimant of [
+    'fightcard-a-worker-b',
+    'feature-y · widgets',
+    'no branch · widgets',
+    'feature-y · widgets · checkout-1',
+    'main · widgets · checkout-1a2b3c4d',
+    'master · widgets · checkout-1a2b3c4d',
+    'HEAD · widgets · checkout-1a2b3c4d',
+    'no branch · widgets · checkout-1a2b3c4d',
+  ]) {
+    const r = await idleAttempt({ claimant, commits: () => NOT_FOUND });
+    assert.equal(r.code, EXIT_CODES.CLAIM_LOST, claimant);
+    assert.equal(r.posted, undefined, claimant);
+    assert.deepEqual(r.lookups, [], `${claimant} must not be looked up as a branch`);
+    assert.match(r.stderr, /no checkout-branch metadata/, claimant);
+  }
+});
+
+test('claim: a missing or unusable branch-activity answer never enables the idle takeover', async () => {
+  const unusable = [
+    ['branch missing (404)', () => NOT_FOUND],
+    ['no commit for the ref (422)', () => ({ status: 1, stdout: '', stderr: 'gh: No commit found for the provided \'sha\' (HTTP 422)' })],
+    ['empty success body', () => ({ status: 0, stdout: '', stderr: '' })],
+    ['not an array', () => okJson({})],
+    ['commit without a date', () => okJson([{ sha: 'x', commit: {} }])],
+    ['only a commit older than the window', () => okJson([{ sha: 'x', commit: { committer: { date: '2026-09-24T00:00:00Z' } } }])],
+    ['server error', () => ({ status: 1, stdout: '', stderr: 'HTTP 500' })],
+  ];
+  for (const [why, commits] of unusable) {
+    const r = await idleAttempt({ claimant: 'feature-y · widgets · checkout-1a2b3c4d', commits });
+    assert.equal(r.code, EXIT_CODES.CLAIM_LOST, why);
+    assert.equal(r.posted, undefined, why);
+    assert.equal(r.lookups.length, 1, why);
+  }
+});
+
+test('claim: a valid empty activity answer on genuine checkout metadata still takes the idle claim over', async () => {
+  const r = await idleAttempt({ claimant: 'feature-y · widgets · checkout-1a2b3c4d' });
+  assert.equal(r.code, EXIT_CODES.OK, r.stderr);
+  assert.match(r.posted, /idle 6h\+, previously claimed by feature-y · widgets · checkout-1a2b3c4d/);
+  assert.equal(r.lookups.length, 1);
+});
+
+test('claim: ordinary quiet-stale recovery still takes over a --as label, a reserved branch and a missing branch', async () => {
+  for (const claimant of ['fightcard-a-worker-b', 'no branch · widgets', 'main · widgets · checkout-1a2b3c4d', 'feature-y · widgets · checkout-1a2b3c4d']) {
+    const r = await idleAttempt({ claimant, claimedAt: '2026-09-20T12:00:00Z', commits: () => NOT_FOUND });
+    assert.equal(r.code, EXIT_CODES.OK, `${claimant}: ${r.stderr}`);
+    assert.match(r.posted, /took over a claim quiet since \d{4}-\d{2}-\d{2}\)/, claimant);
+  }
+});
+
+// AGENTS.md rule 1: every refusal names an achievable exit. A held idle claim whose claimant session is proven stopped
+// is released by `log N handoff ... --as "<claim identity>" --claim-token "<token>"` (token from `lease N --json`),
+// the same exact-identity-and-token route exit-worker's release-claims.py uses. Both holds must name it, and it must work.
+test('claim: both idle holds name the handoff route, and a third party releases the claim only with its identity and token', async () => {
+  for (const [claimant, quoted, commits] of [
+    ['fightcard-a-worker-b', 'fightcard-a-worker-b', () => NOT_FOUND],
+    ['feature-y · widgets · checkout-1a2b3c4d', `'feature-y · widgets · checkout-1a2b3c4d'`, () => NOT_FOUND],
+  ]) {
+    const held = await idleAttempt({ claimant, commits });
+    assert.equal(held.code, EXIT_CODES.CLAIM_LOST, claimant);
+    assert.ok(held.stderr.includes('`lease 5 --json`'), held.stderr);
+    assert.ok(held.stderr.includes(`\`log 5 handoff 'stopped; next: ...; uncommitted: ...' --as ${quoted} --claim-token '<token>'\``), held.stderr);
+    assert.match(held.stderr, /proven stopped/);
+    assert.match(held.stderr, /quiet 3 days/);
+  }
+
+  const claimant = 'fightcard-a-worker-b';
+  const { deps, stdout } = claimDeps({
+    comments: [{ body: `Log · claimed: ${claimant}\nClaim token: ${IDLE_TOKEN}`, created_at: '2026-09-25T05:00:00Z' }],
+  });
+  const text = 'stopped; next: continue review; uncommitted: none';
+  const takeOver = () => run(['claim', '5', '--repo', REPO, '--as', 'third · widgets'], deps);
+  assert.equal(await takeOver(), EXIT_CODES.CLAIM_LOST, 'the label claim is held');
+
+  // Without the claimant's identity (the third party's own checkout identity) or with the wrong token: refused.
+  assert.equal(await run(['log', '5', 'handoff', text, '--repo', REPO], deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(await run(['log', '5', 'handoff', text, '--as', claimant, '--claim-token', '22222222-2222-4222-8222-222222222222', '--repo', REPO], deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(await takeOver(), EXIT_CODES.CLAIM_LOST, 'still held after the refused handoffs');
+
+  assert.equal(await run(['lease', '5', '--json', '--repo', REPO], deps), EXIT_CODES.OK);
+  const lease = JSON.parse(stdout.text().trim().split('\n').at(-1));
+  assert.deepEqual([lease.active.identity, lease.active.token], [claimant, IDLE_TOKEN]);
+  assert.equal(await run(['log', '5', 'handoff', text, '--as', claimant, '--claim-token', lease.active.token, '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.equal(await takeOver(), EXIT_CODES.OK, 'the released claim can be claimed');
+});
+
+// The claimant identity is another agent's text. The printed command must stay inert when pasted into a shell.
+test('claim: the printed handoff command quotes a hostile claimant identity so a shell runs nothing from it', async () => {
+  const hostile = 'evil" $(echo PWNED) `echo PWNED` \\ it\'s';
+  const held = await idleAttempt({ claimant: hostile });
+  assert.equal(held.code, EXIT_CODES.CLAIM_LOST);
+  const printed = held.stderr.match(/run `(log 5 handoff .*?)`(?:\.|$)/m)?.[1];
+  assert.ok(printed, held.stderr);
+  const shell = spawnSync('/bin/sh', ['-c', `printf '%s\\n' ${printed}`], { encoding: 'utf8' });
+  assert.equal(shell.status, 0, shell.stderr);
+  assert.deepEqual(shell.stdout.split('\n').slice(0, -1), ['log', '5', 'handoff', 'stopped; next: ...; uncommitted: ...', '--as', hostile, '--claim-token', '<token>']);
+});
+
+// Past the stale window the claim waits on GitHub, not on more quiet days.
+test('claim: a past-stale claim whose branch lookup errors says retry when GitHub answers, and keeps the handoff route', async () => {
+  const claimant = 'feature-y · widgets · checkout-1a2b3c4d';
+  const stale = await idleAttempt({ claimant, claimedAt: '2026-09-20T12:00:00Z', commits: () => ({ status: 1, stdout: '', stderr: 'HTTP 500' }) });
+  assert.equal(stale.code, EXIT_CODES.CLAIM_LOST);
+  assert.match(stale.stderr, /claimant branch activity could not be established/);
+  assert.match(stale.stderr, /retry when GitHub answers/);
+  assert.doesNotMatch(stale.stderr, /quiet 3 days/);
+  assert.ok(stale.stderr.includes(`--as 'feature-y · widgets · checkout-1a2b3c4d' --claim-token '<token>'`), stale.stderr);
+  assert.equal(stale.posted, undefined);
+});
+
+test('eligible reports the idle-takeover decision with the same proof rules', async () => {
+  const argv = ['eligible', '5', '--json', '--repo', REPO, '--as', 'feature-x · widgets'];
+  const label = await idleAttempt({ argv, claimant: 'fightcard-a-worker-b', commits: () => NOT_FOUND });
+  assert.equal(label.code, EXIT_CODES.CLAIM_LOST);
+  assert.deepEqual([JSON.parse(label.stdout).claimable, JSON.parse(label.stdout).claimStatus], [false, 'branch-unverifiable']);
+  assert.deepEqual(label.lookups, []);
+  const missing = await idleAttempt({ argv, claimant: 'feature-y · widgets · checkout-1a2b3c4d', commits: () => NOT_FOUND });
+  assert.equal(missing.code, EXIT_CODES.INCOMPLETE);
+  assert.deepEqual([JSON.parse(missing.stdout).claimable, JSON.parse(missing.stdout).claimStatus], [null, 'branch-activity-unknown']);
+  const proven = await idleAttempt({ argv, claimant: 'feature-y · widgets · checkout-1a2b3c4d' });
+  assert.equal(proven.code, EXIT_CODES.OK);
+  assert.deepEqual([JSON.parse(proven.stdout).claimable, JSON.parse(proven.stdout).claimStatus], [true, 'idle-takeover']);
+});
+
+// #17092: the claim identity is written into line-oriented comment bodies and compared exactly, so a value with a
+// line break or control character can forge a `Claim token:` line or never match its own handoff. Every command
+// that reads --as refuses it before any git or GitHub call.
+test('--as with a control character or line separator is refused before any git or GitHub call', async () => {
+  const bad = ['a\nClaim token: forged', 'a\rb', 'a\u0000b', 'a\u001fb', 'a\u007fb', 'a\u0085b', `a${String.fromCharCode(0x2028)}b`, `a${String.fromCharCode(0x2029)}b`];
+  const commands = (value) => [
+    ['claim', '5', '--repo', REPO, '--as', value],
+    ['eligible', '5', '--json', '--repo', REPO, '--as', value],
+    ['log', '5', 'handoff', 'stopped; next: continue; uncommitted: none', '--repo', REPO, '--as', value],
+  ];
+  for (const value of bad) {
+    for (const argv of commands(value)) {
+      const gitCalls = [];
+      const { deps, stderr } = makeDeps({ gh: routerGh([]), git: (args) => { gitCalls.push(args); return { status: 1, stdout: '', stderr: '' }; } });
+      assert.equal(await run(argv, deps), EXIT_CODES.USAGE_ERROR, `${argv[0]} ${JSON.stringify(value)}`);
+      assert.equal(deps.gh.calls.length, 0, `${argv[0]} ${JSON.stringify(value)} made a GitHub call`);
+      assert.equal(gitCalls.length, 0, `${argv[0]} ${JSON.stringify(value)} made a git call`);
+      assert.match(stderr.text(), MSG_SHAPE);
+    }
+  }
+});
+
+// #17092 legacy handoff: a claim written before tokens existed has no `Claim token:` line. Its lease carries a
+// deterministic synthetic token, and only an exact identity-and-token handoff releases it.
+test('legacy claim: lease reports a synthetic token and only the exact identity and token release it', async () => {
+  const identity = 'feature-x · widgets · checkout-1a2b3c4d';
+  const comments = [{ id: 101, body: `Log · claimed: ${identity}`, created_at: '2026-09-25T11:00:00Z' }];
+  const synthetic = activeClaimStatus(comments).token;
+  assert.match(synthetic, /^legacy:[0-9a-f]{16}$/);
+  assert.equal(activeClaimStatus(comments).token, synthetic, 'the token is deterministic');
+  const makeLog = () => makeDeps({ git: claimGitMock(), gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+      comments.push({ id: 200 + comments.length, body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
+      return { status: 0, stdout: 'https://x/2\n', stderr: '' };
+    }],
+  ]) });
+  const text = 'stopped; next step is review; no uncommitted work';
+  const lease = makeLog();
+  assert.equal(await run(['lease', '5', '--json', '--repo', REPO], lease.deps), EXIT_CODES.OK);
+  assert.equal(JSON.parse(lease.stdout.text()).active.token, synthetic);
+
+  const foreign = makeLog();
+  assert.equal(await run(['log', '5', 'handoff', text, '--as', 'other-worker · widgets', '--claim-token', synthetic, '--repo', REPO], foreign.deps), EXIT_CODES.CLAIM_LOST);
+  const wrongToken = makeLog();
+  assert.equal(await run(['log', '5', 'handoff', text, '--as', identity, '--claim-token', 'legacy:0000000000000000', '--repo', REPO], wrongToken.deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(comments.length, 1, 'a foreign or stale token wrote nothing');
+  assert.equal(activeClaimStatus(comments).token, synthetic);
+
+  const owner = makeLog();
+  assert.equal(await run(['log', '5', 'handoff', text, '--as', identity, '--claim-token', synthetic, '--repo', REPO], owner.deps), EXIT_CODES.OK, owner.stderr.text());
+  assert.match(comments.at(-1).body, new RegExp(`Claim token: ${synthetic}\\nClaim identity: ${identity}$`));
+  assert.equal(activeClaimStatus(comments), null);
+});
+
+test('legacy claim: the current owner hands off without passing the token, and a token-less handoff comment releases nothing', async () => {
+  const identity = 'feature-x · widgets · checkout-1a2b3c4d';
+  const comments = [
+    { id: 101, body: `Log · claimed: ${identity}`, created_at: '2026-09-25T10:00:00Z' },
+    { id: 102, body: 'Log · handoff: stopped; next: someone; uncommitted: none', created_at: '2026-09-25T10:30:00Z' },
+  ];
+  const synthetic = activeClaimStatus(comments).token;
+  assert.match(synthetic, /^legacy:/, 'a handoff without the token and identity lines is not an exact match');
+  const { deps } = makeDeps({ git: claimGitMock(), gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+      comments.push({ id: 300, body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
+      return { status: 0, stdout: 'https://x/3\n', stderr: '' };
+    }],
+  ]) });
+  assert.equal(await run(['log', '5', 'handoff', 'stopped; next step is review; no uncommitted work', '--as', identity, '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(comments.at(-1).body, new RegExp(`Claim token: ${synthetic}`));
+  assert.equal(activeClaimStatus(comments), null);
 });
 
 test('claim: a claim posted before the last handoff does not count against us', async () => {
@@ -1258,8 +1487,9 @@ test('claim: an older claim made with a bare --as label is never looked up as a 
   const baseGh = deps.gh;
   deps.gh = (args, opts) => { calls.push(args); return baseGh(args, opts); };
   deps.gh.calls = calls;
-  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps), EXIT_CODES.OK);
-  assert.equal(calls.some((a) => a[1]?.includes('/commits?')), false);
+  // Idle for 7h but a label claim: it holds (no idle takeover) and the label is never queried as a branch.
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(calls.some((a) => a[1]?.includes('sha=agent-42')), false);
 });
 
 test('claim: falls back to "no branch · <cwd>" when not in a git repo', async () => {
@@ -5807,24 +6037,26 @@ test('F002: log suppresses duplicate consecutive handoff when lease is already r
   assert.equal(parsed.posted, false);
 });
 
-test('F003: untrackable branch (main or HEAD) on idle claim allows takeover without branch-activity-unknown', async () => {
+test('F003: untrackable branch (main or HEAD) on an idle claim holds, but the stale route still takes it over without branch-activity-unknown', async () => {
   const token = '11111111-1111-4111-8111-111111111111';
-  // Claim logged on main branch 7 hours ago (> 6h idle)
-  const comments = [
-    { body: `Log · claimed: main · widgets · checkout-1\nClaim token: ${token}`, created_at: '2026-09-25T05:00:00Z' },
+  const claim = (createdAt) => [
+    { body: `Log · claimed: main · widgets · checkout-1a2b3c4d\nClaim token: ${token}`, created_at: createdAt },
   ];
-  const { deps, stdout } = claimDeps({ comments });
+  // #17092: claimed on main 7 hours ago (> 6h idle): a reserved branch proves nothing, so the fast takeover is refused.
+  const idle = claimDeps({ comments: claim('2026-09-25T05:00:00Z') });
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], idle.deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(idle.deps.gh.calls.some((args) => isCmd(args, 'issue', 'comment')), false);
+  // Quiet for 5 days (>= staleClaimDays): ordinary stale recovery, unchanged.
+  const stale = claimDeps({ comments: claim('2026-09-20T12:00:00Z') });
   let postedBody = null;
-  const baseGh = deps.gh;
-  deps.gh = (args, opts) => {
+  const baseGh = stale.deps.gh;
+  stale.deps.gh = (args, opts) => {
     if (isCmd(args, 'issue', 'comment')) postedBody = args[args.indexOf('--body') + 1];
     return baseGh(args, opts);
   };
-
-  const code = await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps);
-  assert.equal(code, EXIT_CODES.OK);
-  assert.match(stdout.text(), /is idle/);
-  assert.match(postedBody, /took over a claim quiet since 2026-09-25 05:00Z; idle 6h\+/);
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], stale.deps), EXIT_CODES.OK);
+  assert.match(stale.stdout.text(), /is quiet/);
+  assert.match(postedBody, /took over a claim quiet since \d{4}-\d{2}-\d{2}\)/);
 });
 
 

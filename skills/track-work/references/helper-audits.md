@@ -11,8 +11,14 @@ an ambiguous mutation or closure audit.
 - For the ordinary claim/handoff workflow, see [Working an issue](issue-workflow.md#working-an-issue).
   A claim that has been quiet for several days (the repo's `staleClaimDays`, default 3) may be taken over.
   So may a younger claim with no activity for 6 hours: no comment on the issue and no commit on the
-  claimant's branch (read from GitHub, so push or comment to keep a claim; a branch that was never pushed
-  shows no commits, and a failed lookup keeps the claim). The helper writes the takeover note in the claim
+  claimant's branch (read from GitHub, so push or comment to keep a claim). The 6-hour takeover needs
+  proof: the claimant's identity must be the default `<branch> · <checkout> · checkout-<hash>` form on
+  a non-reserved branch, and GitHub must answer that the branch has no recent commit. A `--as` label,
+  a never-pushed branch (404) or any failed lookup holds the claim until the stale window instead, and
+  `claim` then exits 4 naming the exit. The exit for a claimant whose session is proven stopped (the
+  lifecycle owner/active marker, or `exit-worker.sh` for a registered worker, which hands off by itself):
+  read `lease N --json`, then `log N handoff "stopped; next: ...; uncommitted: ..." --as "<identity>"
+  --claim-token "<token>"`, and claim normally. The helper writes the takeover note in the claim
   comment itself, and re-reads comments after posting. If that final read names a
   different latest claimant, it exits 4; do not continue work or post another claim automatically.
   GitHub comments do not provide compare-and-swap ownership, so this post-write read is a bounded

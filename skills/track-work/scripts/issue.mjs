@@ -2086,10 +2086,21 @@ function cmdNew(args, flags, deps) {
   return mutationAuditResult(deps, repo, settings);
 }
 
+// Does the claim identity carry genuine checkout-branch metadata, as `computeIdentity` writes it
+// (`<branch> · <checkout> · checkout-<8 hex>`) with a branch that is not reserved? Only then does the text before
+// the first ` · ` name a branch whose commits can show activity. A `--as` label such as a session name, `no branch · <dir>`
+// or a reserved branch (HEAD/main/master, shared by many checkouts) does not.
+const CHECKOUT_IDENTITY = /^(\S+) · .+ · checkout-[0-9a-f]{8}$/;
+function hasGenuineCheckoutBranch(identity) {
+  const branch = CHECKOUT_IDENTITY.exec(String(identity || ''))?.[1];
+  return Boolean(branch) && !['HEAD', 'main', 'master'].includes(branch);
+}
+
 // Did the claimant's branch get a commit after `sinceMs`? The claim identity starts with the branch.
 // Returns true/false, or null when GitHub could not answer (the claim then holds).
-// A branch that was never pushed (404/422) or is untrackable (no branch/HEAD/main/master) shows no commits:
-// push or comment to keep a claim.
+// Quiet-stale recovery and the report read a branch that was never pushed (404/422) or is untrackable
+// (no branch/HEAD/main/master) as no commits: push or comment to keep a claim. The 6-hour idle takeover is
+// stricter: it needs genuine checkout-branch metadata and a strict answer (see evaluateClaimAvailability).
 // Identities are "<branch> · <label>"; a bare label (no separator) names no branch.
 const NON_BRANCH_NAMES = new Set(['no branch', 'HEAD', 'main', 'master']);
 
@@ -2112,8 +2123,12 @@ function branchFreshnessSinceMs({ age, nowMs, staleDays, idleMs = IDLE_CLAIM_MS 
   return freshnessMs === null ? null : nowMs - freshnessMs;
 }
 
-function parseClaimantCommitActivity(result, sinceMs) {
-  if (!processSucceeded(result)) return /\b(?:404|422)\b|Not Found|No commit found/i.test(`${result?.stderr || ''}${result?.stdout || ''}`) ? false : null;
+// `strict` (the idle takeover) accepts only a successful response whose list is empty as proof of inactivity: a missing
+// branch (404/422) or a list holding only commits older than the window is unknown, not inactive.
+function parseClaimantCommitActivity(result, sinceMs, { strict = false } = {}) {
+  if (!processSucceeded(result)) {
+    return !strict && /\b(?:404|422)\b|Not Found|No commit found/i.test(`${result?.stderr || ''}${result?.stdout || ''}`) ? false : null;
+  }
   try {
     const list = JSON.parse(result.stdout);
     if (!Array.isArray(list)) return null;
@@ -2124,18 +2139,19 @@ function parseClaimantCommitActivity(result, sinceMs) {
       return Number.isFinite(parsed) ? parsed : null;
     });
     if (timestamps.some((timestamp) => timestamp === null)) return null;
-    return timestamps.some((timestamp) => timestamp >= sinceMs);
+    const recent = timestamps.some((timestamp) => timestamp >= sinceMs);
+    return recent || !strict ? recent : null;
   } catch {
     return null;
   }
 }
 
-function claimantCommittedSince(deps, repo, identity, sinceMs, invoke = deps.gh) {
+function claimantCommittedSince(deps, repo, identity, sinceMs, invoke = deps.gh, options = {}) {
   const query = claimantCommitQuery(repo, identity, sinceMs);
   if (!query) return false;
   let r;
   try { r = invoke(query); } catch { return null; }
-  return parseClaimantCommitActivity(r, sinceMs);
+  return parseClaimantCommitActivity(r, sinceMs, options);
 }
 
 async function claimantCommittedSinceAsync(deps, repo, identity, sinceMs) {
@@ -2220,7 +2236,12 @@ export function evaluateClaimAvailability({ deps, repo, identity, owner = null, 
   const branchSinceMs = branchFreshnessSinceMs({ age, nowMs, staleDays: settings.staleClaimDays });
   const query = branchSinceMs === null ? null : claimantCommitQuery(repo, active.identity, branchSinceMs);
   let branchActivity;
-  if (branchSinceMs === null || !query) {
+  if (age.idle && !age.stale) {
+    // The 6-hour takeover needs proof: genuine checkout-branch metadata and a successful, empty activity answer.
+    if (branchSinceMs === null) return { claimable: null, status: 'branch-activity-unknown', active, age, branchActivity: null };
+    if (!query || !hasGenuineCheckoutBranch(active.identity)) return { claimable: false, status: 'branch-unverifiable', active, age };
+    branchActivity = claimantCommittedSince(deps, repo, active.identity, branchSinceMs, deps.gh, { strict: true });
+  } else if (branchSinceMs === null || !query) {
     branchActivity = false;
   } else {
     branchActivity = claimantCommittedSince(deps, repo, active.identity, branchSinceMs);
@@ -2387,6 +2408,12 @@ function cmdOwner(args, flags, deps) {
   return EXIT_CODES.OK;
 }
 
+// The exit for a held claim whose claimant session is proven stopped: the same exact identity-and-token handoff
+// that tools/orchestration/release-claims.py issues for a worker exit-worker.sh stopped.
+function claimReleaseRoute(n, identity) {
+  return `if the claimant's session is proven stopped, an orchestrator releases it: read the token with \`lease ${n} --json\`, then run \`${shJoin(['log', n, 'handoff', 'stopped; next: ...; uncommitted: ...', '--as', identity, '--claim-token', '<token>'])}\``;
+}
+
 function cmdClaim(args, flags, deps) {
   const n = parseIssueNumber(args[0]);
   if (n === null) {
@@ -2455,11 +2482,21 @@ function cmdClaim(args, flags, deps) {
         ));
         return EXIT_CODES.CLAIM_LOST;
     }
+    if (availability.status === 'branch-unverifiable') {
+      print(deps.stderr, msg(
+        `the claim on #${n} by ${active.identity} is idle but cannot be proven inactive`,
+        'its identity has no checkout-branch metadata (a --as label, no branch or a reserved branch), so there is no branch whose commits could show activity',
+        `keep the claim, ask the claimant to hand off, re-run claim once it has been quiet ${settings.staleClaimDays} days, or ${claimReleaseRoute(n, active.identity)}`
+      ));
+      return EXIT_CODES.CLAIM_LOST;
+    }
     if (availability.claimable !== true) {
       print(deps.stderr, msg(
         `the claim on #${n} by ${active.identity} is old enough to inspect`,
         availability.status === 'branch-active' ? 'the claimant branch has recent work' : 'claimant branch activity could not be established',
-        'keep the claim or confirm the owner has explicitly handed it off; retry only after branch state is clear'
+        availability.status === 'branch-active'
+          ? 'keep the claim or confirm the owner has explicitly handed it off; retry only after branch state is clear'
+          : `keep the claim, ask the claimant to hand off, ${stale ? 'retry when GitHub answers' : `re-run claim once it has been quiet ${settings.staleClaimDays} days`}, or ${claimReleaseRoute(n, active.identity)}`
       ));
       return EXIT_CODES.CLAIM_LOST;
     }
@@ -4303,6 +4340,9 @@ function printHelp(deps) {
 
 // --- Dispatch ---
 
+// C0/C1 controls (includes CR, LF, NEL, DEL) plus the Unicode line and paragraph separators.
+const CLAIM_IDENTITY_FORBIDDEN = /\p{Cc}|\p{Zl}|\p{Zp}/u;
+
 const COMMANDS = { new: cmdNew, claim: cmdClaim, lease: cmdLease, eligible: cmdEligible, owner: cmdOwner, log: cmdLog, close: cmdClose, answer: cmdAnswer, link: cmdLink, report: cmdReport, setup: cmdSetup };
 
 export async function run(argv, deps) {
@@ -4322,6 +4362,12 @@ export async function run(argv, deps) {
     return EXIT_CODES.USAGE_ERROR;
   }
   const { positional, flags } = parsed;
+  if (typeof flags.as === 'string' && CLAIM_IDENTITY_FORBIDDEN.test(flags.as)) {
+    printUsage(deps, '--as contains a control character or line separator',
+      'the claim identity is written into line-oriented comments and compared exactly, so a line break could forge a claim line',
+      'pass a single-line label without control characters');
+    return EXIT_CODES.USAGE_ERROR;
+  }
   const command = positional[0];
   const handler = COMMANDS[command];
   if (!handler) {
