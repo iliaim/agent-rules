@@ -5,6 +5,9 @@ an ambiguous mutation or closure audit.
 
 ## Claims
 
+- A confirmed matching handoff ends its lease immediately. Recheck canonical eligibility and claim
+  released work directly; there is no cooldown or override flag. Comment dates do not create waits;
+  unresolved prerequisites remain enforced through the canonical issue body, labels and dependencies.
 - For the ordinary claim/handoff workflow, see [Working an issue](issue-workflow.md#working-an-issue).
   A claim that has been quiet for several days (the repo's `staleClaimDays`, default 3) may be taken over.
   So may a younger claim with no activity for 6 hours: no comment on the issue and no commit on the
@@ -28,14 +31,22 @@ an ambiguous mutation or closure audit.
   older pass, a forged key, duplicate or mixed-case markers, missing `closed_at`, or conditional wording
   cannot make a closed issue appear clean.
 
+- For a live reading recorded on a Verify issue, put the reading in a comment on a merged PR whose
+  title or body references that Verify issue or its parent, then use the exact PR-comment URL on the
+  closure's `Evidence:` line. A pointer to the Verify issue itself, including its own comment, is not
+  accepted as durable evidence. If no such merged-PR comment exists, use a durable check URL or leave
+  the Verify open. The helper validates the PR merge and issue reference; it does not inspect the
+  comment's contents.
+
 ## Backlog health
 
 `report` (read-only) prints the backlog against its budget, what waits on the owner, P0s older than a
 day, claims gone quiet, the oldest and quietest issues, overdue `Verify:` checks, possible duplicates,
 parents whose children are all closed, closures lacking evidence, and leftover file-based trackers. It
-reads paginated GitHub issue-search envelopes (`repo:… is:issue`) with an explicit slurp/page-shape
-contract, so open pull requests cannot poison the issue backlog; it must report malformed, partial,
-oversized or failed nested coverage as exit 6/non-success rather than silently
+reads every complete JSON document from paginated GitHub issue-search (`repo:… is:issue`) and REST
+array responses, including gh 2.46's merged-array output, so open pull requests cannot poison the issue
+backlog; it must report malformed, truncated, partial, oversized or failed nested coverage as exit
+6/non-success rather than silently
 presenting an incomplete audit or an empty successful backlog. The quiet-claim audit narrows its
 comment reads through a complete `in:comments "Log · claimed:"` issue search; the closed-as-done
 window defaults to seven days and can be narrowed with `report --since YYYY-MM-DD`. The report prints
@@ -57,6 +68,18 @@ required nested evidence read. API failures, throttling and malformed responses 
 return exit 6 and suppress that section's repair routes, while independently complete sections retain
 their routes. Retry after the GitHub failure is resolved; incomplete counts are not proof of a clean
 audit.
+
+Use `report --claims-only [--json] [--repo O/R]` to run only the quiet-claim section. It rejects
+`--since` before repository lookup because that option narrows only closed-issue coverage. The mode
+uses the complete validated quiet-claim search and attempts every candidate once with at most four
+concurrent comment reads; `callsUsed` is one search plus one invocation per candidate. It emits
+action/repair rows only when every candidate response is complete and has canonical issue/comment
+identity. Search, candidate-response, pagination, identity, process or cleanup failures during the
+audit exit 6, report a finite safe failure code, and withhold all partial rows. If quiet-claim
+repository inference fails before the audit starts, the helper instead prints a fixed sanitized
+message and exits 6 before emitting report JSON; pass `--repo owner/name` to bypass that lookup.
+This result is not a full backlog or closure audit. Plain `report` and mutation commands retain their
+existing synchronous behavior.
 
 Run it when you triage, and read its first line — `new` and `close` print it too. A parent whose
 children are all closed is a prompt to check it, not a reason to close it: its own criteria often reach

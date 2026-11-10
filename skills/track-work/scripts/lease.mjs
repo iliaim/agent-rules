@@ -1,0 +1,94 @@
+import { createHash } from 'node:crypto';
+import { posix, win32 } from 'node:path';
+
+function claimIdentityFromBody(body) {
+  const match = (body || '').match(/^Log · claimed: ([^\n]+)(?:\n|$)/);
+  if (!match) return null;
+  return match[1].replace(/ \(took over a claim quiet since [^)]+\)$/, '');
+}
+
+const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
+
+// Caller-supplied correlation metadata; no provider lookup or liveness inference.
+export function validClaimOwner(value, versioned = false) {
+  const required = ['provider', 'nativeId', 'host', 'cwd'];
+  const allowed = [...required, 'projectId', 'version'];
+  const validText = (text) => typeof text === 'string' && text.trim().length > 0
+    && text === text.trim() && !/[\u0000-\u001f\u007f]/.test(text);
+  return isRecord(value)
+    && Object.keys(value).every((key) => allowed.includes(key))
+    && required.every((key) => validText(value[key]))
+    && (!hasOwn(value, 'projectId') || validText(value.projectId))
+    && ((!versioned && !hasOwn(value, 'version')) || value.version === 1)
+    && (posix.isAbsolute(value.cwd) || win32.isAbsolute(value.cwd));
+}
+
+// ownerStatus: 'legacy' (no owner line), 'valid', or 'invalid' (malformed or duplicated line).
+export function claimOwnerFromBody(body) {
+  const lines = String(body || '').split('\n').filter((line) => /^\s*Claim\s+owner\s*:/i.test(line));
+  if (!lines.length) return { owner: null, ownerStatus: 'legacy' };
+  if (lines.length !== 1 || !lines[0].startsWith('Claim owner: ')) return { owner: null, ownerStatus: 'invalid' };
+  try {
+    const owner = JSON.parse(lines[0].slice('Claim owner: '.length));
+    if (validClaimOwner(owner, true)) return { owner, ownerStatus: 'valid' };
+  } catch { /* Invalid metadata must not acquire legacy same-display privileges. */ }
+  return { owner: null, ownerStatus: 'invalid' };
+}
+
+export function sameClaimOwner(left, right) {
+  return !!left && !!right && ['provider', 'nativeId', 'host', 'cwd', 'projectId']
+    .every((key) => left[key] === right[key]);
+}
+
+// One rule for "is this claim mine?", shared by claim, eligible and lease.
+// With an owner record, only the same owner tuple matches. Without one, only a legacy
+// (owner-less) claim with the same identity matches, so a display name alone never
+// inherits a claim that carries an owner record.
+export function isOwnClaim(active, identity, owner) {
+  if (!active) return false;
+  return owner
+    ? sameClaimOwner(owner, active.owner)
+    : active.ownerStatus === 'legacy' && active.identity === identity;
+}
+
+// Returns null when no unreleased lease exists.
+// A handoff or activity only applies when both the active identity and token match the claim.
+export function activeClaimStatus(comments) {
+  const ordered = comments
+    .filter((comment) => /^(Log · claimed|Log · )/.test(comment.body || '')
+      && (/^Claim token: [^\s]+/m.test(comment.body || '') || (comment.body || '').startsWith('Log · claimed')))
+    .map((comment, index) => ({ comment, index }))
+    .sort((a, b) => {
+      const timeDiff = new Date(a.comment.created_at) - new Date(b.comment.created_at);
+      if (timeDiff) return timeDiff;
+      if (Number.isInteger(a.comment.id) && Number.isInteger(b.comment.id) && a.comment.id !== b.comment.id) {
+        return a.comment.id - b.comment.id;
+      }
+      return a.index - b.index;
+    });
+  let active = null;
+  for (const { comment } of ordered) {
+    const body = comment.body || '';
+    if (body.startsWith('Log · claimed')) {
+      const identity = claimIdentityFromBody(body);
+      const token = body.match(/^Claim token: ([^\s]+)/m)?.[1]
+        || `legacy:${createHash('sha256').update(`${identity}\0${comment.id || comment.html_url || comment.created_at}`).digest('hex').slice(0, 16)}`;
+      active = { identity, token, earliest: comment, latest: comment,
+        lastActivityAt: new Date(comment.created_at).getTime() };
+    } else if (active) {
+      const token = body.match(/^Claim token: ([^\s]+)/m)?.[1];
+      const identity = body.match(/^Claim identity: (.+)$/m)?.[1];
+      if (token === active.token && identity === active.identity && body.startsWith('Log · handoff')) {
+        active = null;
+      } else if (token === active.token && identity === active.identity) {
+        const timestamp = new Date(comment.created_at).getTime();
+        if (Number.isFinite(timestamp)) active.lastActivityAt = Math.max(active.lastActivityAt, timestamp);
+      }
+    }
+  }
+  if (active) {
+    return { ...active, ...claimOwnerFromBody(active.latest.body), lastCommentAt: active.lastActivityAt };
+  }
+  return null;
+}

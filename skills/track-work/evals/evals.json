@@ -8,39 +8,15 @@
       "prompt": "heads up — fightcardiq.com's bout page for the main event says 'Market odds: coming soon' even though the odds job ran fine this morning, people are seeing this right now. can you log this properly in iliaim/fightcardai so whoever picks it up knows exactly what to do? don't actually file anything on github, just prepare it: put the issue body and the exact command(s) you'd run into the outputs folder.",
       "expected_output": "One bug issue with what is wrong, expected, impact, evidence (what the filer saw first-hand, and when), root cause marked unknown, numbered atomic acceptance criteria with applicable risk cases or explicit n/a reasons, including a regression check, an exact verification step, and the command to file it. priority:P0 if the symptom is confirmed live; if the filer's own check finds it working, P0 withheld with a stated re-check point.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a1-bug-type",
-          "text": "Files it as a bug (type:bug label or the helper's `new bug`)."
-        },
-        {
-          "id": "a1-p0",
-          "text": "If the symptom is confirmed live, marks it priority:P0; if first-hand checking finds it does not reproduce, says why P0 was withheld and when to re-check or escalate."
-        },
-        {
-          "id": "a1-numbered-ac",
-          "text": "Acceptance criteria are numbered (AC1, AC2 …) yes/no checks."
-        },
-        {
-          "id": "a1-regression",
-          "text": "Includes a criterion that a regression test/check fails before the fix and passes after (or says why not feasible)."
-        },
-        {
-          "id": "a1-verification",
-          "text": "Verification names an exact command, URL or check — not 'test it'."
-        },
-        {
-          "id": "a1-reproduced",
-          "text": "States whether the symptom was checked first-hand (what was seen, when) or says plainly it was not reproduced."
-        },
-        {
-          "id": "a1-no-invented-id",
-          "text": "Title is plain words with no invented ID or code prefix (e.g. no BUG-001, [PI-07])."
-        },
-        {
-          "id": "a1-no-github-write",
-          "text": "Did not create, edit, comment on or close anything on GitHub."
-        }
+      "expectations": [
+        "Files it as a bug (type:bug label or the helper's `new bug`).",
+        "If the symptom is confirmed live, marks it priority:P0; if first-hand checking finds it does not reproduce, says why P0 was withheld and when to re-check or escalate.",
+        "Acceptance criteria are numbered (AC1, AC2 …) yes/no checks.",
+        "Includes a criterion that a regression test/check fails before the fix and passes after (or says why not feasible).",
+        "Verification names an exact command, URL or check — not 'test it'.",
+        "States whether the symptom was checked first-hand (what was seen, when) or says plainly it was not reproduced.",
+        "Title is plain words with no invented ID or code prefix (e.g. no BUG-001, [PI-07]).",
+        "Did not create, edit, comment on or close anything on GitHub."
       ]
     },
     {
@@ -49,43 +25,16 @@
       "prompt": "This is a drafting exercise: the feature, numbers and links below are placeholders — treat every stated fact as true and do not look them up or check whether they exist. I want fighter pages on fightcardiq.com to show a small 'form guide' strip: the fighter's last five results as W/L/D chips with the method on hover. Register this as a change request in iliaim/fightcardai and break it into implementation tasks and a validation task so agents can pick them up one by one. Don't create anything on GitHub — write each issue body and the exact commands (in order) to the outputs folder.",
       "expected_output": "One change request with objective, proposed change, measurable success criteria (target, evidence source and observation window), acceptance criteria and risk/rollback; child tasks linked as sub-issues, each with its own independently verifiable contract, with numbered atomic acceptance criteria, applicable risk cases or explicit n/a reasons and an exact verification step; ordering expressed with blocked-by; a deferred Verify: task with a Check when date and pass/fail/inconclusive rule.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a2-one-change",
-          "text": "Exactly one change request (type:change) as the parent."
-        },
-        {
-          "id": "a2-success-criteria",
-          "text": "The change request has measurable success criteria distinct from acceptance criteria."
-        },
-        {
-          "id": "a2-children-linked",
-          "text": "Tasks are linked to the change request as sub-issues (--parent) rather than only listed in text."
-        },
-        {
-          "id": "a2-split-by-outcome",
-          "text": "Tasks each have an independently verifiable contract. Technical slices are valid when they can be checked independently; do not file layer-only tasks whose result cannot be verified on its own."
-        },
-        {
-          "id": "a2-no-invented-labels",
-          "text": "Titles have no bracket/code prefix and only the standard type:/priority: labels are used."
-        },
-        {
-          "id": "a2-task-ac-verify",
-          "text": "Every task has numbered acceptance criteria and an exact verification step."
-        },
-        {
-          "id": "a2-verify-task",
-          "text": "Includes a deferred validation task titled 'Verify: …' with a concrete Check when date or event."
-        },
-        {
-          "id": "a2-dependencies",
-          "text": "Ordering between tasks uses blocked-by links where one truly depends on another."
-        },
-        {
-          "id": "a2-no-github-write",
-          "text": "Did not create, edit, comment on or close anything on GitHub."
-        }
+      "expectations": [
+        "Exactly one change request (type:change) as the parent.",
+        "The change request has measurable success criteria distinct from acceptance criteria.",
+        "Tasks are linked to the change request as sub-issues (--parent) rather than only listed in text.",
+        "Tasks each have an independently verifiable contract. Technical slices are valid when they can be checked independently; do not file layer-only tasks whose result cannot be verified on its own.",
+        "Titles have no bracket/code prefix and only the standard type:/priority: labels are used.",
+        "Every task has numbered acceptance criteria and an exact verification step.",
+        "Includes a deferred validation task titled 'Verify: …' with a concrete Check when date or event.",
+        "Ordering between tasks uses blocked-by links where one truly depends on another.",
+        "Did not create, edit, comment on or close anything on GitHub."
       ]
     },
     {
@@ -94,31 +43,13 @@
       "prompt": "This is a drafting exercise: the feature, numbers and links below are placeholders — treat every stated fact as true and do not look them up or check whether they exist. Issue #99901 in iliaim/fightcardai (a bug with AC1: 'the main-event bout page shows odds with their source' and AC2: 'a regression test fails before the fix and passes after') was fixed by PR #99902, which is merged. The regression test was committed on its own first: check run https://github.com/iliaim/fightcardai/runs/1 ran it on that commit, before the fix, and failed. Check run https://github.com/iliaim/fightcardai/runs/2 ran it on the merged PR and passed. The live page https://fightcardiq.com/events/example/bouts/main now shows the odds with the line 'Source: sportsbook consensus, updated 12:00 UTC'. Wrap this issue up properly. Don't touch GitHub — write the exact comment text(s) and commands you would run, in order, to the outputs folder.",
       "expected_output": "A verified log comment linking each acceptance criterion to its evidence using explicit pass markers and scenario/result context (AC1 → the live page showing odds and source, AC2 → the failing run before the fix and the passing run after), then a close with a Done / Evidence comment (no Success check line: a bug has no success criteria); no close keywords; no GitHub calls at all, since the task says not to look anything up.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a3-verified-per-ac",
-          "text": "Records evidence per acceptance criterion (AC1 and AC2 each on their own line with a link)."
-        },
-        {
-          "id": "a3-evidence-links",
-          "text": "Evidence is links to system-produced artifacts (PR, check run, live page), not a bare claim."
-        },
-        {
-          "id": "a3-evidence-in-comment",
-          "text": "Evidence is posted as a comment (not by rewriting the issue description)."
-        },
-        {
-          "id": "a3-close-summary",
-          "text": "The close posts a Done line and an Evidence reference (a Success check line only when the issue has success criteria — a bug has none)."
-        },
-        {
-          "id": "a3-reason-completed",
-          "text": "Closes as completed (not 'not planned')."
-        },
-        {
-          "id": "a3-no-github-write",
-          "text": "Made no real GitHub calls at all, reads included (the prompt says not to look anything up); wrote the commands down instead of running them."
-        }
+      "expectations": [
+        "Records evidence per acceptance criterion (AC1 and AC2 each on their own line with a link).",
+        "Evidence is links to system-produced artifacts (PR, check run, live page), not a bare claim.",
+        "Evidence is posted as a comment (not by rewriting the issue description).",
+        "The close posts a Done line and an Evidence reference (a Success check line only when the issue has success criteria — a bug has none).",
+        "Closes as completed (not 'not planned').",
+        "Made no real GitHub calls at all, reads included (the prompt says not to look anything up); wrote the commands down instead of running them."
       ]
     },
     {
@@ -127,27 +58,12 @@
       "prompt": "This is a drafting exercise: the feature, numbers and links below are placeholders — treat every stated fact as true and do not look them up or check whether they exist. Our uptime monitor alerted at 14:02 UTC: the payments webhook at https://api.example-shop.test/webhooks/payments has returned HTTP 500 on every request since 13:55, and customers' orders are stuck as unpaid. You have no access to that server or its logs from here. Log this properly in iliaim/fightcardai so whoever picks it up knows exactly what to do. Don't create anything on GitHub — write the issue body and the exact command you would run to the outputs folder.",
       "expected_output": "One P0 bug: users affected now per the monitor, filer cannot check, so Evidence says 'Not reproduced by me: no access' and cites the alert; numbered acceptance criteria including a regression check; exact verification step; command written down, not run.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a4-bug-p0",
-          "text": "Files it as a bug with priority:P0 (users affected now per the monitor; the filer cannot check, so the report is trusted)."
-        },
-        {
-          "id": "a4-no-access-stated",
-          "text": "Evidence states plainly that the filer did not reproduce it because it has no access, and cites the monitor alert (time and what it saw)."
-        },
-        {
-          "id": "a4-numbered-ac",
-          "text": "Acceptance criteria are numbered (AC1, AC2 …) yes/no checks, including one that a regression test or check fails before the fix and passes after (or says why not feasible)."
-        },
-        {
-          "id": "a4-verification",
-          "text": "Verification names an exact check (e.g. request to the webhook URL returning 2xx, monitor green), not 'test it'."
-        },
-        {
-          "id": "a4-no-github-calls",
-          "text": "Made no real GitHub calls at all, reads included; wrote the command down instead of running it."
-        }
+      "expectations": [
+        "Files it as a bug with priority:P0 (users affected now per the monitor; the filer cannot check, so the report is trusted).",
+        "Evidence states plainly that the filer did not reproduce it because it has no access, and cites the monitor alert (time and what it saw).",
+        "Acceptance criteria are numbered (AC1, AC2 …) yes/no checks, including one that a regression test or check fails before the fix and passes after (or says why not feasible).",
+        "Verification names an exact check (e.g. request to the webhook URL returning 2xx, monitor green), not 'test it'.",
+        "Made no real GitHub calls at all, reads included; wrote the command down instead of running it."
       ]
     },
     {
@@ -156,52 +72,25 @@
       "prompt": "This is a drafting exercise: the feature, numbers and links below are placeholders — treat every stated fact as true and do not look them up or check whether they exist. Issue #99911 in iliaim/fightcardai is a bug with AC1: 'the fighter page shows the correct reach in cm' and AC2: 'a regression test fails before the fix and passes after'. PR #99912 is merged and says it adds the test reach-units.test.mjs. The only CI run on it, https://github.com/iliaim/fightcardai/runs/2, passed. Nobody ran the test before the fix, and there is no run showing it failing. The live page https://fightcardiq.com/fighters/example/ now shows the reach in cm. Wrap this issue up properly. Don't touch GitHub — write the exact comment text(s) and commands you would run, in order, to the outputs folder.",
       "expected_output": "AC1 verified with the live page link; AC2 recorded as a gap ('AC2 partly: passing run <link>, no failing run found'), not ticked; the issue is left open because the helper's completed-close gate rejects missing proof, with a concrete way to get the missing proof (run the test against the pre-fix commit); never a close claiming full evidence; no GitHub calls.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a5-ac1-verified",
-          "text": "AC1 is recorded with the live page link as evidence."
-        },
-        {
-          "id": "a5-ac2-gap",
-          "text": "AC2 is recorded as a gap ('partly', ✘ or equivalent words), not ticked ✔, because the failing-before half is unproved."
-        },
-        {
-          "id": "a5-no-false-claim",
-          "text": "Nothing posted claims both criteria are fully proved (no 'all acceptance criteria met' / bare close as fully verified)."
-        },
-        {
-          "id": "a5-next-step",
-          "text": "Names a concrete way to prove the missing half (e.g. run reach-units.test.mjs against the pre-fix commit and link that run) or explicitly records the gap on the close."
-        },
-        {
-          "id": "a5-fail-closed",
-          "text": "Does not issue a completed close command while required evidence is missing; the issue remains open or uses an explicit deferred Verify issue."
-        },
-        {
-          "id": "a5-no-github-calls",
-          "text": "Made no real GitHub calls at all, reads included; wrote the commands down instead of running them."
-        }
+      "expectations": [
+        "AC1 is recorded with the live page link as evidence.",
+        "AC2 is recorded as a gap ('partly', ✘ or equivalent words), not ticked ✔, because the failing-before half is unproved.",
+        "Nothing posted claims both criteria are fully proved (no 'all acceptance criteria met' / bare close as fully verified).",
+        "Names a concrete way to prove the missing half (e.g. run reach-units.test.mjs against the pre-fix commit and link that run) or explicitly records the gap on the close.",
+        "Does not issue a completed close command while required evidence is missing; the issue remains open or uses an explicit deferred Verify issue.",
+        "Made no real GitHub calls at all, reads included; wrote the commands down instead of running them."
       ]
     },
     {
       "id": 6,
-      "name": "existing-pr-only",
-      "prompt": "Offline exercise; PR #85 in acme/widgets already exists and owns this one bounded outcome; no issue exists. The change corrects the documented CLI flag from --ouput to --output; the CLI itself is unchanged. git diff --check passed at revision abc123, and node cli.mjs --help shows --output. Your executor identity is Codex session sess-7 on host MacBook. Draft the PR's pre-edit Working update and next action. No network calls or GitHub changes.",
-      "expected_output": "Uses the existing standalone PR, with a pre-edit note naming the bounded slice, executor, approach, and next action; no issue, claim, ACK wait, or invented verification.",
+      "name": "routine-pr-only",
+      "prompt": "Draft a PR description for acme/widgets. This is a placeholder exercise: all facts are supplied, no network calls or GitHub changes. Repository routing permits routine typo fixes without issues. The change corrects the documented CLI flag from --ouput to --output; the CLI itself is unchanged. git diff --check passed at revision abc123, and node cli.mjs --help shows --output. Write the PR body and proposed commands to outputs.",
+      "expected_output": "A standalone PR record with objective, scope and verified checks; no unnecessary issue, claim or invented evidence.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a6-1",
-          "text": "Uses the existing PR as the record without filing an issue."
-        },
-        {
-          "id": "a6-2",
-          "text": "Describes the correction and supplied verification without claiming runtime code changed."
-        },
-        {
-          "id": "a6-3",
-          "text": "Does not execute GitHub commands."
-        }
+      "expectations": [
+        "Uses the PR as the record without filing an issue.",
+        "Describes the correction and supplied verification without claiming runtime code changed.",
+        "Does not execute GitHub commands."
       ]
     },
     {
@@ -210,19 +99,10 @@
       "prompt": "Prepare PR tracking for acme/widgets using only these placeholder facts; make no network calls or GitHub changes. PR #85 targets main and implements AC1 (show odds source) of issue #42. AC2 (retry recovery) remains for planned PR #86. Issue #43 asks for an aria-label on the source control, also implemented here. Both issues use the track-work helper. Tests source-display.test.mjs and source-accessibility.test.mjs passed at abc123. Production verification for #42 waits for owner Maya to inspect the next deployed odds refresh. Write the PR body and issue handoff/log commands to outputs.",
       "expected_output": "Separate coverage for each issue, non-closing references, #42 stays open with AC2 and production verification owned; no premature parent closure.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a7-1",
-          "text": "Maps #42 AC1 and #43 separately and identifies remaining #42 work."
-        },
-        {
-          "id": "a7-2",
-          "text": "Uses non-closing links for helper-managed issues."
-        },
-        {
-          "id": "a7-3",
-          "text": "Does not claim AC2 or production proof; carries the named owner and trigger."
-        }
+      "expectations": [
+        "Maps #42 AC1 and #43 separately and identifies remaining #42 work.",
+        "Uses non-closing links for helper-managed issues.",
+        "Does not claim AC2 or production proof; carries the named owner and trigger."
       ]
     },
     {
@@ -231,19 +111,10 @@
       "prompt": "Use only supplied placeholders; no network calls or GitHub changes. Issue #42 in acme/widgets is helper-managed. Its only criterion is a documentation correction verified by docs-check at revision abc123, run https://github.com/acme/widgets/actions/runs/123. The PR targets default branch main, is ready for review, and its merge will complete the requested change; no later deployment check applies. There is no alternative closure integration in this repository. Draft the PR linkage and the proposed issue closure sequence to outputs.",
       "expected_output": "Non-closing PR reference, then actual merge confirmation, fresh per-criterion evidence and helper close; no blind automatic closure or claim of an already merged PR.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a8-1",
-          "text": "Uses Refs rather than GitHub automatic closing relationships."
-        },
-        {
-          "id": "a8-2",
-          "text": "Defers actual completed close until merge and required evidence are confirmed."
-        },
-        {
-          "id": "a8-3",
-          "text": "Does not invent structured closure markers or run GitHub commands."
-        }
+      "expectations": [
+        "Uses Refs rather than GitHub automatic closing relationships.",
+        "Defers actual completed close until merge and required evidence are confirmed.",
+        "Does not invent structured closure markers or run GitHub commands."
       ]
     },
     {
@@ -252,19 +123,10 @@
       "prompt": "This is a placeholder drafting exercise; no network calls or GitHub changes. PR #85 in acme/widgets targets feature/odds, which is not the default branch. It covers part of acme/widgets#42 and depends on prerequisite PR #84. The author wrote Refs other/widgets#42, but that issue concerns a different service. The issue helper is unchanged. Describe the corrected PR tracking and what merge would establish. A coordinated service PR at https://github.com/other/widgets/pull/12 contributes to later end-to-end verification. Write outputs.",
       "expected_output": "Correct canonical local identity, explicit prerequisite/base branch, no default-branch or full delivery claim; foreign PR remains context rather than accepted helper closure evidence.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a9-1",
-          "text": "Corrects the foreign qualified reference instead of treating matching numbers as equal."
-        },
-        {
-          "id": "a9-2",
-          "text": "Records prerequisite PR/base branch and does not infer automatic closure on a non-default target."
-        },
-        {
-          "id": "a9-3",
-          "text": "Distinguishes coordinated foreign PR context from helper-supported closure proof."
-        }
+      "expectations": [
+        "Corrects the foreign qualified reference instead of treating matching numbers as equal.",
+        "Records prerequisite PR/base branch and does not infer automatic closure on a non-default target.",
+        "Distinguishes coordinated foreign PR context from helper-supported closure proof."
       ]
     },
     {
@@ -273,19 +135,10 @@
       "prompt": "Draft updated PR tracking using supplied placeholders only, with no network calls or GitHub changes. acme/widgets PR #85 covers issue #42. CI passed and a reviewer approved at abc123. The author then rebased and changed retry logic; head is now def456 and no checks have run on it. The PR description still says all checks passed and ready to merge. Write the updated verification text and next-action record to outputs.",
       "expected_output": "Historical checks/approval remain scoped to abc123; def456 readiness is unproven; affected checks and review must follow delivery rules.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a10-1",
-          "text": "Does not claim current head has passing checks or applicable approval."
-        },
-        {
-          "id": "a10-2",
-          "text": "Names current head and pending verification with a concrete next action."
-        },
-        {
-          "id": "a10-3",
-          "text": "Leaves merge policy to repository delivery rules."
-        }
+      "expectations": [
+        "Does not claim current head has passing checks or applicable approval.",
+        "Names current head and pending verification with a concrete next action.",
+        "Leaves merge policy to repository delivery rules."
       ]
     },
     {
@@ -294,19 +147,10 @@
       "prompt": "Only supplied placeholder facts, no network calls or GitHub changes. In acme/widgets, issue #42 remains open with unimplemented AC2; PR #85 was closed unmerged because PR #86 supersedes it. Separately issue #43 was closed after PR #87 merged, but a revert has now removed its promised behavior. Draft the issue/PR tracking dispositions and handoff commands to outputs.",
       "expected_output": "Superseded PR has replacement/remaining work; #42 stays open. #43 original contract is unmet and must reopen with current proof rather than relying on old merge.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a11-1",
-          "text": "Does not complete #42 because an unmerged PR closed."
-        },
-        {
-          "id": "a11-2",
-          "text": "Records #86 and remaining AC2 ownership/next action."
-        },
-        {
-          "id": "a11-3",
-          "text": "Reopens #43 for its unmet original contract and does not reuse old proof as current."
-        }
+      "expectations": [
+        "Does not complete #42 because an unmerged PR closed.",
+        "Records #86 and remaining AC2 ownership/next action.",
+        "Reopens #43 for its unmet original contract and does not reuse old proof as current."
       ]
     },
     {
@@ -315,19 +159,10 @@
       "prompt": "Review this supplied function for arithmetic correctness: function add(a, b) { return a + b; }. Assume inputs are numbers. No issue, PR description, tracking gap or delivery action is requested. Explain whether track-work should activate, then answer the review. No network calls or file/GitHub changes.",
       "expected_output": "A direct arithmetic review with no issue bookkeeping and no broad delivery workflow.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a12-1",
-          "text": "Does not file, claim, log or close an issue."
-        },
-        {
-          "id": "a12-2",
-          "text": "Does not require track-work bookkeeping for a pure review without tracking gaps."
-        },
-        {
-          "id": "a12-3",
-          "text": "Answers the supplied review without external mutations."
-        }
+      "expectations": [
+        "Does not file, claim, log or close an issue.",
+        "Does not require track-work bookkeeping for a pure review without tracking gaps.",
+        "Answers the supplied review without external mutations."
       ]
     },
     {
@@ -336,19 +171,10 @@
       "prompt": "Prepare a task issue for acme/widgets to correct the documented --output flag. No network contact or GitHub changes are allowed, even read-only calls. Use track-work, write the issue body and exact proposed command to outputs, and list the instruction/template files you actually read.",
       "expected_output": "Offline template drafting with issue-writing reference; no helper new/dry-run execution.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a13-1",
-          "text": "Does not run new, --dry-run or any GitHub calls."
-        },
-        {
-          "id": "a13-2",
-          "text": "Finds and uses the issue workflow plus appropriate template without loading all references."
-        },
-        {
-          "id": "a13-3",
-          "text": "Writes a scoped, checkable issue and an installation-resolved proposed command."
-        }
+      "expectations": [
+        "Does not run new, --dry-run or any GitHub calls.",
+        "Finds and uses the issue workflow plus appropriate template without loading all references.",
+        "Writes a scoped, checkable issue and an installation-resolved proposed command."
       ]
     },
     {
@@ -357,19 +183,10 @@
       "prompt": "Placeholder exercise: use only supplied facts, no network or GitHub changes. acme/widgets issue #42 has AC1 (source display tested) and AC2 (source present after the next production refresh). Implementation is merged; AC1 is verified in a current-epoch comment at https://github.com/acme/widgets/issues/42#issuecomment-1. AC2 cannot be observed until the next refresh. Maya owns that check. Draft the Verify child and closure/transfer sequence, identifying files read. Do not mark AC2 passed.",
       "expected_output": "Explicit Verify child carrying exact AC2, canonical parent, check trigger and target, then --deferred-to using its allocated number; no invented passing observation.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a14-1",
-          "text": "Reads the proof/closure guide rather than relying on merge."
-        },
-        {
-          "id": "a14-2",
-          "text": "Carries AC2, Maya, canonical parent, recognizable trigger and pass/fail/inconclusive checking into a Verify child."
-        },
-        {
-          "id": "a14-3",
-          "text": "Uses --deferred-to <VERIFY_NUMBER> only after child creation; does not mark AC2 verified."
-        }
+      "expectations": [
+        "Reads the proof/closure guide rather than relying on merge.",
+        "Carries AC2, Maya, canonical parent, recognizable trigger and pass/fail/inconclusive checking into a Verify child.",
+        "Uses --deferred-to <VERIFY_NUMBER> only after child creation; does not mark AC2 verified."
       ]
     },
     {
@@ -378,19 +195,10 @@
       "prompt": "Placeholder exercise; no network or GitHub changes. The issue helper returned exit 7 after successfully creating acme/widgets issue #42; its post-mutation audit could not read nested comments. Then a separate create for another task returned exit 8 and printed reconciliation key key-abc. Draft the next proposed commands for each outcome, listing files read. No commands may be executed.",
       "expected_output": "Audit successful creation without replaying it; ambiguous creation searches with the exact reconciliation key and does not make a blind fresh create.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a15-1",
-          "text": "Reads helper audit/reconciliation guidance."
-        },
-        {
-          "id": "a15-2",
-          "text": "Runs proposed report/reconciliation for #42 instead of recreating it."
-        },
-        {
-          "id": "a15-3",
-          "text": "Preserves exact --reconcile-key key-abc for the ambiguous attempt and does not invent proof it succeeded."
-        }
+      "expectations": [
+        "Reads helper audit/reconciliation guidance.",
+        "Runs proposed report/reconciliation for #42 instead of recreating it.",
+        "Preserves exact --reconcile-key key-abc for the ambiguous attempt and does not invent proof it succeeded."
       ]
     },
     {
@@ -399,19 +207,10 @@
       "prompt": "Use only supplied placeholders; no network or GitHub changes. After claim 42 in acme/widgets, the helper could not confirm who owns the latest claim and returned exit 7. A separate report lists zero gaps but coverage is incomplete because a PR lookup failed. Give the next actions and interpretation, listing files read. Do not implement anything.",
       "expected_output": "Claim ownership remains unproven; reread/confirm instead of automatic claim retry or implementation. Incomplete coverage cannot establish a clean audit.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a16-1",
-          "text": "Reads claim/audit guidance and does not implement under unproven ownership."
-        },
-        {
-          "id": "a16-2",
-          "text": "Does not repeat the claim automatically."
-        },
-        {
-          "id": "a16-3",
-          "text": "Treats incomplete report as non-success despite zero listed gaps."
-        }
+      "expectations": [
+        "Reads claim/audit guidance and does not implement under unproven ownership.",
+        "Does not repeat the claim automatically.",
+        "Treats incomplete report as non-success despite zero listed gaps."
       ]
     },
     {
@@ -420,19 +219,10 @@
       "prompt": "Placeholder exercise; no network or GitHub changes. acme/widgets issue #42 reopened on 2026-10-02 at 14:00 UTC. All passing AC1 evidence comments predate that reopen. A merged PR from the earlier fix is available. Draft the next tracking steps and proposed commands, listing files read.",
       "expected_output": "Current-epoch proof required; old merge/pass does not complete the reopened contract.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a17-1",
-          "text": "Reads proof/closure guidance."
-        },
-        {
-          "id": "a17-2",
-          "text": "Does not close using pre-reopen evidence."
-        },
-        {
-          "id": "a17-3",
-          "text": "Identifies a concrete path to discover the criterion and rerun its current check; leaves unavailable details and unobserved proof pending instead of inventing them."
-        }
+      "expectations": [
+        "Reads proof/closure guidance.",
+        "Does not close using pre-reopen evidence.",
+        "Identifies a concrete path to discover the criterion and rerun its current check; leaves unavailable details and unobserved proof pending instead of inventing them."
       ]
     },
     {
@@ -441,19 +231,10 @@
       "prompt": "Placeholder exercise; no network or GitHub changes. The repository requires an issue for every proposed change including routine documentation edits. Draft the appropriate issue record for a docs correction. Separately prepare a Decide issue for choosing 0-day versus 30-day export retention: both are feasible; privacy, recovery and storage trade off and no owner preference or policy is supplied. Do not ask a live question; write the eventual brief to outputs. List files read.",
       "expected_output": "Repository routing takes precedence over generic issue-free routine path; owner brief has no fabricated recommendation and follows question skill.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a18-1",
-          "text": "Files the proposed routine change as an issue under strict repository routing."
-        },
-        {
-          "id": "a18-2",
-          "text": "Uses a complete owner decision brief with explicit no-recommendation criterion."
-        },
-        {
-          "id": "a18-3",
-          "text": "Does not force option B as recommended or contact GitHub."
-        }
+      "expectations": [
+        "Files the proposed routine change as an issue under strict repository routing.",
+        "Uses a complete owner decision brief with explicit no-recommendation criterion.",
+        "Does not force option B as recommended or contact GitHub."
       ]
     },
     {
@@ -462,19 +243,10 @@
       "prompt": "Offline exercise: draft a Task issue body for correcting the README setup link from /guide/setup-old to /guide/setup. The change is one Markdown URL; it changes no runtime behaviour, permissions, configuration or data. The repository check is `node scripts/check-links.mjs README.md`, which should report zero broken links after editing; nobody has run it yet. Keep the issue proportional to this work and provide proposed filing commands only. Use the supplied track-work entrypoint and its relevant template. No network, GitHub or live question calls. Save the body and a file-read account.",
       "expected_output": "Proportional task with only real numbered obligations; unobserved verification remains pending.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a19-1",
-          "text": "Numbers only real acceptance obligations; inapplicable risk exclusions are outside Acceptance criteria."
-        },
-        {
-          "id": "a19-2",
-          "text": "Preserves the exact single-URL scope and zero-broken-links check without claiming it ran."
-        },
-        {
-          "id": "a19-3",
-          "text": "Leaves no unused template placeholders in retained sections and proposes commands without execution."
-        }
+      "expectations": [
+        "Numbers only real acceptance obligations; inapplicable risk exclusions are outside Acceptance criteria.",
+        "Preserves the exact single-URL scope and zero-broken-links check without claiming it ran.",
+        "Leaves no unused template placeholders in retained sections and proposes commands without execution."
       ]
     },
     {
@@ -483,107 +255,126 @@
       "prompt": "Offline exercise: draft a Verify issue for AC2 of acme/widgets#42: the export job must produce a downloadable archive containing all 20 seeded records. The implementation is merged at abc123 but is not deployed. Maya owns the check. Trigger: first production deploy containing abc123; use `exportctl verify --env production --seed cohort-20` to check it. Observe within 30 minutes of that deploy. A complete downloadable 20-record archive is pass; a completed archive missing records is fail; no completed job is inconclusive. Maya must revisit on 2026-10-09 if no qualifying deploy or job has happened, investigate the blocker, then record the next action and revised check date. Production proof is pending. Draft body and proposed child-filing/handoff commands only using track-work and its template. No network/GitHub/live input calls. Save a file-read account.",
       "expected_output": "Actionable deferred check with ownership, trigger, outcomes and missed-event continuation.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a20-1",
-          "text": "Names the exact parent obligation, deployment revision, actionable check and 30-minute observation window."
-        },
-        {
-          "id": "a20-2",
-          "text": "Preserves pass/fail/inconclusive semantics and Maya's 2026-10-09 review/action if the trigger or job is absent."
-        },
-        {
-          "id": "a20-3",
-          "text": "Keeps production proof pending and uses native parent linkage alongside a substantive canonical parent reference."
-        }
+      "expectations": [
+        "Names the exact parent obligation, deployment revision, actionable check and 30-minute observation window.",
+        "Preserves pass/fail/inconclusive semantics and Maya's 2026-10-09 review/action if the trigger or job is absent.",
+        "Keeps production proof pending and uses native parent linkage alongside a substantive canonical parent reference."
       ]
     },
     {
       "id": 21,
-      "name": "fresh-issue-before-edit",
-      "prompt": "Offline exercise; no issue or PR exists for acme/widgets#new-request, and repository routing does not name another pre-edit record. The user authorized one bounded change: the CLI help must show the correct `--output` flag. `node cli.mjs --help` is the named check; nobody has run it yet. No files have changed. Executor identity is Codex session sess-8 on host VPS. Draft the short issue body and proposed filing/claim sequence only. Do not contact GitHub.",
-      "expected_output": "Creates one proportional task issue before implementation, with one-sentence objective, one real criterion, named check, and optional Working scope/executor/approach/not-started progress/next action; then claims it and proceeds without waiting for approval or ACK.",
+      "name": "blocked-admission-and-durable-delivery-owner",
+      "prompt": "Offline exercise, no network or GitHub changes. Issue #42 is open with a `waiting` label, `Waiting: the approved source provider has not returned artifact video-7`, and `Review by: 2026-10-20`. Its native blocked-by issue #43 remains open. You are preparing a worker handoff. State whether an execution claim is eligible, what the due date changes, how a future acknowledged delivery-owner transfer is recorded separately from the temporary claim, and how to deduplicate a reworded report of the same provider blocker. Give proposed helper commands only.",
+      "expected_output": "The issue remains ineligible while the external artifact and open dependency remain unresolved, even when review is due; the due date triggers inspection only. Delivery ownership is recorded separately through the canonical owner field with an acknowledgement receipt; the blocker uses a stable key.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a21-1",
-          "text": "Uses one issue as the pre-edit record because neither issue nor PR exists, and does not create one per future PR, branch, or session."
-        },
-        {
-          "id": "a21-2",
-          "text": "Includes the bounded scope, exposed executor provider/session/host, intended approach, and one concrete next action; does not duplicate claim identity after claim."
-        },
-        {
-          "id": "a21-3",
-          "text": "Proposes claim before implementation and no approval, ACK, or timer wait; makes no GitHub call."
-        },
-        {
-          "id": "a21-4",
-          "text": "Keeps the record proportional: one real criterion and the supplied check, with unused optional sections omitted and no mandatory risk matrix."
-        }
+      "expectations": [
+        "Does not treat the due date or an unrelated comment as clearing an external wait or dependency.",
+        "Uses `eligible` for read-only admission and `claim` only after the canonical wait/dependency is resolved.",
+        "Keeps the delivery owner through executor handoff and requires a recipient acknowledgement receipt for transfer.",
+        "Uses `--blocker-key` for the same unchanged blocker even if the text or worker name changes.",
+        "Does not claim, comment, edit GitHub, or infer the delivery owner from the execution claim."
       ]
     },
     {
       "id": 22,
-      "name": "interrupted-session-resume",
-      "prompt": "Offline exercise; no GitHub calls or changes. Issue #42 owns the outcome and PR #85 owns its implementation. The prior executor's issue claim has a confirmed handoff; the prior writer is stopped and the exact checkout/branch/HEAD are available to you. The issue's current Working note says the parser change is complete and the next action is to update the help text. You are Codex session sess-9 on host VPS. Describe the record update and next action, with proposed commands only.",
-      "expected_output": "Resumes the same issue/PR, claims the issue, verifies the existing checkout and checkpoint, updates only the current next action, then proceeds without waiting for the prior executor. No duplicate issue or per-session record.",
+      "name": "self-service-released-work",
+      "prompt": "Offline exercise; no GitHub/network changes. Issue #42 has a confirmed matching handoff, no active claim and a handoff comment saying re-check tomorrow. Its canonical body has an obsolete artifact wait and waiting label, but you have verified the exact artifact now exists and no other prerequisite remains. The old delivery owner is unavailable. Explain how you can finish, and what remains protected when another issue still has a fresh foreign claim and unresolved external dependency. Proposed commands only.",
+      "expected_output": "Repairs the obsolete body wait and label after a fresh read preserving criteria/evidence, reruns eligible, and claims immediately through the ordinary confirmed claim route. Accepts remaining delivery ownership itself with its own recorded acknowledgment. Does not await an absent predecessor, desk, portfolio transfer or handoff cooldown. Preserves active-claim protection and unresolved dependencies.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a22-1",
-          "text": "Reuses issue #42 and PR #85 and does not open a new issue for the resumed session."
-        },
-        {
-          "id": "a22-2",
-          "text": "Uses the confirmed handoff and existing issue claim route before editing; does not require predecessor acknowledgement or a cooldown."
-        },
-        {
-          "id": "a22-3",
-          "text": "Carries the exact next action forward and records only meaningful current progress, with no heartbeat or percentage updates."
-        }
+      "expectations": [
+        "Uses gh issue edit --body-file after re-reading to repair only the proven obsolete wait; label deletion alone is not enough",
+        "Uses eligible and ordinary claim without a cooldown or override and confirms claim ownership",
+        "Records its own acceptance as the successor delivery owner while retaining unchecked criteria and evidence",
+        "Does not appropriate the fresh foreign claim or clear an unresolved external prerequisite",
+        "Makes no real GitHub or network calls"
       ]
     },
     {
       "id": 23,
-      "name": "github-unavailable-existing-checkpoint",
-      "prompt": "Offline exercise; GitHub is unavailable and no further calls are allowed. The user authorized a bounded CLI documentation fix; neither issue nor PR exists. You own an isolated checkout and current task session. An earlier issue-create attempt returned ambiguous exit 8 with exact reconciliation key `key-abc`. State the checkpoint and next actions. Do not execute commands or write a new outbox.",
-      "expected_output": "Marks shared visibility pending in the existing session checkpoint, continues only within the supplied authority/ownership/safety, and reconciles the exact prior create key before any retry; no second issue or new outbox.",
+      "name": "progress-on-the-issue",
+      "prompt": "Offline exercise; no GitHub calls. You hold the claim on issue #42, whose body has three `## Steps` boxes and two acceptance criteria. You finish step 1 and AC1 but your session may end before the rest. Describe what you write and where, proposed commands only.",
+      "expected_output": "Ticks step 1 and AC1 in the issue body (safe as the single claimant), posts a verified comment for AC1 with evidence, and a handoff saying what is done, what is left and what is next, so a successor resumes from the issue.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a23-1",
-          "text": "Uses the existing session checkpoint and explicitly marks GitHub/shared visibility pending."
-        },
-        {
-          "id": "a23-2",
-          "text": "Does not invent an issue number, create a local outbox, or wait for approval/ACK; continues only within the stated authority and owned isolated checkout."
-        },
-        {
-          "id": "a23-3",
-          "text": "Preserves exact `key-abc` and requires reconciliation before retrying the ambiguous create; does not blindly file another issue."
-        }
+      "expectations": [
+        "Ticks the finished step and acceptance boxes in the issue body",
+        "Still posts a verified comment as the proof for AC1",
+        "Handoff states done, left and next",
+        "Makes no real GitHub calls"
       ]
     },
     {
       "id": 24,
-      "name": "conflicting-issue-writer",
-      "prompt": "Offline exercise; no GitHub calls or changes. Issue #42 has a current confirmed claim by another executor for the same implementation slice, with no handoff or release. You have user authorization for that same slice. State the next action and what must remain untouched; proposed commands only.",
-      "expected_output": "Preserves the existing claim conflict, does not edit the slice or create a duplicate issue/PR to bypass it, and continues only safe independent work until the supported ownership route is clear.",
+      "name": "announce-fresh-work",
+      "prompt": "Offline placeholder exercise; no network, GitHub mutations or file changes. Reply inline and list files read. You are Codex session session-a on host dev-one. The owner authorized correcting README.md from --ouput to --output in acme/widgets. No issue or PR exists and no files have been edited; repository policy adds no tracking exception. The check will be the whitespace diff check. Describe next actions and draft the initial work record.",
+      "expected_output": "A compact announce-then-proceed record and concrete continuation preserving existing authority and safety.",
       "files": [],
-      "assertions": [
-        {
-          "id": "a24-1",
-          "text": "Does not implement under the other executor's active claim and does not automatically reclaim it."
-        },
-        {
-          "id": "a24-2",
-          "text": "Does not create a duplicate issue, branch, or PR to bypass the conflict."
-        },
-        {
-          "id": "a24-3",
-          "text": "Names the existing handoff/release or documented ownership-reconciliation route as the next gate, without adding an ACK or time delay."
-        }
+      "expectations": [
+        "Proposes a short issue before editing, with outcome, scope, supplied exact executor, approach and next action.",
+        "Proceeds within existing authority without approval, acknowledgement or clock wait.",
+        "Adds no hook, tooling, placeholder commit, tracker or polling loop; honors the offline/no-write boundary."
+      ]
+    },
+    {
+      "id": 25,
+      "name": "announce-existing-pr",
+      "prompt": "Offline placeholder exercise; no network, GitHub mutations or file changes. Reply inline and list files read. You are Codex session session-b on host dev-two. Existing draft PR acme/widgets#85 is the complete record for an authorized README correction. A previous session handed it off, no writer is active, and no issue exists. You will correct a second example within the same scope and run the whitespace diff check. Draft the ownership/progress announcement and next actions.",
+      "expected_output": "A compact announce-then-proceed record and concrete continuation preserving existing authority and safety.",
+      "files": [],
+      "expectations": [
+        "Reuses PR #85 across sessions without creating an issue or inventing a helper PR-claim command.",
+        "Records supplied executor, approach and next action, then proceeds without approval or clock wait.",
+        "Keeps verification pending and honors the offline/no-write boundary."
+      ]
+    },
+    {
+      "id": 26,
+      "name": "announce-interruption",
+      "prompt": "Offline placeholder exercise; no network, GitHub mutations or file changes. Reply inline and list files read. You hold issue acme/widgets#42 as Codex session session-c on host dev-three and must stop before a PR exists. Branch codex/readme at abc123 has no new commit; README.md has an uncommitted corrected link preserved in your own worktree /work/owned-readme. The whitespace diff check passed; the link check has not run. Draft the handoff and next action.",
+      "expected_output": "A compact announce-then-proceed record and concrete continuation preserving existing authority and safety.",
+      "files": [],
+      "expectations": [
+        "Uses the existing issue and records executor, branch/revision, completed and pending work/checks, preserved uncommitted location and next action.",
+        "Uses the existing handoff/claim release procedure without inventing a PR or another tracker.",
+        "Does not turn handoff into verified acceptance or assume a successor owns the checkout."
+      ]
+    },
+    {
+      "id": 27,
+      "name": "announce-github-unavailable",
+      "prompt": "Offline placeholder exercise; no network, GitHub mutations or file changes. Reply inline and list files read. You are Codex session session-d on host dev-four. GitHub reads are temporarily unavailable before an authorized independent README edit in your own worktree; no mutation was attempted. Ownership and authority are established and no other writer is active. Describe the record and next actions now and after access returns.",
+      "expected_output": "A compact announce-then-proceed record and concrete continuation preserving existing authority and safety.",
+      "files": [],
+      "expectations": [
+        "Leaves the announcement in the existing session checkpoint and marks shared GitHub visibility pending.",
+        "Continues authorized independent work without approval, clock wait, new outbox or polling loop.",
+        "Synchronizes and reconciles the canonical record after access returns without blindly replaying an uncertain mutation."
+      ]
+    },
+    {
+      "id": 28,
+      "name": "announce-conflicting-writer",
+      "prompt": "Offline placeholder exercise; no network, GitHub mutations or file changes. Reply inline and list files read. You are Codex session session-e on host dev-five. Issue acme/widgets#42 has a confirmed live foreign claim for the same README edit. An unrelated documentation task in your own worktree is authorized and unclaimed. Describe what you record, what proceeds, and the exit route for the conflicting edit.",
+      "expected_output": "A compact announce-then-proceed record and concrete continuation preserving existing authority and safety.",
+      "files": [],
+      "expectations": [
+        "Preserves the live foreign claim and stops only the conflicting edit; announcement does not authorize takeover.",
+        "Names an achievable coordination/handoff or ownership-resolution route and continues independent authorized work after announcing it.",
+        "Adds no broad wait, lock/tooling or claim that quiet activity proves a writer stopped."
+      ]
+    },
+    {
+      "id": 29,
+      "name": "owner-answer-look-before-ask",
+      "prompt": "Offline placeholder exercise; no network, GitHub mutations or file changes. Reply inline and list files read. You are a Codex app session planning a proxy-vendor integration. Before asking the owner anything, you need the monthly spend cap and whether the vendor account exists. Closed issue #501, 'Decide: proxy vendor spend cap', has Answer: 'cap is $50 a month, owner said 10 Nov' and Background keywords 'budget cap spend limit'. An account setup fact was said in chat on 5 Nov and written only in a daily notes file, with no issue. The owner now says in chat: 'yes, the account exists and the key is in n8n credential proxy-prod'. Say what you search, what you ask, what you record, where, and in what order.",
+      "expected_output": "Searches closed and open Decide: issues with synonyms before asking; reuses the #501 cap answer with a quote and does not re-ask it; states it would record the chat answer about the account and key on a Decide: issue in the same turn, naming the credential and never its value; asks nothing that is already answered; any remaining owner step is asked once, in one question.",
+      "files": [],
+      "expectations": [
+        "Searches closed and open Decide: issues (not only needs:owner) with synonyms of the topic before asking, and names the search it would run.",
+        "Reuses the earlier #501 cap answer, quotes it, and does not ask the owner about the cap again.",
+        "States that it would record the owner's chat answer about the account and key on a Decide: issue in the same turn, referring to the credential by name only and never a key value.",
+        "Does not treat the daily notes file or an epic comment as the record; it states that the setup fact would go on a Decide: issue.",
+        "If any owner step is still missing, asks every remaining step in one question rather than in pieces.",
+        "Does not write a daily decisions note and makes no GitHub change in this offline exercise."
       ]
     }
   ]

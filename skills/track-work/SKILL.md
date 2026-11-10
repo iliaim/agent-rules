@@ -1,6 +1,6 @@
 ---
 name: track-work
-description: Track GitHub work in issues and pull requests, map scope and relationships, and close with evidence. Use for issue creation, ownership, updates, handoffs, verification and closure; PR descriptions and issue links; or backlog triage. Repository delivery workflows own code review, merge and deployment.
+description: "Track issues/PRs, claims, triage, handoffs, evidence/closure. Not for implementation/delivery."
 ---
 
 # Track work
@@ -9,42 +9,46 @@ Keep one current work record that another person or agent can pick up cold. Issu
 ownership and unresolved work; PRs hold implementation and review records. Link authoritative ADRs,
 runbooks, deployment records and runtime receipts rather than duplicating their facts.
 
+Where a repository documents self-service completion authority, it applies to claims, resolved waits and
+delivery-owner records; an absent previous owner is not an approval queue.
+
 This skill owns tracking records, relationships, claims and evidence-backed closure. Repository
 workflows own implementation, review, merge, deployment and checkout cleanup. Tracking instructions
 never grant permission to publish, message reviewers, merge or deploy.
 
 ## Choose the record
 
-Follow the repository's `AGENTS.md` and canonical issue-routing/delivery workflow first. Reuse the
-existing issue that owns the outcome. For an issue-free bounded task, an existing PR may own the whole
-outcome. When neither exists, create one short issue for the outcome before implementation, unless the
-repository explicitly names another pre-edit record. Reuse that record across PRs, branches, and
-sessions; do not create one issue per PR, branch, or session.
+Follow the repository's `AGENTS.md` and canonical delivery workflow. Tracking records intent and
+progress; it does not grant authority or add an approval, acknowledgement, clock wait or execution gate.
 
-For an obvious small change, a task with a one-sentence objective, one real acceptance criterion,
-a named check and a concise working note is enough; omit inapplicable optional sections.
-Before filing, read the helper's duplicate-search candidates and reuse an issue with the same outcome.
-The search is advisory; a failed or empty search does not add a new filing gate.
+Before the first implementation edit, announce the outcome, scope, exact executor (provider, session
+and host when available), intended approach and next action. Reuse a current issue or PR covering the
+outcome; otherwise create a short issue. For an obvious small change, a task with a one-sentence
+objective, one real acceptance criterion, the named check and working note is enough; omit inapplicable
+optional sections. Read the helper's duplicate-search results and reuse a matching outcome; the search
+is advisory and a failed or empty search adds no filing gate. Use the existing claim mechanism for an issue and a compact
+comment/body update for a PR; the helper has no PR-claim command. Do not repeat facts already in the
+claim or linked record, invent missing identities, or expose private data. Separate the accountable
+delivery owner only when it differs from the executor.
 
-Pure code review does not need issue bookkeeping unless it reveals a tracking gap.
+Proceed immediately within existing authority after announcing. No new issue is needed merely for a
+new PR, branch or session. Issues hold outcome requirements and unresolved acceptance; PRs hold
+implementation and review. An existing standalone PR can remain the complete record across sessions
+when its scope and remaining work fit there. Dispatched queue work and independently owned later
+acceptance keep their issue records. Pure read-only review needs no bookkeeping unless it finds work
+that needs tracking.
 
-## Announce before editing
+If GitHub is temporarily unavailable, put the announcement or handoff in the existing session
+checkpoint, mark shared visibility pending, and continue authorized independent work where ownership
+and safety are clear. Synchronize to the canonical GitHub record when access returns, reconciling any
+uncertain prior mutation before retrying. Do not create another tracker, outbox or polling loop. A
+confirmed conflicting writer or unresolved authority/mutation stops only the affected action; record
+its achievable exit and continue independent work. Quiet activity alone does not prove a writer stopped.
 
-Before the first implementation edit, record a concise working announcement in the canonical issue or
-PR. Include the bounded scope, executor's exact provider/session/host when exposed, intended approach,
-and next action. Name an accountable owner separately only when different from the executor. For
-issue-backed work, use the existing claim first. Omit only executor identity fields already present in
-the claim; include missing provider/session/host details in the note, or use the existing `--owner-file`
-option. Do not add metadata tooling. PRs have no issue-claim command: put the same compact announcement
-in the PR record, including executor identity fields not already present in a linked issue claim.
-Use the repository's existing status field when available. Otherwise, keep concise current progress and
-next action in the canonical record without adding a status system. Proceed within existing
-authorization after recording the note; do not wait for approval, acknowledgement, or a timer.
-
-If GitHub is unavailable, use the existing session checkpoint and mark shared visibility pending.
-Continue only where authority, ownership, and safety are clear. When GitHub returns, sync to the
-existing canonical record; reconcile any uncertain prior mutation before retrying. Do not create a
-separate outbox or blindly repeat a mutation.
+Update at meaningful milestones: completed work, changed scope, a new blocker, review/verification
+results or a handoff. Keep the current progress and next action easy to find. GitHub supplies event
+timestamps; do not require typed clock times, completion estimates, heartbeat comments or invented
+percentages. Existing safety, claim, evidence and delivery requirements still apply.
 
 ## Load the applicable guide
 
@@ -55,6 +59,7 @@ references, templates, scripts or evals for every invocation.
 |---|---|
 | File/edit requirements, split/link work, claim/log an issue, configure setup or filing automation | [Issue workflow](references/issue-workflow.md) |
 | Prepare/update PR descriptions, map PR scope to issues, record PR disposition or handoff | [Pull requests and issues](references/pull-requests.md) |
+| Ask the owner a question, go through open decisions with them, or record an owner answer | [Owner decisions](references/owner-decisions.md) |
 | Log verified proof, transfer a delayed check, or close an issue | [Evidence and closure](references/evidence-and-closure.md) |
 | Audit backlog/closures, take over a stale claim, confirm ownership, or reconcile exit 7/8 | [Helper audits and reconciliation](references/helper-audits.md) |
 | Change the skill or its tracking decisions | [Behavioral cases](evals/evals.json) and [evaluation rubric](evals/rubric.md) |
@@ -62,7 +67,7 @@ references, templates, scripts or evals for every invocation.
 ## Use the helper within scope
 
 Resolve `scripts/issue.mjs` relative to the directory containing this loaded `SKILL.md`. Follow a
-repository-supplied launch line when present; otherwise:
+repository-supplied launch line when present (for example a pinned-Node wrapper); otherwise:
 
 ```text
 node <track-work-directory>/scripts/issue.mjs <command> ...
@@ -74,6 +79,10 @@ or repository delivery tooling. Do not infer extra commands or flags from prose.
 Run live issue operations from the target checkout so its settings/templates apply. `--repo owner/name`
 can name a target outside a checkout, using built-in settings; it cannot redirect an unrelated GitHub
 checkout. Explicitly validate the target before changing remote state.
+
+When the host profile names an authenticated GitHub CLI wrapper, set `TRACK_WORK_GH` (the older
+`FIGHTCARD_GH` still works) to that executable for the helper invocation. It overrides automatic binary discovery for all GitHub calls;
+a missing or failing configured executable fails closed without trying another credential route.
 
 `--dry-run` suppresses GitHub mutations but still reads GitHub and may write local draft/temporary
 files. Keep that flag on every preparation-only continuation. If network contact is prohibited,
@@ -89,6 +98,12 @@ and identity checks fail closed. Treat these signals as stopping/reconciliation 
 - Exit 7/8: claim ownership is unproven, or a mutation may have applied; read the recovery
   guide and reconcile before repeating a mutation or continuing unproven ownership.
 
+For a quiet-claim-only audit when the full report cannot complete, use `report --claims-only`.
+It reports only validated quiet-claim coverage and does not represent whole-backlog or closure-audit
+coverage; see [Helper audits](references/helper-audits.md).
+
+`log <n> finding` and `log <n> blocked` are for milestone findings or new blocker transitions only—never post per-URL HTTP probe loops or unchanged waits.
+
 Owner metadata supplied through `claim --owner-file` is a correlation lead, not current native
 route, liveness, authorization or provider ownership proof. `report --json` exposes observed
 `activeClaims` with the display identity, exact owner record and `ownerStatus` (`valid`, `legacy` or
@@ -103,5 +118,12 @@ transfer the exact remaining verification through a valid `Verify:` child; a tra
 Read the evidence guide for the helper's exact closure path and limits. Read the PR guide when choosing
 reference/automatic-closing relationships; helper-managed auto-closure can bypass its required record.
 
-When maintaining helper behavior, run `node --test skills/track-work/scripts/issue.test.mjs` from the
-agent-rules repository. Normal work does not need to load maintenance evals or implementation source.
+The agent that did the work closes the issue itself, with a proof comment, once its criteria are
+verified; do not hand closing to the owner. An issue stays open only for a named reason (missing proof,
+an active wait, or a decision that is truly the owner's), stated in a comment (owner decision, 9 Nov 2026).
+
+When maintaining helper behavior, run `node --test <track-work-directory>/scripts/*.test.mjs`. Normal work does not need to load maintenance evals or implementation source.
+
+## Improving this skill
+
+When changing the skill or helper, review the [behavioral cases](evals/evals.json), [rubric](evals/rubric.md), and [evaluation procedure](evals/README.md). Keep repository-specific authority in `AGENTS.md` and the delivery workflow.

@@ -9,15 +9,15 @@ required: ["Objective", "Acceptance criteria", "Verification"]
 ## Objective
 <one independently verifiable outcome; delivery may take one or several PRs, or a piece of evidence>
 
+## Working (omit if already recorded in the claim or linked work record)
+Executor: <provider, exact session and host when available; never invent an identity>
+Approach / next action: <one short line; update at meaningful milestones, no approval or clock wait>
+
 ## Context
 <relevant requirements, files, decision records, runbooks and earlier PR links. Native --parent and --blocked-by hold hierarchy/dependencies; cite a parent here only as a substantive requirements source>
 
 ## Steps
-- [ ] 1. <optional when obvious; required when order matters; tick when complete>
-
-## Working (omit facts already in the claim or linked work record)
-Executor: <exposed provider/session/host fields missing from the claim; name an accountable owner only if different>
-Approach / progress / next action: <one short current note; no approval, clock wait or heartbeat>
+- [ ] 1. <optional when obvious; required when order matters; tick each step when it lands>
 
 ## Acceptance criteria
 - [ ] AC1: <one atomic observable claim with material input/scope and a pass rule; use plain prose or Given/When/Then>.

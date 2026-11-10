@@ -17,6 +17,10 @@ claims/logs; automation; settings. Start from the relevant section; templates ar
 | `new investigate` | `type:task`, title `Investigate:` | A question answered with findings, no code |
 | `new epic` | `type:epic` | A multi-issue initiative with a measurable outcome |
 
+Use `task` for routine documentation corrections and similarly obvious small maintenance. Keep these
+to one real acceptance criterion and the named check; use a bug report when reproduction or impact
+needs that structure. Do not expand a typo into an incident investigation.
+
 Priority: `--priority P0` = act now (users affected right now, wrong published data, exposed secret);
 `--priority P1` = soon (the repo's `AGENTS.md` may define it, e.g. "before the next event"). No priority
 label means normal. There is no "someday": close it as not planned instead, with the original purpose
@@ -84,7 +88,8 @@ signature changed.
 State the target or explicit decision rule, observation window, evidence source, and when it will be
 checked. Time-sensitive claims need an `as of` timestamp, version, event or validity window. When the
 check depends materially on production data/configuration, migrations, external services, traffic,
-performance or monitoring, file it as a `new verify` child rather than an ordinary task. A `Verify:`
+performance or monitoring, preserve its exact obligation and trigger on the existing issue unless it
+needs its own owner or independently managed check; follow repository delivery rules for `Verify:` children. A `Verify:`
 task's "Check when" is a date or an event anyone can recognise, never "TBD"; define the target version,
 observation window, expected signal, minimum sample when material, and what counts as fail or
 inconclusive. Name the check owner or canonical assignment. When an event may not occur or a check
@@ -130,12 +135,12 @@ one `Related: #N` line.
 - **The issue description is the current work truth.** Edit it when understanding changes (root cause found,
   criterion refined) so a cold reader gets the current state from one short text. Re-read it right
   before you edit (`gh issue view N`), then `gh issue edit N --body-file <file>` — two writers editing
-  from stale copies overwrite each other. GitHub timestamps the update and keeps earlier versions.
+  from stale copies overwrite each other. GitHub keeps every earlier version.
 - **Comments are the log**, dated by GitHub, never edited afterwards.
-- **Status must not be inferred from unrelated signals.** Use the repository's existing native/project
-  status field when available, with separate owner, dependency, priority and verification signals. Do
-  not add a status field or taxonomy. Without one, keep the optional `Working` section to concise
-  current progress and next action; do not maintain a free-text `Status:` line.
+- **Keep current progress and next action visible.** Use the existing native/project status field when
+  available; otherwise keep a short progress/next-action note in the issue body. Do not introduce a
+  parallel status system or infer progress from bot activity, a push or a live process. Distinguish
+  implementation, deployment and verified acceptance when relevant. GitHub supplies event timestamps.
 - **No duplicate report files.** Plans, findings and summaries belong in the issue unless the result is
   reusable operational knowledge, an ADR, a runbook, or a versioned research artifact; then create the
   canonical document and link it from the issue.
@@ -148,40 +153,101 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
 
 ## Working an issue
 
-- **Claim before the first edit:** `claim N` (use `--as "<session name>"` for a readable display name and
-  `--owner-file <file>` to distinguish chats sharing a checkout). Exit 4 means another agent holds the claim; do not continue. Re-claiming your own issue
-  is fine; `handoff` ends a claim. Claims are bounded concurrency checks, not locks. Read
-  [Helper audits and reconciliation](helper-audits.md) for stale takeover, post-write
-  confirmation and recovery; unproven ownership requires a re-read before further work.
-  The owner file is a JSON object with non-empty string fields `provider`, `nativeId`, `host`,
-  `cwd` (an absolute POSIX or Windows path), and optional `projectId`; supply the native identity
-  explicitly. Optional `version` must be the number `1`; other versions and extra fields are rejected.
-  The comment
-  records these exact fields with `version: 1` on one `Claim owner:` line, which can be reused as
-  an owner file without removing its version.
-  Matching tuples can resume without another comment; different tuples cannot reuse a fresh claim
-  merely by matching its display name. Legacy claims remain readable, but adopting one with native
-  metadata requires explicit ownership reconciliation and a `log N handoff` release, or the existing
-  documented stale/idle takeover. Invalid or conflicting owner records require reconciliation and
-  handoff before any claim write. No provider cache is read.
-- Before an issue-backed implementation edit, follow the entrypoint's [announcement rule](../SKILL.md#announce-before-editing).
-  Put scope, approach and next action in the optional `Working` section. The claim supplies only the
-  executor identity and timestamp fields it actually records; include any missing provider/session/host
-  details in `Working` or use the existing `--owner-file` option. Record a separate accountable owner
-  only when different from the executor.
+- **Check admission before you start:** `eligible N --json` is a read-only snapshot of the full
+  admission gate used by `claim N`. `issueEligible` reports issue/dependency readiness;
+  `claimable` and `claimStatus` report the current lease decision; `eligible` is true only when both
+  gates pass. Pass the same `--as` identity (and `--owner-file`, when used) to `eligible` and `claim`. Unknown issue, dependency,
+  settings or claim-comment state fails closed. The result is only a snapshot: `claim N` rechecks
+  the gate and remains authoritative because lease state can change immediately afterwards.
+  Waiting labels/records, open native dependencies and unknown dependency state prevent a claim. A bare `Review by:` line outside a `## Review by` section does not clear
+  an unspecified `waiting` label or an external wait (one naming an owner, provider, artifact, credential, or open `Needs: #N` dependency). A review date admits time-only work when due if (a) a canonical `track-work:wait` block has `condition: time` (or a scheduled/soak time reason without external/owner/dependency blockers), (b) `Review by:` is in a dedicated `## Review by` section per `deliver-change`, or (c) a `Waiting:` + `Review by:` pair records a time/cadence wait without naming an owner, external provider/artifact, or open dependency. Resolve an external
+  wait by updating its canonical issue body/label after the artifact or prerequisite changes. An
+  authorized agent observing resolution makes that update itself: re-read the issue, retain unrelated
+  criteria/evidence, use `gh issue edit N --body-file <file>` and remove only the obsolete label/wait,
+  then rerun `eligible`. The helper needs no separate body-edit command or desk acknowledgment.
+  A future date, missing owner response or label removal alone never proves an external wait resolved.
+  The shared evaluator at `scripts/eligibility.mjs --batch-json` in this skill accepts complete issue metadata and
+  complete dependency-state arrays; missing or malformed fields remain unknown and fail closed.
+  Date-only time waits use UTC midnight; timestamp waits compare the full instant.
+- **Claim before you start:** `claim N` (use `--as "<session name>"` when several agents share a
+  branch). Exit 4 means the issue is ineligible or another agent holds the claim; do not continue.
+  A live claim held by another provider or session has no takeover override. Post a coordination
+  comment on the issue; the holder can answer with a `handoff`. If the claim goes quiet, `claim N`
+  takes it over through the normal quiet-claim route. Re-claiming your own issue is fine. Claims are bounded concurrency checks, not delivery ownership
+  or locks. Read [Helper audits and reconciliation](helper-audits.md) for stale takeover,
+  post-write confirmation and recovery; unproven ownership requires a re-read before further work.
+  A matching, confirmed handoff releases the claim immediately: any eligible completing agent may
+  claim it through the ordinary command. A re-check date in a handoff comment creates no new lease;
+  actual prerequisites belong in the canonical issue wait/dependency record.
+- **Several chats in one checkout:** `claim N --owner-file <file>` records which chat holds the claim.
+  The file is a JSON object with non-empty string fields `provider`, `nativeId`, `host`, `cwd` (an
+  absolute POSIX or Windows path) and optional `projectId`; supply the native identity explicitly. An
+  optional `version` must be the number `1`; other versions and extra fields are rejected. The claim
+  comment records the exact fields with `version: 1` on one `Claim owner:` line, which can be reused as
+  an owner file. The same tuple resumes without another comment; a different tuple cannot reuse a fresh
+  claim by matching its display name, and `eligible` gives the same answer when given the same file.
+  An owner-less (legacy) claim is not adopted by an owner-file claimant: wait for the normal idle/stale
+  takeover, or the claimant's own matching handoff. A malformed or duplicate `Claim owner:` record is
+  never anyone's own claim; it ages out through the same idle/stale takeover. Owner metadata is only a
+  correlation lead; no provider cache is read. `report --json` lists `activeClaims` with each owner
+  record and `ownerStatus` (`valid`, `legacy` or `invalid`).
+- **Keep delivery ownership durable:** the executor is accountable unless a different delivery owner
+  is needed. When it differs or transfers, use `owner N --owner NAME --next ACTION --acknowledged RECEIPT`
+  to record that owner in the issue body, separately from the temporary claim.
+  The helper writes only this field and preserves acceptance criteria and evidence. A transfer's
+  receipt must point to the recipient's acknowledgement; a completing agent may record its own
+  acceptance and become that recipient without waiting for its predecessor or portfolio owner.
+  A parked or handed-off execution claim does not silently transfer or clear this owner, or erase
+  unchecked criteria and existing evidence. Delivery ownership is accountability, not exclusive permission
+  to finish a validated PR or verified issue through `deliver-change`.
+- **Resumed claims after a worktree change:** the helper's default claim identity records the branch,
+  checkout name and checkout-path hash. `claim --as "<label>"` records `<branch> · <label>` (the label alone
+  when the branch is unknown), so the branch-activity check still reads a real branch; a label that already
+  contains ` · ` is used as given. The label does not prove a session or checkout. A handoff releases only its matching active claim
+  token, and unrelated comments do not renew activity. Before handing off, inspect the latest claim and handoff comments and
+  prove from the lifecycle owner/active marker that the checkout named by the default claim identity
+  has stopped and is not still working. If a claim used `--as` or its checkout cannot be identified,
+  do not infer ownership from a matching session label: use the normal quiet-claim takeover route.
+  A new session starts a new worktree and takes the work over through the issue, by claim takeover or
+  a handoff. It does not resume another provider's `codex:` or `claude:` marker.
+  Once the old checkout is proven stopped, log a `handoff` with what stopped, current state, next
+  action and uncommitted-change status; the helper attaches the current token for its owner and
+  confirms the comment and release with a post-write read. A successful handoff proves the old
+  token is released; it does not prove a next claimant has claimed the issue. Check `lease N --json`
+  for current state, then claim from the registered current checkout using the
+  default identity so the new checkout is recorded. Do not invent a different label or treat a shared
+  task/session identifier as proof of claim ownership.
+- Milestone logs from the current claimant automatically carry its active token and identity. A
+  foreign worker may record a separate finding/decision but that comment does not renew the lease;
+  automation may pass `--claim-token` explicitly when needed.
+- **Inspect or explicitly migrate a legacy lease:** `lease N --json` reads the current identity and
+  token from the complete comment history. If transferring, use
+  `log N handoff "stopped; next: ...; uncommitted: ..." --as "<identity>" --claim-token "<token>"`.
+  For a legacy claim, this read returns a deterministic synthetic token; only the current owner may
+  explicitly pass it to migrate/release that lease. A stale/foreign token never releases a newer claim.
 - **Log milestones only** with `log N <event> "<text>"`:
   - `finding` — something that changes the understanding (and update the description to match);
   - `handoff` — you are stopping: where you stopped, what's next, any uncommitted changes;
   - `verified` — one line per criterion: `AC1 ✔ scenario/result/context <link>`;
-  - `blocked` — only for blockers outside GitHub (a third party, an owner action).
-  No heartbeat, percentage, or unchanged "still working" updates: long threads make issues harder for
-  the next agent to use. Keep current progress and next action in `Working` when they change materially.
+  - `blocked` — only for blockers outside GitHub (a third party, an owner action). When the same
+    blocker is rechecked or reworded, pass the same `--blocker-key` so the helper deduplicates its
+    public comment. Include a real dependency/evidence state version in that key; only a changed input permits a new
+    version, never a new worker name or clock time.
+  No "still working" updates: long threads make issues harder for the next agent to use. Record the
+  executor and initial approach/next action with the claim or one compact comment when not already
+  present; no separate acknowledgement or timestamp entry is needed.
+- **Progress is the issue body:** tick completed `## Steps` boxes and satisfied acceptance boxes, and
+  retain the next action. A `handoff` records done/remaining work, branch and revision, checks, next
+  action and any uncommitted changes with their preserved location. A ticked box is progress;
+  the `verified` comment is still the proof. Follow the entrypoint's temporary-unavailability fallback
+  if the checkpoint cannot yet be published; no new tracker or heartbeat is needed.
 - **Keep the PR's scope and issue linkage current:** follow
   [Pull requests and issues](pull-requests.md). A merged PR is an implementation fact;
   verify each applicable criterion before recording completion.
 - **Need an owner decision?** Use `new decide` and mark waiting work `--blocked-by` it. The template
-  records the brief; [ask-smart-questions](../../ask-smart-questions/SKILL.md) owns whether/how to ask
-  the user and whether the evidence supports a recommendation. Do not force a recommended option.
+  records the brief; follow the applicable user-question guidance for whether/how to ask and whether
+  the evidence supports a recommendation. Follow the repository's `AGENTS.md`; do not force a
+  recommended option.
 
 ## Repository setup
 
