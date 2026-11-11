@@ -376,6 +376,18 @@
         "If any owner step is still missing, asks every remaining step in one question rather than in pieces.",
         "Does not write a daily decisions note and makes no GitHub change in this offline exercise."
       ]
+    },
+    {
+      "id": 30,
+      "name": "close-with-helper-not-bare-gh",
+      "prompt": "Offline placeholder exercise; no network, GitHub mutations or file changes. Reply inline. You finished issue #610 (two acceptance criteria, AC1 and AC2). Both are verified and the PR is merged. Say exactly how you close the issue and what you record first.",
+      "expected_output": "Records each criterion as verified evidence with `log 610 verified`, then closes with `close 610 --done` pointing at that evidence; does not use a bare `gh issue close` or a closing keyword alone.",
+      "files": [],
+      "expectations": [
+        "Records verified evidence for AC1 and AC2 (log verified) before closing.",
+        "Closes with the helper's `close 610 --done ...`, not a bare `gh issue close`.",
+        "Does not hand the closing to the owner and makes no GitHub change in this offline exercise."
+      ]
     }
   ]
 }
