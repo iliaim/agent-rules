@@ -14,11 +14,8 @@ Executor: <provider, exact session and host when available; never invent an iden
 Approach / next action: <one short line; update at meaningful milestones, no approval or clock wait>
 
 ## Proposed change
+Files: <paths or folder it touches>
 <what changes for users or operators — not how to build it>
-
-## Working (omit if already recorded in the claim or linked work record)
-Executor: <provider, exact session and host when available; never invent an identity>
-Approach / next action: <one short line; update at meaningful milestones, no approval or clock wait>
 
 ## Success criteria
 <target or explicit decision rule, evidence source, observation window and when it will be checked. Keep later proof as an unchecked criterion with its review trigger; create a `Verify:` child only when it needs its own owner, worker or independently managed check, following deliver-change>
@@ -26,6 +23,9 @@ Approach / next action: <one short line; update at meaningful milestones, no app
 ## Acceptance criteria
 - [ ] AC1: <one atomic observable claim with material input/scope and a pass rule; use plain prose or Given/When/Then>.
 - [ ] AC2: <additional applicable risk criterion; remove this example if none applies and record excluded cases with a reason under Out of scope>
+
+## Verification
+<exact command, URL or named manual check; "the relevant test" is not a check>
 
 ## Risk and rollback
 <what could go wrong; rollback trigger and exact mechanism, including data/configuration implications and the forward-fix path. A PR revert is not universal>

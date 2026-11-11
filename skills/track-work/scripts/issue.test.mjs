@@ -6994,3 +6994,19 @@ test('claims text output prints unknown for each missing claim field while JSON 
   await run(['claims', '--json', '--repo', REPO], json.deps);
   assert.deepEqual(JSON.parse(json.stdout.text()).claims[0].fields, { host: 'mini' });
 });
+
+test('work templates name the files and the exact check, and no template repeats a section', () => {
+  const dir = new URL('../templates/', import.meta.url);
+  const read = (name) => fs.readFileSync(new URL(name, dir), 'utf8');
+  for (const name of ['task.md', 'bug.md', 'change.md']) {
+    assert.match(read(name), /^Files: /m, `${name} has a Files line`);
+  }
+  for (const name of ['task.md', 'bug.md', 'change.md']) {
+    const verification = read(name).split(/^## Verification$/m)[1] || '';
+    assert.match(verification.split(/^## /m)[0], /exact command/, `${name} Verification asks for an exact command`);
+  }
+  for (const name of fs.readdirSync(dir).filter((f) => f.endsWith('.md'))) {
+    const headings = read(name).match(/^## .+$/gm) || [];
+    assert.equal(new Set(headings).size, headings.length, `${name} repeats a heading`);
+  }
+});
