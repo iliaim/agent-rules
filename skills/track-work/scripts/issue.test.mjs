@@ -7060,3 +7060,16 @@ test('ready rejects positional arguments and a bad --limit before any GitHub cal
     assert.equal(deps.gh.calls.length, 0);
   }
 });
+
+test('ready breaks ties between equal priority and equal age by issue number', async () => {
+  const same = '2026-09-10T00:00:00Z';
+  const { deps, stdout } = readyDeps({ issues: [
+    readyIssue(30, { labels: lbl('priority:P1'), created_at: same }),
+    readyIssue(10, { labels: lbl('priority:P1'), created_at: same }),
+    readyIssue(20, { labels: lbl('priority:P1'), created_at: same }),
+    readyIssue(5, { created_at: same }),
+    readyIssue(4, { created_at: same }),
+  ] });
+  assert.equal(await run(['ready', '--json', '--limit', '10', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.deepEqual(JSON.parse(stdout.text()).ready.map((item) => item.number), [10, 20, 30, 4, 5]);
+});
