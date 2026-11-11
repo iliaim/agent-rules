@@ -15,8 +15,10 @@ an ambiguous mutation or closure audit.
   proof: the claimant's identity must be the default `<branch> · <checkout> · checkout-<hash>` form on
   a non-reserved branch, and GitHub must answer that the branch has no recent commit. A `--as` label,
   a never-pushed branch (404) or any failed lookup holds the claim until the stale window instead, and
-  `claim` then exits 4 naming the exit. The exit for a claimant whose session is proven stopped (proven
-  from the host's session or worker-lifecycle record, or a worker wrapper that hands off by itself):
+  `claim` then exits 4 naming the exit. `sweep` lists, and `sweep --apply` releases (a handoff under its own token and identity), every claim past the
+  stale window with no recent branch commit, and lists each open parent whose children are all closed with its
+  `close` command; it never closes anything itself. The exit for a
+  claimant whose session is proven stopped (proven from the host's session or worker-lifecycle record):
   read `lease N --json`, then `log N handoff "stopped; next: ...; uncommitted: ..." --as "<identity>"
   --claim-token "<token>"`, and claim normally. The helper writes the takeover note in the claim
   comment itself, and re-reads comments after posting. If that final read names a
@@ -48,32 +50,25 @@ an ambiguous mutation or closure audit.
 
 `report` (read-only) prints the backlog against its budget, what waits on the owner, P0s older than a
 day, claims gone quiet, the oldest and quietest issues, overdue `Verify:` checks, possible duplicates,
-parents whose children are all closed, closures lacking evidence, and leftover file-based trackers. It
-reads every complete JSON document from paginated GitHub issue-search (`repo:… is:issue`) and REST
-array responses, including gh 2.46's merged-array output, so open pull requests cannot poison the issue
-backlog; it must report malformed, truncated, partial, oversized or failed nested coverage as exit
+parents whose children are all closed, closures lacking evidence, leftover file-based trackers and a `Flow`
+line (finished per day, claim to close, reopened, open age, owner wait; never a gate). It reads every
+complete JSON document from paginated GitHub issue-search and REST array responses, including gh 2.46's
+merged-array output, so open pull requests cannot poison the issue backlog; it must report malformed, truncated, partial, oversized or failed nested coverage as exit
 6/non-success rather than silently
 presenting an incomplete audit or an empty successful backlog. The quiet-claim audit narrows its
 comment reads through a complete `in:comments "Log · claimed:"` issue search; the closed-as-done
 window defaults to seven days and can be narrowed with `report --since YYYY-MM-DD`. The report prints
 coverage counts for both audits and advisory `Repair` routes only for sections that completed;
-incomplete sections are not actionable evidence. It traverses the full validated candidate sets,
-without a shared invocation cap or a 30-closure cutoff. Existing search validation rejects incomplete
+incomplete sections are not actionable evidence. Search validation rejects incomplete
 populations and results exceeding GitHub's 1000-result search ceiling. Nested reads follow finite
 returned comments and evidence pointers, with at most one deferred Verify child per closed issue;
-there is no recursive crawl or retry loop. Narrow `--since` to reduce a large closed audit.
+there is no recursive crawl or retry loop.
 
-`coverage.*.callsUsed` counts actual `gh` invocations within that audit, including its candidate search
-and nested reads, even failed invocations. It excludes the initial open-backlog search and repository
-inference/settings reads. A paginated invocation may make several HTTP requests, so these counts do
-not measure HTTP requests or establish a runtime limit. For example, 59 quiet-claim candidates and no
-closed candidates require 62 audit invocations: three searches plus 59 comment reads; quiet coverage
-reports 59/59 examined and 60 invocations. `examined` counts issues whose comments (and, for closures,
-reopen timeline) were read successfully; `complete` additionally requires valid responses from every
-required nested evidence read. API failures, throttling and malformed responses mark the affected section incomplete,
-return exit 6 and suppress that section's repair routes, while independently complete sections retain
-their routes. Retry after the GitHub failure is resolved; incomplete counts are not proof of a clean
-audit.
+`coverage.*.callsUsed` counts the `gh` invocations of that audit, failed ones included (not HTTP requests, and not
+a runtime limit). `examined` counts issues whose comments (and, for closures, reopen timeline) were read;
+`complete` also needs valid responses from every nested evidence read. Failures, throttling and malformed
+responses mark the section incomplete, exit 6 and withhold its repair routes; independent complete sections keep
+theirs. Retry after the GitHub failure is resolved; incomplete counts are not proof of a clean audit.
 
 Use `report --claims-only [--json] [--repo O/R]` to run only the quiet-claim section. It rejects
 `--since` before repository lookup because that option narrows only closed-issue coverage. The mode

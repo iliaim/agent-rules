@@ -14,7 +14,8 @@ Executor: <provider, exact session and host when available; never invent an iden
 Approach / next action: <one short line; update at meaningful milestones, no approval or clock wait>
 
 ## Context
-<relevant requirements, files, decision records, runbooks and earlier PR links. Native --parent and --blocked-by hold hierarchy/dependencies; cite a parent here only as a substantive requirements source>
+Files: <paths or folder it touches>
+<relevant requirements, decision records, runbooks and earlier PR links. Native --parent and --blocked-by hold hierarchy/dependencies; cite a parent here only as a substantive requirements source>
 
 ## Steps
 - [ ] 1. <optional when obvious; required when order matters; tick each step when it lands>

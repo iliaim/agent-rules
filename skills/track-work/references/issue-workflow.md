@@ -153,12 +153,10 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
 
 ## Working an issue
 
-- **Check admission before you start:** `eligible N --json` is a read-only snapshot of the full
-  admission gate used by `claim N`. `issueEligible` reports issue/dependency readiness;
-  `claimable` and `claimStatus` report the current lease decision; `eligible` is true only when both
-  gates pass. Pass the same `--as` identity (and `--owner-file`, when used) to `eligible` and `claim`. Unknown issue, dependency,
-  settings or claim-comment state fails closed. The result is only a snapshot: `claim N` rechecks
-  the gate and remains authoritative because lease state can change immediately afterwards.
+- **Find work and check admission:** `ready [--limit N] [--json]` lists issues you can start now, P0 then P1 then
+  oldest (ties by number), skipping epic, owner-needed, waiting, blocked and live-claimed ones; a stale claim is
+  marked, not hidden. `eligible N --json` snapshots the gate `claim N` applies (`issueEligible`, `claimable`,
+  `claimStatus`); pass the same `--as` and `--owner-file` to both. Unknown state fails closed; `claim N` rechecks.
   Waiting labels/records, open native dependencies and unknown dependency state prevent a claim. A bare `Review by:` line outside a `## Review by` section does not clear
   an unspecified `waiting` label or an external wait (one naming an owner, provider, artifact, credential, or open `Needs: #N` dependency). A review date admits time-only work when due if (a) a canonical `track-work:wait` block has `condition: time` (or a scheduled/soak time reason without external/owner/dependency blockers), (b) `Review by:` is in a dedicated `## Review by` section per `deliver-change`, or (c) a `Waiting:` + `Review by:` pair records a time/cadence wait without naming an owner, external provider/artifact, or open dependency. Resolve an external
   wait by updating its canonical issue body/label after the artifact or prerequisite changes. An

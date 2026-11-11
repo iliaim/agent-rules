@@ -30,11 +30,8 @@ Executor: <provider, exact session and host when available; never invent an iden
 Approach / next action: <one short line; update at meaningful milestones, no approval or clock wait>
 
 ## Root cause
+Files: <paths or folder involved, when known>
 <supported cause and source; "unknown yet" is fine when filing. Expand trigger/enabling condition/systemic gap only when useful>
-
-## Working (omit if already recorded in the claim or linked work record)
-Executor: <provider, exact session and host when available; never invent an identity>
-Approach / next action: <one short line; update at meaningful milestones, no approval or clock wait>
 
 ## Acceptance criteria
 - [ ] AC1: <one atomic observable claim with material input/scope and a pass rule; use plain prose or Given/When/Then>.

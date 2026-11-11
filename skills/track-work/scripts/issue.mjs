@@ -7,6 +7,8 @@
 //   node issue.mjs claim <N> [--as "<identity>"] [--owner-file F] [--provider P] [--host H] [--session S] [--orchestrator O] [--dry-run] [--repo O/R]
 //   node issue.mjs lease <N> --json [--repo O/R]
 //   node issue.mjs claims [--json] [--within-hours N] [--repo O/R]
+//   node issue.mjs ready [--limit N] [--json] [--repo O/R]
+//   node issue.mjs sweep [--apply] [--json] [--repo O/R]
 //   node issue.mjs eligible <N> --json [--as "<identity>"] [--owner-file F] [--repo O/R]
 //   node issue.mjs owner <N> --owner NAME --next ACTION --acknowledged RECEIPT [--dry-run] [--repo O/R]
 //   node issue.mjs log <N> <finding|handoff|verified|blocked> ["<text>"] [--text-file F|-] [--dry-run] [--repo O/R]
@@ -100,10 +102,10 @@ const VALUE_FLAGS = new Set([
   '--done', '--deferred-to', '--why', '--duplicate-of', '--as', '--success', '--reconcile-key', '--claim-token', '--owner-file',
   '--provider', '--host', '--session', '--orchestrator',
   '--owner', '--next', '--acknowledged',
-  '--since', '--within-hours', '--text-file', '--blocker-key',
+  '--since', '--within-hours', '--limit', '--text-file', '--blocker-key',
   '--said', '--read-as', '--from', '--source',
 ]);
-const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned', '--claims-only']);
+const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned', '--claims-only', '--apply']);
 const DAY = 86400000;
 // A claim with no comment and no claimant commit for this long yields, even inside staleClaimDays.
 const IDLE_CLAIM_MS = DEFAULT_IDLE_LEASE_MS;
@@ -1543,7 +1545,7 @@ function latestReopenTime(issue, deps, request = deps.gh, repo = null) {
     .filter((event) => event.event.toLowerCase() === 'reopened')
     .map((event) => Date.parse(event.created_at))
     .filter(Number.isFinite);
-  return { ok: true, time: reopenTimes.length ? Math.max(...reopenTimes) : -Infinity };
+  return { ok: true, time: reopenTimes.length ? Math.max(...reopenTimes) : -Infinity, count: reopenTimes.length };
 }
 
 function evidenceAfterEpoch(comments, epoch, until = Infinity) {
@@ -2181,7 +2183,12 @@ function loadClaimEligibility(deps, repo, issueNumber) {
         || (typeof label !== 'string' && (typeof label?.name !== 'string' || !label.name)))) {
     return { ok: false, reason: 'issue metadata was incomplete' };
   }
+  return loadEligibilityFromIssue(deps, repo, issue);
+}
 
+// Reads the native blocked-by list and dependency states for an issue already in hand.
+function loadEligibilityFromIssue(deps, repo, issue) {
+  const issueNumber = issue.number;
   const dependencyArgs = ['api', `repos/${repo}/issues/${issueNumber}/dependencies/blocked_by`, '--paginate'];
   let dependencyResult;
   try { dependencyResult = execGh(deps, dependencyArgs); } catch { return { ok: false, reason: 'native dependency list is unknown' }; }
@@ -3738,33 +3745,11 @@ async function scanQuietClaimCandidates(flags, deps, state, { withinHours = null
   return { repo, settings, nowMs, candidates, outcomes, examined, callsUsed, updatedSince };
 }
 
-async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
-  if (args.length) {
-    printUsage(deps, 'report does not accept positional arguments', 'report audits the repository backlog',
-      'use report [--claims-only] [--json] [--repo O/R]');
-    return EXIT_CODES.USAGE_ERROR;
-  }
-  if (flags.since !== undefined) {
-    printUsage(deps, '--claims-only cannot be combined with --since', '--since only narrows the closed-issue audit',
-      'omit --since for a complete quiet-claim audit');
-    return EXIT_CODES.USAGE_ERROR;
-  }
-
-  const fixedRepoFailure = 'Quiet-claim repository lookup failed; pass --repo owner/name or repair repository access.';
-  const scan = await scanQuietClaimCandidates(flags, deps, state);
-  if (scan.stop) {
-    if (scan.stop.kind === 'repo') {
-      print(deps.stderr, fixedRepoFailure);
-    } else {
-      const data = quietClaimsData({ callsUsed: scan.stop.callsUsed, failedSearch: { code: scan.stop.code } });
-      printQuietClaimsReport(deps, flags, data);
-    }
-    return EXIT_CODES.INCOMPLETE;
-  }
-  const { repo, settings, nowMs, candidates, outcomes, examined } = scan;
-  let callsUsed = scan.callsUsed;
-  const incrementCalls = () => { callsUsed++; state.callsUsed = callsUsed; };
-
+// Shared by `report --claims-only` and `sweep`: for each active claim past the stale threshold, prove
+// by branch activity whether it is really quiet. Branch proof is bounded to those claims; an unknown
+// lookup is reported as a failed candidate, never as quiet.
+async function classifyQuietClaims(scan, deps, state, incrementCalls) {
+  const { repo, settings, nowMs, candidates, outcomes } = scan;
   const failedCandidates = [];
   const claimedButQuiet = [];
   let branchChecks = 0;
@@ -3806,8 +3791,43 @@ async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
       continue;
     }
     const ageDays = Math.round(outcome.leaseAge.elapsedDays * 10) / 10;
-    if (outcome.leaseAge.stale && outcome.branchActivity === false) claimedButQuiet.push({ number: issue.number, ageDays });
+    if (outcome.leaseAge.stale && outcome.branchActivity === false) {
+      claimedButQuiet.push({ number: issue.number, ageDays, identity: outcome.active.identity, token: outcome.active.token,
+        lastActivityAt: outcome.active.lastActivityAt,
+        branchSinceMs: branchFreshnessSinceMs({ age: outcome.leaseAge, nowMs, staleDays: settings.staleClaimDays }) });
+    }
   }
+  return { failedCandidates, claimedButQuiet, branchChecks };
+}
+
+async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
+  if (args.length) {
+    printUsage(deps, 'report does not accept positional arguments', 'report audits the repository backlog',
+      'use report [--claims-only] [--json] [--repo O/R]');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  if (flags.since !== undefined) {
+    printUsage(deps, '--claims-only cannot be combined with --since', '--since only narrows the closed-issue audit',
+      'omit --since for a complete quiet-claim audit');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+
+  const fixedRepoFailure = 'Quiet-claim repository lookup failed; pass --repo owner/name or repair repository access.';
+  const scan = await scanQuietClaimCandidates(flags, deps, state);
+  if (scan.stop) {
+    if (scan.stop.kind === 'repo') {
+      print(deps.stderr, fixedRepoFailure);
+    } else {
+      const data = quietClaimsData({ callsUsed: scan.stop.callsUsed, failedSearch: { code: scan.stop.code } });
+      printQuietClaimsReport(deps, flags, data);
+    }
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const { repo, settings, nowMs, candidates, outcomes, examined } = scan;
+  let callsUsed = scan.callsUsed;
+  const incrementCalls = () => { callsUsed++; state.callsUsed = callsUsed; };
+
+  const { failedCandidates, claimedButQuiet, branchChecks } = await classifyQuietClaims(scan, deps, state, incrementCalls);
   state.failedCandidates = failedCandidates;
   const complete = failedCandidates.length === 0 && callsUsed === 1 + candidates.length + branchChecks && examined === candidates.length;
   const repairableFindings = complete
@@ -3824,7 +3844,7 @@ async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
     callsUsed,
     complete,
     failedCandidates,
-    claimedButQuiet: complete ? claimedButQuiet : [],
+    claimedButQuiet: complete ? claimedButQuiet.map(({ number, ageDays }) => ({ number, ageDays })) : [],
     repairableFindings,
   });
   printQuietClaimsReport(deps, flags, data);
@@ -3935,14 +3955,216 @@ async function cmdClaims(args, flags, deps) {
   } else {
     print(deps.stdout, `Active claims: ${claims.length}`);
     for (const claim of claims) {
-      const extra = Object.entries(claim.fields || {}).map(([k, v]) => `${k}=${v}`).join(' ');
-      const line = `#${claim.number} ${claim.state} ${claim.ageHours}h — ${claim.identity} — ${claim.title}${extra ? ` [${extra}]` : ''} (claimed ${claim.claimedAt}, last activity ${claim.lastActivityAt})`;
+      const extra = CLAIM_FIELD_NAMES.map((name) => `${name}=${claim.fields?.[name] ?? 'unknown'}`).join(' ');
+      const line = `#${claim.number} ${claim.state} ${claim.ageHours}h — ${claim.identity} — ${claim.title} [${extra}] (claimed ${claim.claimedAt}, last activity ${claim.lastActivityAt})`;
       print(deps.stdout, line.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
     }
     print(deps.stdout, `Coverage: ${examined}/${candidates.length} examined (${callsUsed} gh invocations${complete ? ', complete' : ', incomplete'}) scope=${scope}${withinHours === null ? '' : ' — claims on issues with no update in that window are NOT listed'}`);
     for (const failure of failedCandidates) print(deps.stdout, `Claim read failure #${failure.number}: ${failure.code}`);
   }
   return complete ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
+}
+
+// One ordered answer to "what can I start": eligible, unclaimed issues, P0 then P1 then oldest.
+// Read-only. It examines issues in that order and stops once --limit are found, so GitHub calls are
+// one search plus (blocked-by + dependency states + comments) per issue examined. `claim` stays the gate.
+const READY_DEFAULT_LIMIT = 10;
+const READY_UNCONDITIONAL = new Set(['issue-not-open', 'umbrella-issue', 'owner-needed', 'invalid-wait-record']);
+
+function readyPriority(issue) {
+  if (hasLabel(issue, 'priority:P0')) return 'P0';
+  if (hasLabel(issue, 'priority:P1')) return 'P1';
+  return null;
+}
+
+function cmdReady(args, flags, deps) {
+  const limitText = flags.limit === undefined ? String(READY_DEFAULT_LIMIT) : flags.limit;
+  if (args.length || !/^[1-9]\d{0,2}$/.test(limitText)) {
+    printUsage(deps, args.length ? 'ready does not accept positional arguments' : `--limit '${limitText}' is not a number from 1 to 999`,
+      'ready lists the issues you can start now, best first', 'use ready [--limit N] [--json] [--repo O/R]');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  const limit = Number(limitText);
+  const repo = repoOrFail(flags, deps);
+  if (!repo) return EXIT_CODES.GH_FAILURE;
+  const settings = loadSettingsForRepo(flags, repo, deps);
+  if (settings.invalid) return EXIT_CODES.INCOMPLETE;
+  const searchArgs = issueSearchArgs(repo, 'open');
+  const searchResult = deps.gh(searchArgs);
+  if (!processSucceeded(searchResult)) {
+    reportGhFailure(deps, searchArgs, searchResult);
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const parsed = readIssueSearch(searchResult, 'open issue list', { repo });
+  if (!parsed.ok) {
+    print(deps.stderr, msg('the open-issue list could not be read', parsed.reason, 'repair GitHub access and re-run this read-only command'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const nowMs = deps.now().getTime();
+  const candidates = countedOpenIssues(parsed.value, settings)
+    .filter((issue) => !evaluateIssueEligibility({ issue, dependencies: [], now: deps.now() }).reasons.some((r) => READY_UNCONDITIONAL.has(r)))
+    .sort((a, b) => {
+      const rank = (issue) => ({ P0: 0, P1: 1 }[readyPriority(issue)] ?? 2);
+      return rank(a) - rank(b) || new Date(a.created_at) - new Date(b.created_at) || a.number - b.number;
+    });
+  const ready = [];
+  const unknown = [];
+  let examined = 0;
+  let notEligible = 0;
+  let claimed = 0;
+  for (const issue of candidates) {
+    if (ready.length >= limit) break;
+    examined++;
+    const loaded = loadEligibilityFromIssue(deps, repo, issue);
+    if (!loaded.ok) { unknown.push(issue.number); continue; }
+    if (!loaded.decision.eligible) { notEligible++; continue; }
+    const commentsResult = execGh(deps, ['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate']);
+    const comments = commentsResult ? readPaginated(commentsResult, `claim comments for #${issue.number}`, isIssueComment) : null;
+    if (!comments?.ok) { unknown.push(issue.number); continue; }
+    const lease = activeClaimStatus(comments.value);
+    let staleClaim = false;
+    if (lease?.token) {
+      const age = evaluateLeaseAge({ lastActivityAt: lease.lastActivityAt, nowMs, staleDays: settings.staleClaimDays, idleMs: IDLE_CLAIM_MS });
+      if (!age.valid) { unknown.push(issue.number); continue; }
+      if (!age.stale) { claimed++; continue; }
+      staleClaim = true;
+    }
+    ready.push({ number: issue.number, title: issue.title, priority: readyPriority(issue), createdAt: issue.created_at, ...(staleClaim ? { staleClaim: true } : {}) });
+  }
+  const complete = unknown.length === 0;
+  if (flags.json) {
+    print(deps.stdout, JSON.stringify({ ready, examined, candidates: candidates.length, notEligible, claimed, unknown, complete }));
+  } else {
+    for (const item of ready) print(deps.stdout, `#${item.number} ${item.priority || '--'} ${item.title}${item.staleClaim ? ' (stale claim)' : ''}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
+    print(deps.stdout, `Ready: ${ready.length} (examined ${examined} of ${candidates.length}; ${claimed} held by a live claim, ${notEligible} not eligible${unknown.length ? `, unreadable: ${unknown.map((n) => `#${n}`).join(' ')}` : ''})`);
+  }
+  return complete ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
+}
+
+// Clears what the queue accumulates by itself: releases stale claims (no comment past staleClaimDays and
+// no recent branch commits) with a handoff under the claim's own token and identity, and lists open parents
+// whose children are all closed with the one command that closes each. Write-free by default: only --apply
+// writes. Parent closing is left to `close`, which keeps its evidence checks.
+async function cmdSweep(args, flags, deps) {
+  if (args.length) {
+    printUsage(deps, 'sweep does not accept positional arguments', 'sweep works on the whole repository queue',
+      'use sweep [--apply] [--json] [--repo O/R]');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  const state = { callsUsed: 0, eligible: null, examined: 0, candidateNumbers: [], outcomes: [] };
+  const scan = await scanQuietClaimCandidates(flags, deps, state);
+  if (scan.stop) {
+    print(deps.stderr, scan.stop.kind === 'repo'
+      ? 'Sweep repository lookup failed; pass --repo owner/name or repair repository access.'
+      : `Sweep search failure: ${scan.stop.code}`);
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const { repo, settings, candidates, examined } = scan;
+  let callsUsed = scan.callsUsed;
+  const { failedCandidates, claimedButQuiet } = await classifyQuietClaims(scan, deps, state, () => { callsUsed++; });
+  const dryRun = !flags.apply;
+  const releasedClaims = [];
+  let releaseFailed = false;
+  for (const claim of claimedButQuiet) {
+    const entry = { number: claim.number, identity: claim.identity, ageDays: claim.ageDays, released: false };
+    if (!dryRun) {
+      // The scan may be minutes old: release only a claim that is still the same, still quiet one more time.
+      callsUsed++;
+      const again = await readQuietCandidate({ number: claim.number }, repo, deps, () => { callsUsed++; });
+      let skip = null;
+      if (!again.ok) skip = 'recheck failed';
+      else if (again.active?.token !== claim.token || again.active.lastActivityAt > claim.lastActivityAt) skip = 'claim changed or active again';
+      else if (claim.branchSinceMs !== null && claimantCommitQuery(repo, claim.identity, claim.branchSinceMs)) {
+        callsUsed++;
+        const branch = await claimantCommittedSinceAsync(deps, repo, claim.identity, claim.branchSinceMs);
+        if (branch === null) skip = 'branch recheck failed';
+        else if (branch) skip = 'branch has a new commit';
+      }
+      if (skip) {
+        entry.skipped = skip;
+        if (skip.endsWith('failed')) { entry.code = 'recheck-failed'; releaseFailed = true; }
+        releasedClaims.push(entry);
+        continue;
+      }
+      const captured = { ...deps, stdout: { write() {} }, stderr: { write() {} } };
+      const code = await run(['log', String(claim.number), 'handoff',
+        `released by sweep: no activity for ${claim.ageDays} days and no recent branch commits; next: any eligible agent may claim`,
+        '--as', claim.identity, '--claim-token', claim.token, '--repo', repo], captured);
+      entry.released = code === EXIT_CODES.OK;
+      if (!entry.released) { entry.code = code; releaseFailed = true; }
+    }
+    releasedClaims.push(entry);
+  }
+
+  const finishedParents = [];
+  let parentsKnown = true;
+  try {
+    const openResult = await deps.ghAsync(issueSearchArgs(repo, 'open'));
+    const openParsed = processSucceeded(openResult) ? readIssueSearch(openResult, 'open issue list', { repo }) : { ok: false };
+    if (!openParsed.ok) throw new Error('open list unreadable');
+    for (const issue of countedOpenIssues(openParsed.value, settings)) {
+      const summary = issue.sub_issues_summary;
+      if (!summary || !(summary.total > 0) || summary.completed !== summary.total) continue;
+      callsUsed++;
+      const subResult = await deps.ghAsync(['api', `repos/${repo}/issues/${issue.number}/sub_issues`, '--paginate']);
+      const subs = processSucceeded(subResult)
+        ? readPaginated(subResult, `sub-issues of #${issue.number}`, (item) => Number.isSafeInteger(item?.number) && ['open', 'closed'].includes(item?.state))
+        : { ok: false };
+      if (!subs.ok) { parentsKnown = false; continue; }
+      if (!subs.value.length || subs.value.some((child) => child.state !== 'closed')) continue;
+      const children = subs.value.map((child) => child.number);
+      finishedParents.push({
+        number: issue.number, title: issue.title, children,
+        command: shJoin(['issue.mjs', 'close', issue.number, '--done', `All ${children.length} child issues closed: ${children.map((n) => `#${n}`).join(' ')}`, '--repo', repo]),
+      });
+    }
+  } catch { parentsKnown = false; }
+
+  const complete = failedCandidates.length === 0 && examined === candidates.length && parentsKnown && !releaseFailed;
+  const data = { dryRun, releasedClaims, finishedParents, failedCandidates, coverage: { eligible: candidates.length, examined, callsUsed, complete }, complete };
+  if (flags.json) {
+    print(deps.stdout, JSON.stringify(data, null, 2));
+  } else {
+    print(deps.stdout, `${dryRun ? 'Would release' : 'Released'} ${releasedClaims.length} stale claim(s); ${finishedParents.length} parent(s) with every child closed.`);
+    for (const c of releasedClaims) print(deps.stdout, `#${c.number} ${c.identity} (${c.ageDays}d)${c.released ? ' released' : c.skipped ? ` skipped: ${c.skipped}` : c.code ? ` release failed (exit ${c.code})` : ''}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
+    for (const p of finishedParents) print(deps.stdout, `#${p.number} all ${p.children.length} children closed — ${p.command}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
+    if (!complete) print(deps.stdout, `Incomplete: ${failedCandidates.length} claim read(s) failed${parentsKnown ? '' : ', parent list unreadable'}${releaseFailed ? ', a release failed' : ''}.`);
+  }
+  return complete ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
+}
+
+// Report-only flow numbers from history. Nothing here gates anything: it is a reading of how work moves.
+// Claim-to-close uses the first claim comment (the merge usually precedes the close by minutes).
+export function flowMeasures({ rows, unread = 0, partial = false, openAgesDays, ownerWaitDays, windowDays }) {
+  const round = (value) => Math.round(value * 10) / 10;
+  const median = (values) => {
+    if (!values.length) return null;
+    const sorted = [...values].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return round(sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2);
+  };
+  const p90 = (values) => {
+    if (!values.length) return null;
+    const sorted = [...values].sort((a, b) => a - b);
+    return round(sorted[Math.ceil(0.9 * sorted.length) - 1]);
+  };
+  const claimHours = rows
+    .filter((row) => Number.isFinite(row.claimedAtMs) && row.closedAtMs >= row.claimedAtMs)
+    .map((row) => (row.closedAtMs - row.claimedAtMs) / 3600000);
+  return {
+    windowDays: round(windowDays),
+    finished: rows.length + unread,
+    unread,
+    partial,
+    finishedPerDay: round((rows.length + unread) / windowDays),
+    claimToCloseHoursMedian: median(claimHours),
+    claimToCloseSamples: claimHours.length,
+    reworkReopened: rows.filter((row) => row.reopens > 0).length,
+    openAgeDaysMedian: median(openAgesDays),
+    openAgeDaysP90: p90(openAgesDays),
+    ownerWaitDaysMedian: median(ownerWaitDays),
+    ownerWaitCount: ownerWaitDays.length,
+  };
 }
 
 function cmdReport(args, flags, deps) {
@@ -4034,6 +4256,7 @@ function cmdReport(args, flags, deps) {
 
   const acGaps = [];
   const badEvidence = [];
+  const flowRows = [];
 
   for (const issue of recentlyClosed) {
     const { numbers: requiredACs, malformed: malformedACs } = parseAcceptanceCriteria(issue.body || '');
@@ -4086,6 +4309,8 @@ function cmdReport(args, flags, deps) {
       truncated.add('closed-as-done review');
       continue;
     }
+    const firstClaim = commentsParsed.value.filter((c) => (c.body || '').startsWith('Log · claimed')).map((c) => Date.parse(c.created_at)).filter(Number.isFinite).sort((a, b) => a - b)[0];
+    flowRows.push({ claimedAtMs: firstClaim ?? null, closedAtMs: Date.parse(issue.closed_at), reopens: reopen.count || 0 });
     const evidenceComments = evidenceAfterEpoch(commentsParsed.value, reopen.time, Date.parse(issue.closed_at));
     const { verifiedACs, verifiedComments } = extractVerifiedEvidence(evidenceComments);
     if (isVerifyIssue) {
@@ -4296,6 +4521,15 @@ function cmdReport(args, flags, deps) {
   }
 
   const legacyFound = findLegacyTrackers(deps, repoRoot);
+  const ageDays = (it) => (nowMs - new Date(it.created_at).getTime()) / DAY;
+  const flow = flowMeasures({
+    rows: flowRows,
+    unread: recentlyClosed.length - flowRows.length,
+    partial: !closedParsed.ok,
+    openAgesDays: openIssues.map(ageDays).filter(Number.isFinite),
+    ownerWaitDays: waiting.map(ageDays).filter(Number.isFinite),
+    windowDays: Math.max((nowMs - Date.parse(sinceDate)) / DAY, 1 / 24),
+  });
 
   const data = {
     backlog: { open: n, budget: settings.openIssueBudget, status: backlogStatus, counts: settings.openIssueBudgetCounts || 'all' },
@@ -4312,6 +4546,7 @@ function cmdReport(args, flags, deps) {
     evidenceThatDoesNotBelong: badEvidence,
     claimedButQuiet: quietClaims,
     activeClaims,
+    flow,
     coverage,
     repairableFindings,
     legacyTrackers: legacyFound,
@@ -4337,6 +4572,8 @@ function cmdReport(args, flags, deps) {
   print(deps.stdout, `Open parents whose children are all closed: ${doneParents.length}${list(data.doneParents)}`
     + (doneParents.length ? "\n  (check each parent's own criteria before closing — closed children don't mean it is done)" : ''));
   const closedWindowLabel = flags.since === undefined ? 'last 7d' : `since ${sinceDate.slice(0, 10)}`;
+  const fmt = (value, unit) => (value === null ? 'n/a' : `${value}${unit}`);
+  print(deps.stdout, `Flow (${closedWindowLabel}${flow.partial ? ', PARTIAL: the closed-issue list could not be read' : ''}): ${flow.finished} finished (${flow.finishedPerDay}/day${flow.unread ? `, ${flow.unread} unread so left out of the other figures` : ''}); claim to close median ${fmt(flow.claimToCloseHoursMedian, 'h')} (${flow.claimToCloseSamples} claimed); reopened ${flow.reworkReopened}; open age median ${fmt(flow.openAgeDaysMedian, 'd')}, p90 ${fmt(flow.openAgeDaysP90, 'd')}; waiting on owner median ${fmt(flow.ownerWaitDaysMedian, 'd')} (${flow.ownerWaitCount})`);
   print(deps.stdout, `Closed as done (${closedWindowLabel}) with missing or incomplete acceptance evidence: ${acGaps.length}${list(acGaps.map((g) => g.number))}`);
   print(deps.stdout, `Closed-as-done review coverage: ${coverage.closedAsDone.examined}/${coverage.closedAsDone.eligible} examined (${coverage.closedAsDone.callsUsed} gh invocations${coverage.closedAsDone.complete ? ', complete' : ', incomplete'})`);
   print(deps.stdout, `Evidence that doesn't belong: ${badEvidence.length}${badEvidence.length ? ' — ' + badEvidence.map((b) => `#${b.issue}(PR #${b.pr}: ${b.reason})`).join(' ') : ''}`);
@@ -4424,6 +4661,8 @@ function printHelp(deps) {
     '      (the four fields are optional and informational; they default from TRACK_WORK_PROVIDER/HOST/SESSION/ORCHESTRATOR and never affect ownership)',
     '  lease <N> --json [--repo O/R] (read-only active claimant identity/token)',
     '  claims [--json] [--within-hours N] [--repo O/R] (read-only list of every active claim: issue, identity, claimed-at, last activity, age, live/idle/stale; 1 search + 1 comments call per issue with a claim comment; --within-hours N lists only issues updated in the last N hours)',
+    '  ready [--limit N] [--json] [--repo O/R] (read-only: issues you can start now, P0 then P1 then oldest; `claim` stays the gate)',
+    '  sweep [--apply] [--json] [--repo O/R] (read-only unless --apply, which releases stale claims with a handoff; lists finished parents with the command that closes each)',
     '  eligible <N> --json [--as "<identity>"] [--owner-file F] [--repo O/R] (read-only issue and lease admission snapshot)',
     '  owner <N> --owner NAME --next ACTION --acknowledged RECEIPT [--dry-run] [--repo O/R] (durable delivery owner)',
     '  log <N> <finding|handoff|verified|blocked> ["<text>"] [--text-file F|-] [--blocker-key K] [--claim-token T] [--dry-run] [--repo O/R]',
@@ -4458,7 +4697,7 @@ function printHelp(deps) {
 // C0/C1 controls (includes CR, LF, NEL, DEL) plus the Unicode line and paragraph separators.
 const CLAIM_IDENTITY_FORBIDDEN = /\p{Cc}|\p{Zl}|\p{Zp}/u;
 
-const COMMANDS = { new: cmdNew, claim: cmdClaim, lease: cmdLease, claims: cmdClaims, eligible: cmdEligible, owner: cmdOwner, log: cmdLog, close: cmdClose, answer: cmdAnswer, link: cmdLink, report: cmdReport, setup: cmdSetup };
+const COMMANDS = { new: cmdNew, claim: cmdClaim, lease: cmdLease, claims: cmdClaims, ready: cmdReady, sweep: cmdSweep, eligible: cmdEligible, owner: cmdOwner, log: cmdLog, close: cmdClose, answer: cmdAnswer, link: cmdLink, report: cmdReport, setup: cmdSetup };
 
 export async function run(argv, deps) {
   if (argv.includes('--claims-only') && argv[0] !== 'report') {

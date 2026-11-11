@@ -3203,7 +3203,14 @@ test('report: refuses an over-ceiling closed population that one day cannot spli
   ]);
   const code = await run(['report', '--repo', REPO, '--json', '--since', '2026-10-01'], deps);
   assert.equal(code, EXIT_CODES.INCOMPLETE);
-  assert.equal(JSON.parse(stdout.text()).coverage.closedAsDone.complete, false);
+  const data = JSON.parse(stdout.text());
+  assert.equal(data.coverage.closedAsDone.complete, false);
+  assert.equal(data.flow.partial, true, 'an unreadable closed-issue list marks flow partial');
+  const text = reportDeps({ open: [] });
+  text.deps.now = deps.now;
+  text.deps.gh = deps.gh;
+  await run(['report', '--repo', REPO, '--since', '2026-10-01'], text.deps);
+  assert.match(text.stdout.text(), /Flow \([^)]*PARTIAL: the closed-issue list could not be read/);
 });
 
 test('report: validates raw closed-issue identity and state fields', async (t) => {
@@ -6982,4 +6989,326 @@ test('claims --within-hours: boundaries, fractional label, scope on a failed sea
   const failed = claimsOnlyDeps({ searchResult: { status: 1, stdout: '', stderr: 'boom' } });
   await run(['claims', '--json', '--within-hours', '6', '--repo', REPO], failed.deps);
   assert.equal(JSON.parse(failed.stdout.text()).coverage.scope, 'updated-within-6h');
+});
+
+test('claims text output prints unknown for each missing claim field while JSON still omits them', async () => {
+  const token = '88888888-8888-4888-8888-888888888888';
+  const entries = [{ number: 8, title: 'partial', comments: [quietClaimComment(8, 801, `Log · claimed: w\nClaim token: ${token}\nClaim host: mini`, '2026-09-25T11:00:00Z')] }];
+  const text = claimsScenario(entries);
+  assert.equal(await run(['claims', '--repo', REPO], text.deps), EXIT_CODES.OK);
+  assert.match(text.stdout.text(), /provider=unknown host=mini session=unknown orchestrator=unknown/);
+  const json = claimsScenario(entries);
+  await run(['claims', '--json', '--repo', REPO], json.deps);
+  assert.deepEqual(JSON.parse(json.stdout.text()).claims[0].fields, { host: 'mini' });
+});
+
+test('work templates name the files and the exact check, and no template repeats a section', () => {
+  const dir = new URL('../templates/', import.meta.url);
+  const read = (name) => fs.readFileSync(new URL(name, dir), 'utf8');
+  for (const name of ['task.md', 'bug.md', 'change.md']) {
+    assert.match(read(name), /^Files: /m, `${name} has a Files line`);
+  }
+  for (const name of ['task.md', 'bug.md', 'change.md']) {
+    const verification = read(name).split(/^## Verification$/m)[1] || '';
+    assert.match(verification.split(/^## /m)[0], /exact command/, `${name} Verification asks for an exact command`);
+  }
+  for (const name of fs.readdirSync(dir).filter((f) => f.endsWith('.md'))) {
+    const headings = read(name).match(/^## .+$/gm) || [];
+    assert.equal(new Set(headings).size, headings.length, `${name} repeats a heading`);
+  }
+});
+
+// --- ready: one ordered answer to "what can I start" (FightCard #17250 slice 1) ---
+
+function readyDeps({ issues, blockedBy = new Map(), comments = new Map(), depStates = new Map(), failBlockedBy = new Set() }) {
+  const routes = [
+    [(a) => isCmd(a, 'api') && String(a[1]).startsWith('search/issues?q='), validSearchEnvelope(issues)],
+    [(a) => isCmd(a, 'api') && /\/dependencies\/blocked_by$/.test(a[1]), (a) => {
+      const n = Number(a[1].match(/issues\/(\d+)\//)[1]);
+      return failBlockedBy.has(n) ? { status: 1, stdout: '', stderr: 'boom' } : okJson(blockedBy.get(n) || []);
+    }],
+    [(a) => isCmd(a, 'api') && /\/comments$/.test(a[1]), (a) => okJson(comments.get(Number(a[1].match(/issues\/(\d+)\//)[1])) || [])],
+    [(a) => isCmd(a, 'api') && /^repos\/[^/]+\/[^/]+\/issues\/\d+$/.test(a[1]), (a) => {
+      const n = Number(a[1].match(/issues\/(\d+)$/)[1]);
+      return okJson({ number: n, state: depStates.get(n) || 'open' });
+    }],
+  ];
+  return makeDeps({ gh: routerGh(routes) });
+}
+
+const readyIssue = (number, extra = {}) => completeSearchIssue({ number, title: `task ${number}`, labels: [], body: '', ...extra });
+const lbl = (...names) => names.map((name) => ({ name }));
+
+test('ready lists eligible issues P0 first, then P1, then oldest, and skips owner, epic, blocked and live-claimed ones', async () => {
+  const token = '99999999-9999-4999-8999-999999999999';
+  const issues = [
+    readyIssue(1, { created_at: '2026-09-01T00:00:00Z' }),
+    readyIssue(2, { labels: lbl('priority:P1'), created_at: '2026-09-10T00:00:00Z' }),
+    readyIssue(3, { labels: lbl('priority:P0'), created_at: '2026-09-20T00:00:00Z' }),
+    readyIssue(4, { labels: lbl('needs:owner') }),
+    readyIssue(5, { labels: lbl('type:epic') }),
+    readyIssue(6),
+    readyIssue(7),
+    readyIssue(8, { created_at: '2026-08-01T00:00:00Z' }),
+  ];
+  const { deps, stdout } = readyDeps({
+    issues,
+    comments: new Map([[6, [{ id: 1, body: `Log · claimed: w\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z', html_url: 'x' }]]]),
+    blockedBy: new Map([[7, [{ number: 99, state: 'open' }]]]),
+  });
+  assert.equal(await run(['ready', '--json', '--limit', '20', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.ready.map((item) => item.number), [3, 2, 8, 1]);
+  assert.deepEqual(data.ready.map((item) => item.priority), ['P0', 'P1', null, null]);
+  assert.equal(data.complete, true);
+});
+
+test('ready stops reading once it has enough, so calls stay bounded by the limit', async () => {
+  const issues = [readyIssue(1, { labels: lbl('priority:P0') }), readyIssue(2), readyIssue(3), readyIssue(4)];
+  const { deps, stdout } = readyDeps({ issues });
+  assert.equal(await run(['ready', '--json', '--limit', '1', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.deepEqual(JSON.parse(stdout.text()).ready.map((item) => item.number), [1]);
+  const touched = deps.gh.calls.filter((args) => /issues\/\d+\//.test(String(args[1]))).map((args) => Number(args[1].match(/issues\/(\d+)\//)[1]));
+  assert.deepEqual([...new Set(touched)], [1]);
+});
+
+test('ready is read-only, treats a stale claim as not holding the issue, and reports unreadable issues instead of guessing', async () => {
+  const token = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const { deps, stdout } = readyDeps({
+    issues: [readyIssue(1), readyIssue(2), readyIssue(3)],
+    comments: new Map([[1, [{ id: 1, body: `Log · claimed: w\nClaim token: ${token}`, created_at: '2026-09-01T00:00:00Z', html_url: 'x' }]]]),
+    failBlockedBy: new Set([3]),
+  });
+  assert.equal(await run(['ready', '--json', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.ready.map((item) => [item.number, item.staleClaim === true]), [[1, true], [2, false]]);
+  assert.deepEqual(data.unknown, [3]);
+  assert.equal(data.complete, false);
+  assert.equal(deps.gh.calls.some((args) => args[0] === 'issue' || args.includes('-X') || args.includes('--method')), false);
+});
+
+test('ready rejects positional arguments and a bad --limit before any GitHub call', async () => {
+  for (const argv of [['ready', '5'], ['ready', '--limit', '0'], ['ready', '--limit', 'x'], ['ready', '--limit', '1000']]) {
+    const { deps } = readyDeps({ issues: [] });
+    assert.equal(await run([...argv, '--repo', REPO], deps), EXIT_CODES.USAGE_ERROR, argv.join(' '));
+    assert.equal(deps.gh.calls.length, 0);
+  }
+});
+
+test('ready breaks ties between equal priority and equal age by issue number', async () => {
+  const same = '2026-09-10T00:00:00Z';
+  const { deps, stdout } = readyDeps({ issues: [
+    readyIssue(30, { labels: lbl('priority:P1'), created_at: same }),
+    readyIssue(10, { labels: lbl('priority:P1'), created_at: same }),
+    readyIssue(20, { labels: lbl('priority:P1'), created_at: same }),
+    readyIssue(5, { created_at: same }),
+    readyIssue(4, { created_at: same }),
+  ] });
+  assert.equal(await run(['ready', '--json', '--limit', '10', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.deepEqual(JSON.parse(stdout.text()).ready.map((item) => item.number), [10, 20, 30, 4, 5]);
+});
+
+// --- sweep: release stale claims, list finished parents (FightCard #17250 slice 2) ---
+
+function sweepDeps({ claims = new Map(), parents = [], subIssues = new Map(), commits = [] } = {}) {
+  const issues = [...claims.keys()].map((number) => quietClaimIssue(number));
+  const openAll = [...issues, ...parents.map((parent) => completeSearchIssue(parent))];
+  const comments = new Map([...claims].map(([number, list]) => [number, [...list]]));
+  const posted = [];
+  const routes = [
+    [(a) => isCmd(a, 'repo', 'view'), { status: 0, stdout: `${REPO}\n`, stderr: '' }],
+    [(a) => isCmd(a, 'api') && String(a[1]).startsWith('search/issues?q=') && String(a[1]).includes('in%3Acomments'), validSearchEnvelope(issues)],
+    [(a) => isCmd(a, 'api') && String(a[1]).startsWith('search/issues?q='), validSearchEnvelope(openAll)],
+    [(a) => isCmd(a, 'api') && /\/commits\?/.test(a[1]), () => okJson(commits)],
+    [(a) => isCmd(a, 'api') && /\/sub_issues$/.test(a[1]), (a) => okJson(subIssues.get(Number(a[1].match(/issues\/(\d+)\//)[1])) || [])],
+    [(a) => isCmd(a, 'api') && /\/comments$/.test(a[1]), (a) => rawArrayPages([comments.get(Number(a[1].match(/issues\/(\d+)\//)[1])) || []])],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+      posted.push(a);
+      const number = Number(a[2]);
+      const url = `https://github.com/${REPO}/issues/${number}#issuecomment-900`;
+      comments.get(number).push({ id: 900, body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:01Z', html_url: url, issue_url: `https://api.github.com/repos/${REPO}/issues/${number}`, url: `https://api.github.com/repos/${REPO}/issues/comments/900` });
+      return { status: 0, stdout: `${url}\n`, stderr: '' };
+    }],
+  ];
+  const made = makeDeps({ gh: routerGh(routes) });
+  made.deps.ghAsync = async (args) => made.deps.gh(args);
+  return { ...made, posted, comments, commits, calls: made.deps.gh.calls };
+}
+
+const sweepClaim = (number, id, identity, token, at) => quietClaimComment(number, id, `Log · claimed: ${identity}\nClaim token: ${token}`, at);
+const SWEEP_PARENT = (number, total, completed) => ({ number, title: `parent ${number}`, labels: [{ name: 'type:epic' }], sub_issues_summary: { total, completed, percent_completed: total ? Math.floor((completed / total) * 100) : 0 } });
+
+test('sweep --dry-run lists stale claims it would release and finished parents with the one closing command, and writes nothing', async () => {
+  const { deps, stdout, posted, calls } = sweepDeps({
+    claims: new Map([
+      [1, [sweepClaim(1, 101, 'stale-worker · x', '11111111-1111-4111-8111-111111111111', '2026-09-01T00:00:00Z')]],
+      [2, [sweepClaim(2, 102, 'live-worker · x', '22222222-2222-4222-8222-222222222222', '2026-09-25T11:30:00Z')]],
+    ]),
+    parents: [SWEEP_PARENT(30, 2, 2), SWEEP_PARENT(31, 3, 2)],
+    subIssues: new Map([[30, [{ number: 40, state: 'closed' }, { number: 41, state: 'closed' }]]]),
+  });
+  assert.equal(await run(['sweep', '--dry-run', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.releasedClaims.map((c) => [c.number, c.identity, c.released]), [[1, 'stale-worker · x', false]]);
+  assert.deepEqual(data.finishedParents.map((p) => [p.number, p.children]), [[30, [40, 41]]]);
+  assert.match(data.finishedParents[0].command, /close 30 --done/);
+  assert.equal(data.dryRun, true);
+  assert.equal(posted.length, 0);
+  assert.equal(calls.some((a) => a[0] === 'issue' && a[1] !== 'comment'), false);
+});
+
+test('sweep releases a stale claim with a handoff carrying its own token and identity, and leaves live claims alone', async () => {
+  const { deps, stdout, posted } = sweepDeps({
+    claims: new Map([
+      [1, [sweepClaim(1, 101, 'stale-worker · x', '11111111-1111-4111-8111-111111111111', '2026-09-01T00:00:00Z')]],
+      [2, [sweepClaim(2, 102, 'live-worker · x', '22222222-2222-4222-8222-222222222222', '2026-09-25T11:30:00Z')]],
+    ]),
+  });
+  assert.equal(await run(['sweep', '--apply', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0][2], '1');
+  const body = posted[0][posted[0].indexOf('--body') + 1];
+  assert.match(body, /^Log · handoff: released by sweep/);
+  assert.match(body, /^Claim token: 11111111-1111-4111-8111-111111111111$/m);
+  assert.match(body, /^Claim identity: stale-worker · x$/m);
+  assert.deepEqual(JSON.parse(stdout.text()).releasedClaims.map((c) => [c.number, c.released]), [[1, true]]);
+});
+
+test('sweep does not release a stale claim whose branch shows recent commits', async () => {
+  const { deps, stdout, posted } = sweepDeps({
+    claims: new Map([[1, [sweepClaim(1, 101, 'feature-x · widgets · checkout-abcd1234', '33333333-3333-4333-8333-333333333333', '2026-09-01T00:00:00Z')]]]),
+    commits: [{ sha: 'abc', commit: { committer: { date: '2026-09-25T10:00:00Z' } } }],
+  });
+  assert.equal(await run(['sweep', '--apply', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  assert.equal(posted.length, 0);
+  assert.deepEqual(JSON.parse(stdout.text()).releasedClaims, []);
+});
+
+test('sweep rechecks a claim right before releasing it: new activity or a new branch commit since the scan stops the release', async () => {
+  const quiet = '2026-09-01T00:00:00Z';
+  const commentCase = sweepDeps({ claims: new Map([[1, [sweepClaim(1, 101, 'stale-worker · x', '11111111-1111-4111-8111-111111111111', quiet)]]]) });
+  const inner = commentCase.deps.ghAsync;
+  let reads = 0;
+  commentCase.deps.ghAsync = async (args) => {
+    if (isCmd(args, 'api') && /issues\/1\/comments$/.test(args[1]) && ++reads === 1) {
+      const result = await inner(args);
+      commentCase.comments.get(1).push(quietClaimComment(1, 150, 'Log · progress\nClaim token: 11111111-1111-4111-8111-111111111111\nClaim identity: stale-worker · x', '2026-09-25T11:59:00Z'));
+      return result;
+    }
+    return inner(args);
+  };
+  assert.equal(await run(['sweep', '--apply', '--json', '--repo', REPO], commentCase.deps), EXIT_CODES.OK, commentCase.stdout.text());
+  assert.equal(commentCase.posted.length, 0);
+  assert.equal(JSON.parse(commentCase.stdout.text()).releasedClaims[0].skipped, 'claim changed or active again');
+
+  const branchCase = sweepDeps({ claims: new Map([[1, [sweepClaim(1, 101, 'feature-x · widgets · checkout-abcd1234', '33333333-3333-4333-8333-333333333333', quiet)]]]) });
+  const innerBranch = branchCase.deps.ghAsync;
+  let lookups = 0;
+  branchCase.deps.ghAsync = async (args) => {
+    const result = await innerBranch(args);
+    if (isCmd(args, 'api') && /\/commits\?/.test(args[1]) && ++lookups === 1) {
+      branchCase.commits.push({ sha: 'abc', commit: { committer: { date: '2026-09-25T11:58:00Z' } } });
+    }
+    return result;
+  };
+  assert.equal(await run(['sweep', '--apply', '--json', '--repo', REPO], branchCase.deps), EXIT_CODES.OK, branchCase.stdout.text());
+  assert.equal(branchCase.posted.length, 0);
+  assert.equal(JSON.parse(branchCase.stdout.text()).releasedClaims[0].skipped, 'branch has a new commit');
+});
+
+test('sweep reports an unreadable issue as incomplete and rejects positional arguments', async () => {
+  const bad = sweepDeps({ claims: new Map([[1, []]]) });
+  const base = bad.deps.gh;
+  bad.deps.ghAsync = async (args) => (/\/issues\/1\/comments$/.test(String(args[1])) ? { status: 1, stdout: '', stderr: 'boom' } : base(args));
+  assert.equal(await run(['sweep', '--json', '--repo', REPO], bad.deps), EXIT_CODES.INCOMPLETE);
+  assert.equal(JSON.parse(bad.stdout.text()).complete, false);
+  const pos = sweepDeps();
+  assert.equal(await run(['sweep', '5', '--repo', REPO], pos.deps), EXIT_CODES.USAGE_ERROR);
+});
+
+test('plain sweep is write-free and only --apply writes', async () => {
+  const claims = () => new Map([[1, [sweepClaim(1, 101, 'stale-worker · x', '11111111-1111-4111-8111-111111111111', '2026-09-01T00:00:00Z')]]]);
+  const plain = sweepDeps({ claims: claims() });
+  assert.equal(await run(['sweep', '--json', '--repo', REPO], plain.deps), EXIT_CODES.OK, plain.stdout.text());
+  assert.equal(plain.posted.length, 0);
+  const data = JSON.parse(plain.stdout.text());
+  assert.equal(data.dryRun, true);
+  assert.deepEqual(data.releasedClaims.map((c) => [c.number, c.released]), [[1, false]]);
+  const applied = sweepDeps({ claims: claims() });
+  assert.equal(await run(['sweep', '--apply', '--json', '--repo', REPO], applied.deps), EXIT_CODES.OK, applied.stdout.text());
+  assert.equal(applied.posted.length, 1);
+  assert.equal(JSON.parse(applied.stdout.text()).dryRun, false);
+});
+
+// --- flow measures: report-only numbers from history (FightCard #17250 slice 6) ---
+
+test('flowMeasures: finished per day, claim-to-close, rework, open age and owner wait, with no gate', async () => {
+  const { flowMeasures } = await import('./issue.mjs');
+  const H = 3600000;
+  const D = 24 * H;
+  const flow = flowMeasures({
+    rows: [
+      { claimedAtMs: 0, closedAtMs: 2 * H, reopens: 0 },
+      { claimedAtMs: 0, closedAtMs: 4 * H, reopens: 1 },
+      { claimedAtMs: null, closedAtMs: 5 * H, reopens: 0 },
+    ],
+    unread: 0,
+    openAgesDays: [1, 3, 5, 7, 9],
+    ownerWaitDays: [2, 4],
+    windowDays: 7,
+  });
+  assert.deepEqual(flow, {
+    windowDays: 7,
+    finished: 3,
+    unread: 0,
+    partial: false,
+    finishedPerDay: 0.4,
+    claimToCloseHoursMedian: 3,
+    claimToCloseSamples: 2,
+    reworkReopened: 1,
+    openAgeDaysMedian: 5,
+    openAgeDaysP90: 9,
+    ownerWaitDaysMedian: 3,
+    ownerWaitCount: 2,
+  });
+  const empty = flowMeasures({ rows: [], openAgesDays: [], ownerWaitDays: [], windowDays: 7 });
+  assert.equal(empty.finished, 0);
+  assert.equal(empty.claimToCloseHoursMedian, null);
+  assert.equal(empty.openAgeDaysMedian, null);
+});
+
+test('report prints and exposes flow measures without changing its exit code', async () => {
+  const { deps, stdout } = reportDeps({
+    open: [
+      { number: 1, title: 'a', labels: [], created_at: '2026-09-15T00:00:00Z', updated_at: '2026-09-24T00:00:00Z' },
+      { number: 2, title: 'b', labels: [{ name: 'needs:owner' }], created_at: '2026-09-20T00:00:00Z', updated_at: '2026-09-24T00:00:00Z' },
+    ],
+  });
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.OK);
+  const flow = JSON.parse(stdout.text()).flow;
+  assert.equal(flow.openAgeDaysMedian, 8);
+  assert.equal(flow.ownerWaitCount, 1);
+  assert.equal(flow.ownerWaitDaysMedian, 5.5);
+  const text = reportDeps({ open: [{ number: 1, title: 'a', labels: [], created_at: '2026-09-15T00:00:00Z', updated_at: '2026-09-24T00:00:00Z' }] });
+  assert.equal(await run(['report', '--repo', REPO], text.deps), EXIT_CODES.OK);
+  assert.match(text.stdout.text(), /^Flow \(/m);
+});
+
+test('flowMeasures counts closures whose reads failed as finished and says how many are unread', async () => {
+  const { flowMeasures } = await import('./issue.mjs');
+  const flow = flowMeasures({ rows: [{ claimedAtMs: 0, closedAtMs: 3600000, reopens: 0 }], unread: 2, openAgesDays: [], ownerWaitDays: [], windowDays: 7 });
+  assert.equal(flow.finished, 3);
+  assert.equal(flow.unread, 2);
+  assert.equal(flow.claimToCloseSamples, 1);
+});
+
+// Reports, never fails: growth of the skill text must not block a push. The message names the fix.
+test('SKILL.md plus references word count is reported against the 2026-11-11 baseline', (t) => {
+  const root = new URL('../', import.meta.url);
+  const files = ['SKILL.md', ...fs.readdirSync(new URL('references/', root)).filter((f) => f.endsWith('.md')).map((f) => `references/${f}`)];
+  const words = files.reduce((total, f) => total + fs.readFileSync(new URL(f, root), 'utf8').split(/\s+/).filter(Boolean).length, 0);
+  t.diagnostic(words <= 10110
+    ? `skill text is ${words} words (baseline 10110)`
+    : `skill text grew to ${words} words (baseline 10110); fix: cut as much as you add`);
+  assert.ok(Number.isInteger(words) && words > 0);
 });
