@@ -7112,7 +7112,7 @@ function sweepDeps({ claims = new Map(), parents = [], subIssues = new Map(), co
     [(a) => isCmd(a, 'repo', 'view'), { status: 0, stdout: `${REPO}\n`, stderr: '' }],
     [(a) => isCmd(a, 'api') && String(a[1]).startsWith('search/issues?q=') && String(a[1]).includes('in%3Acomments'), validSearchEnvelope(issues)],
     [(a) => isCmd(a, 'api') && String(a[1]).startsWith('search/issues?q='), validSearchEnvelope(openAll)],
-    [(a) => isCmd(a, 'api') && /\/commits\?/.test(a[1]), okJson(commits)],
+    [(a) => isCmd(a, 'api') && /\/commits\?/.test(a[1]), () => okJson(commits)],
     [(a) => isCmd(a, 'api') && /\/sub_issues$/.test(a[1]), (a) => okJson(subIssues.get(Number(a[1].match(/issues\/(\d+)\//)[1])) || [])],
     [(a) => isCmd(a, 'api') && /\/comments$/.test(a[1]), (a) => rawArrayPages([comments.get(Number(a[1].match(/issues\/(\d+)\//)[1])) || []])],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => {
@@ -7125,7 +7125,7 @@ function sweepDeps({ claims = new Map(), parents = [], subIssues = new Map(), co
   ];
   const made = makeDeps({ gh: routerGh(routes) });
   made.deps.ghAsync = async (args) => made.deps.gh(args);
-  return { ...made, posted, calls: made.deps.gh.calls };
+  return { ...made, posted, comments, commits, calls: made.deps.gh.calls };
 }
 
 const sweepClaim = (number, id, identity, token, at) => quietClaimComment(number, id, `Log · claimed: ${identity}\nClaim token: ${token}`, at);
@@ -7175,6 +7175,38 @@ test('sweep does not release a stale claim whose branch shows recent commits', a
   assert.equal(await run(['sweep', '--apply', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
   assert.equal(posted.length, 0);
   assert.deepEqual(JSON.parse(stdout.text()).releasedClaims, []);
+});
+
+test('sweep rechecks a claim right before releasing it: new activity or a new branch commit since the scan stops the release', async () => {
+  const quiet = '2026-09-01T00:00:00Z';
+  const commentCase = sweepDeps({ claims: new Map([[1, [sweepClaim(1, 101, 'stale-worker · x', '11111111-1111-4111-8111-111111111111', quiet)]]]) });
+  const inner = commentCase.deps.ghAsync;
+  let reads = 0;
+  commentCase.deps.ghAsync = async (args) => {
+    if (isCmd(args, 'api') && /issues\/1\/comments$/.test(args[1]) && ++reads === 1) {
+      const result = await inner(args);
+      commentCase.comments.get(1).push(quietClaimComment(1, 150, 'Log · progress\nClaim token: 11111111-1111-4111-8111-111111111111\nClaim identity: stale-worker · x', '2026-09-25T11:59:00Z'));
+      return result;
+    }
+    return inner(args);
+  };
+  assert.equal(await run(['sweep', '--apply', '--json', '--repo', REPO], commentCase.deps), EXIT_CODES.OK, commentCase.stdout.text());
+  assert.equal(commentCase.posted.length, 0);
+  assert.equal(JSON.parse(commentCase.stdout.text()).releasedClaims[0].skipped, 'claim changed or active again');
+
+  const branchCase = sweepDeps({ claims: new Map([[1, [sweepClaim(1, 101, 'feature-x · widgets · checkout-abcd1234', '33333333-3333-4333-8333-333333333333', quiet)]]]) });
+  const innerBranch = branchCase.deps.ghAsync;
+  let lookups = 0;
+  branchCase.deps.ghAsync = async (args) => {
+    const result = await innerBranch(args);
+    if (isCmd(args, 'api') && /\/commits\?/.test(args[1]) && ++lookups === 1) {
+      branchCase.commits.push({ sha: 'abc', commit: { committer: { date: '2026-09-25T11:58:00Z' } } });
+    }
+    return result;
+  };
+  assert.equal(await run(['sweep', '--apply', '--json', '--repo', REPO], branchCase.deps), EXIT_CODES.OK, branchCase.stdout.text());
+  assert.equal(branchCase.posted.length, 0);
+  assert.equal(JSON.parse(branchCase.stdout.text()).releasedClaims[0].skipped, 'branch has a new commit');
 });
 
 test('sweep reports an unreadable issue as incomplete and rejects positional arguments', async () => {

@@ -3792,7 +3792,9 @@ async function classifyQuietClaims(scan, deps, state, incrementCalls) {
     }
     const ageDays = Math.round(outcome.leaseAge.elapsedDays * 10) / 10;
     if (outcome.leaseAge.stale && outcome.branchActivity === false) {
-      claimedButQuiet.push({ number: issue.number, ageDays, identity: outcome.active.identity, token: outcome.active.token });
+      claimedButQuiet.push({ number: issue.number, ageDays, identity: outcome.active.identity, token: outcome.active.token,
+        lastActivityAt: outcome.active.lastActivityAt,
+        branchSinceMs: branchFreshnessSinceMs({ age: outcome.leaseAge, nowMs, staleDays: settings.staleClaimDays }) });
     }
   }
   return { failedCandidates, claimedButQuiet, branchChecks };
@@ -4066,6 +4068,24 @@ async function cmdSweep(args, flags, deps) {
   for (const claim of claimedButQuiet) {
     const entry = { number: claim.number, identity: claim.identity, ageDays: claim.ageDays, released: false };
     if (!dryRun) {
+      // The scan may be minutes old: release only a claim that is still the same, still quiet one more time.
+      callsUsed++;
+      const again = await readQuietCandidate({ number: claim.number }, repo, deps, () => { callsUsed++; });
+      let skip = null;
+      if (!again.ok) skip = 'recheck failed';
+      else if (again.active?.token !== claim.token || again.active.lastActivityAt > claim.lastActivityAt) skip = 'claim changed or active again';
+      else if (claim.branchSinceMs !== null && claimantCommitQuery(repo, claim.identity, claim.branchSinceMs)) {
+        callsUsed++;
+        const branch = await claimantCommittedSinceAsync(deps, repo, claim.identity, claim.branchSinceMs);
+        if (branch === null) skip = 'branch recheck failed';
+        else if (branch) skip = 'branch has a new commit';
+      }
+      if (skip) {
+        entry.skipped = skip;
+        if (skip.endsWith('failed')) { entry.code = 'recheck-failed'; releaseFailed = true; }
+        releasedClaims.push(entry);
+        continue;
+      }
       const captured = { ...deps, stdout: { write() {} }, stderr: { write() {} } };
       const code = await run(['log', String(claim.number), 'handoff',
         `released by sweep: no activity for ${claim.ageDays} days and no recent branch commits; next: any eligible agent may claim`,
@@ -4106,7 +4126,7 @@ async function cmdSweep(args, flags, deps) {
     print(deps.stdout, JSON.stringify(data, null, 2));
   } else {
     print(deps.stdout, `${dryRun ? 'Would release' : 'Released'} ${releasedClaims.length} stale claim(s); ${finishedParents.length} parent(s) with every child closed.`);
-    for (const c of releasedClaims) print(deps.stdout, `#${c.number} ${c.identity} (${c.ageDays}d)${c.released ? ' released' : c.code ? ` release failed (exit ${c.code})` : ''}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
+    for (const c of releasedClaims) print(deps.stdout, `#${c.number} ${c.identity} (${c.ageDays}d)${c.released ? ' released' : c.skipped ? ` skipped: ${c.skipped}` : c.code ? ` release failed (exit ${c.code})` : ''}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
     for (const p of finishedParents) print(deps.stdout, `#${p.number} all ${p.children.length} children closed — ${p.command}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
     if (!complete) print(deps.stdout, `Incomplete: ${failedCandidates.length} claim read(s) failed${parentsKnown ? '' : ', parent list unreadable'}${releaseFailed ? ', a release failed' : ''}.`);
   }
