@@ -6983,3 +6983,89 @@ test('claims --within-hours: boundaries, fractional label, scope on a failed sea
   await run(['claims', '--json', '--within-hours', '6', '--repo', REPO], failed.deps);
   assert.equal(JSON.parse(failed.stdout.text()).coverage.scope, 'updated-within-6h');
 });
+
+// --- sweep: release stale claims, list finished parents (FightCard #17250 slice 2) ---
+
+function sweepDeps({ claims = new Map(), parents = [], subIssues = new Map(), commits = [] } = {}) {
+  const issues = [...claims.keys()].map((number) => quietClaimIssue(number));
+  const openAll = [...issues, ...parents.map((parent) => completeSearchIssue(parent))];
+  const comments = new Map([...claims].map(([number, list]) => [number, [...list]]));
+  const posted = [];
+  const routes = [
+    [(a) => isCmd(a, 'repo', 'view'), { status: 0, stdout: `${REPO}\n`, stderr: '' }],
+    [(a) => isCmd(a, 'api') && String(a[1]).startsWith('search/issues?q=') && String(a[1]).includes('in%3Acomments'), validSearchEnvelope(issues)],
+    [(a) => isCmd(a, 'api') && String(a[1]).startsWith('search/issues?q='), validSearchEnvelope(openAll)],
+    [(a) => isCmd(a, 'api') && /\/commits\?/.test(a[1]), okJson(commits)],
+    [(a) => isCmd(a, 'api') && /\/sub_issues$/.test(a[1]), (a) => okJson(subIssues.get(Number(a[1].match(/issues\/(\d+)\//)[1])) || [])],
+    [(a) => isCmd(a, 'api') && /\/comments$/.test(a[1]), (a) => rawArrayPages([comments.get(Number(a[1].match(/issues\/(\d+)\//)[1])) || []])],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+      posted.push(a);
+      const number = Number(a[2]);
+      const url = `https://github.com/${REPO}/issues/${number}#issuecomment-900`;
+      comments.get(number).push({ id: 900, body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:01Z', html_url: url, issue_url: `https://api.github.com/repos/${REPO}/issues/${number}`, url: `https://api.github.com/repos/${REPO}/issues/comments/900` });
+      return { status: 0, stdout: `${url}\n`, stderr: '' };
+    }],
+  ];
+  const made = makeDeps({ gh: routerGh(routes) });
+  made.deps.ghAsync = async (args) => made.deps.gh(args);
+  return { ...made, posted, calls: made.deps.gh.calls };
+}
+
+const sweepClaim = (number, id, identity, token, at) => quietClaimComment(number, id, `Log · claimed: ${identity}\nClaim token: ${token}`, at);
+const SWEEP_PARENT = (number, total, completed) => ({ number, title: `parent ${number}`, labels: [{ name: 'type:epic' }], sub_issues_summary: { total, completed, percent_completed: total ? Math.floor((completed / total) * 100) : 0 } });
+
+test('sweep --dry-run lists stale claims it would release and finished parents with the one closing command, and writes nothing', async () => {
+  const { deps, stdout, posted, calls } = sweepDeps({
+    claims: new Map([
+      [1, [sweepClaim(1, 101, 'stale-worker · x', '11111111-1111-4111-8111-111111111111', '2026-09-01T00:00:00Z')]],
+      [2, [sweepClaim(2, 102, 'live-worker · x', '22222222-2222-4222-8222-222222222222', '2026-09-25T11:30:00Z')]],
+    ]),
+    parents: [SWEEP_PARENT(30, 2, 2), SWEEP_PARENT(31, 3, 2)],
+    subIssues: new Map([[30, [{ number: 40, state: 'closed' }, { number: 41, state: 'closed' }]]]),
+  });
+  assert.equal(await run(['sweep', '--dry-run', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.releasedClaims.map((c) => [c.number, c.identity, c.released]), [[1, 'stale-worker · x', false]]);
+  assert.deepEqual(data.finishedParents.map((p) => [p.number, p.children]), [[30, [40, 41]]]);
+  assert.match(data.finishedParents[0].command, /close 30 --done/);
+  assert.equal(data.dryRun, true);
+  assert.equal(posted.length, 0);
+  assert.equal(calls.some((a) => a[0] === 'issue' && a[1] !== 'comment'), false);
+});
+
+test('sweep releases a stale claim with a handoff carrying its own token and identity, and leaves live claims alone', async () => {
+  const { deps, stdout, posted } = sweepDeps({
+    claims: new Map([
+      [1, [sweepClaim(1, 101, 'stale-worker · x', '11111111-1111-4111-8111-111111111111', '2026-09-01T00:00:00Z')]],
+      [2, [sweepClaim(2, 102, 'live-worker · x', '22222222-2222-4222-8222-222222222222', '2026-09-25T11:30:00Z')]],
+    ]),
+  });
+  assert.equal(await run(['sweep', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  assert.equal(posted.length, 1);
+  assert.equal(posted[0][2], '1');
+  const body = posted[0][posted[0].indexOf('--body') + 1];
+  assert.match(body, /^Log · handoff: released by sweep/);
+  assert.match(body, /^Claim token: 11111111-1111-4111-8111-111111111111$/m);
+  assert.match(body, /^Claim identity: stale-worker · x$/m);
+  assert.deepEqual(JSON.parse(stdout.text()).releasedClaims.map((c) => [c.number, c.released]), [[1, true]]);
+});
+
+test('sweep does not release a stale claim whose branch shows recent commits', async () => {
+  const { deps, stdout, posted } = sweepDeps({
+    claims: new Map([[1, [sweepClaim(1, 101, 'feature-x · widgets · checkout-abcd1234', '33333333-3333-4333-8333-333333333333', '2026-09-01T00:00:00Z')]]]),
+    commits: [{ sha: 'abc', commit: { committer: { date: '2026-09-25T10:00:00Z' } } }],
+  });
+  assert.equal(await run(['sweep', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  assert.equal(posted.length, 0);
+  assert.deepEqual(JSON.parse(stdout.text()).releasedClaims, []);
+});
+
+test('sweep reports an unreadable issue as incomplete and rejects positional arguments', async () => {
+  const bad = sweepDeps({ claims: new Map([[1, []]]) });
+  const base = bad.deps.gh;
+  bad.deps.ghAsync = async (args) => (/\/issues\/1\/comments$/.test(String(args[1])) ? { status: 1, stdout: '', stderr: 'boom' } : base(args));
+  assert.equal(await run(['sweep', '--json', '--repo', REPO], bad.deps), EXIT_CODES.INCOMPLETE);
+  assert.equal(JSON.parse(bad.stdout.text()).complete, false);
+  const pos = sweepDeps();
+  assert.equal(await run(['sweep', '5', '--repo', REPO], pos.deps), EXIT_CODES.USAGE_ERROR);
+});

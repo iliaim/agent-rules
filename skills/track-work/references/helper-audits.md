@@ -15,8 +15,10 @@ an ambiguous mutation or closure audit.
   proof: the claimant's identity must be the default `<branch> · <checkout> · checkout-<hash>` form on
   a non-reserved branch, and GitHub must answer that the branch has no recent commit. A `--as` label,
   a never-pushed branch (404) or any failed lookup holds the claim until the stale window instead, and
-  `claim` then exits 4 naming the exit. The exit for a claimant whose session is proven stopped (proven
-  from the host's session or worker-lifecycle record, or a worker wrapper that hands off by itself):
+  `claim` then exits 4 naming the exit. `sweep [--dry-run]` releases every claim past the stale window with no
+  recent branch commit (a handoff under that claim's own token and identity) and lists each open parent whose
+  children are all closed with the `close` command for it; it never closes anything itself. The exit for a
+  claimant whose session is proven stopped (proven from the host's session or worker-lifecycle record):
   read `lease N --json`, then `log N handoff "stopped; next: ...; uncommitted: ..." --as "<identity>"
   --claim-token "<token>"`, and claim normally. The helper writes the takeover note in the claim
   comment itself, and re-reads comments after posting. If that final read names a
@@ -61,14 +63,12 @@ incomplete sections are not actionable evidence. It traverses the full validated
 without a shared invocation cap or a 30-closure cutoff. Existing search validation rejects incomplete
 populations and results exceeding GitHub's 1000-result search ceiling. Nested reads follow finite
 returned comments and evidence pointers, with at most one deferred Verify child per closed issue;
-there is no recursive crawl or retry loop. Narrow `--since` to reduce a large closed audit.
+there is no recursive crawl or retry loop.
 
 `coverage.*.callsUsed` counts actual `gh` invocations within that audit, including its candidate search
 and nested reads, even failed invocations. It excludes the initial open-backlog search and repository
 inference/settings reads. A paginated invocation may make several HTTP requests, so these counts do
-not measure HTTP requests or establish a runtime limit. For example, 59 quiet-claim candidates and no
-closed candidates require 62 audit invocations: three searches plus 59 comment reads; quiet coverage
-reports 59/59 examined and 60 invocations. `examined` counts issues whose comments (and, for closures,
+not measure HTTP requests or establish a runtime limit. `examined` counts issues whose comments (and, for closures,
 reopen timeline) were read successfully; `complete` additionally requires valid responses from every
 required nested evidence read. API failures, throttling and malformed responses mark the affected section incomplete,
 return exit 6 and suppress that section's repair routes, while independently complete sections retain

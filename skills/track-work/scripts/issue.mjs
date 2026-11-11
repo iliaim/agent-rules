@@ -7,6 +7,7 @@
 //   node issue.mjs claim <N> [--as "<identity>"] [--owner-file F] [--provider P] [--host H] [--session S] [--orchestrator O] [--dry-run] [--repo O/R]
 //   node issue.mjs lease <N> --json [--repo O/R]
 //   node issue.mjs claims [--json] [--within-hours N] [--repo O/R]
+//   node issue.mjs sweep [--dry-run] [--json] [--repo O/R]
 //   node issue.mjs eligible <N> --json [--as "<identity>"] [--owner-file F] [--repo O/R]
 //   node issue.mjs owner <N> --owner NAME --next ACTION --acknowledged RECEIPT [--dry-run] [--repo O/R]
 //   node issue.mjs log <N> <finding|handoff|verified|blocked> ["<text>"] [--text-file F|-] [--dry-run] [--repo O/R]
@@ -3738,33 +3739,11 @@ async function scanQuietClaimCandidates(flags, deps, state, { withinHours = null
   return { repo, settings, nowMs, candidates, outcomes, examined, callsUsed, updatedSince };
 }
 
-async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
-  if (args.length) {
-    printUsage(deps, 'report does not accept positional arguments', 'report audits the repository backlog',
-      'use report [--claims-only] [--json] [--repo O/R]');
-    return EXIT_CODES.USAGE_ERROR;
-  }
-  if (flags.since !== undefined) {
-    printUsage(deps, '--claims-only cannot be combined with --since', '--since only narrows the closed-issue audit',
-      'omit --since for a complete quiet-claim audit');
-    return EXIT_CODES.USAGE_ERROR;
-  }
-
-  const fixedRepoFailure = 'Quiet-claim repository lookup failed; pass --repo owner/name or repair repository access.';
-  const scan = await scanQuietClaimCandidates(flags, deps, state);
-  if (scan.stop) {
-    if (scan.stop.kind === 'repo') {
-      print(deps.stderr, fixedRepoFailure);
-    } else {
-      const data = quietClaimsData({ callsUsed: scan.stop.callsUsed, failedSearch: { code: scan.stop.code } });
-      printQuietClaimsReport(deps, flags, data);
-    }
-    return EXIT_CODES.INCOMPLETE;
-  }
-  const { repo, settings, nowMs, candidates, outcomes, examined } = scan;
-  let callsUsed = scan.callsUsed;
-  const incrementCalls = () => { callsUsed++; state.callsUsed = callsUsed; };
-
+// Shared by `report --claims-only` and `sweep`: for each active claim past the stale threshold, prove
+// by branch activity whether it is really quiet. Branch proof is bounded to those claims; an unknown
+// lookup is reported as a failed candidate, never as quiet.
+async function classifyQuietClaims(scan, deps, state, incrementCalls) {
+  const { repo, settings, nowMs, candidates, outcomes } = scan;
   const failedCandidates = [];
   const claimedButQuiet = [];
   let branchChecks = 0;
@@ -3806,8 +3785,41 @@ async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
       continue;
     }
     const ageDays = Math.round(outcome.leaseAge.elapsedDays * 10) / 10;
-    if (outcome.leaseAge.stale && outcome.branchActivity === false) claimedButQuiet.push({ number: issue.number, ageDays });
+    if (outcome.leaseAge.stale && outcome.branchActivity === false) {
+      claimedButQuiet.push({ number: issue.number, ageDays, identity: outcome.active.identity, token: outcome.active.token });
+    }
   }
+  return { failedCandidates, claimedButQuiet, branchChecks };
+}
+
+async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
+  if (args.length) {
+    printUsage(deps, 'report does not accept positional arguments', 'report audits the repository backlog',
+      'use report [--claims-only] [--json] [--repo O/R]');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  if (flags.since !== undefined) {
+    printUsage(deps, '--claims-only cannot be combined with --since', '--since only narrows the closed-issue audit',
+      'omit --since for a complete quiet-claim audit');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+
+  const fixedRepoFailure = 'Quiet-claim repository lookup failed; pass --repo owner/name or repair repository access.';
+  const scan = await scanQuietClaimCandidates(flags, deps, state);
+  if (scan.stop) {
+    if (scan.stop.kind === 'repo') {
+      print(deps.stderr, fixedRepoFailure);
+    } else {
+      const data = quietClaimsData({ callsUsed: scan.stop.callsUsed, failedSearch: { code: scan.stop.code } });
+      printQuietClaimsReport(deps, flags, data);
+    }
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const { repo, settings, nowMs, candidates, outcomes, examined } = scan;
+  let callsUsed = scan.callsUsed;
+  const incrementCalls = () => { callsUsed++; state.callsUsed = callsUsed; };
+
+  const { failedCandidates, claimedButQuiet, branchChecks } = await classifyQuietClaims(scan, deps, state, incrementCalls);
   state.failedCandidates = failedCandidates;
   const complete = failedCandidates.length === 0 && callsUsed === 1 + candidates.length + branchChecks && examined === candidates.length;
   const repairableFindings = complete
@@ -3824,7 +3836,7 @@ async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
     callsUsed,
     complete,
     failedCandidates,
-    claimedButQuiet: complete ? claimedButQuiet : [],
+    claimedButQuiet: complete ? claimedButQuiet.map(({ number, ageDays }) => ({ number, ageDays })) : [],
     repairableFindings,
   });
   printQuietClaimsReport(deps, flags, data);
@@ -3941,6 +3953,80 @@ async function cmdClaims(args, flags, deps) {
     }
     print(deps.stdout, `Coverage: ${examined}/${candidates.length} examined (${callsUsed} gh invocations${complete ? ', complete' : ', incomplete'}) scope=${scope}${withinHours === null ? '' : ' — claims on issues with no update in that window are NOT listed'}`);
     for (const failure of failedCandidates) print(deps.stdout, `Claim read failure #${failure.number}: ${failure.code}`);
+  }
+  return complete ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
+}
+
+// Clears what the queue accumulates by itself: releases stale claims (no comment past staleClaimDays and
+// no recent branch commits) with a handoff under the claim's own token and identity, and lists open parents
+// whose children are all closed with the one command that closes each. Mutations follow the helper's
+// convention: --dry-run lists them without writing. Parent closing is left to `close`, which keeps its evidence checks.
+async function cmdSweep(args, flags, deps) {
+  if (args.length) {
+    printUsage(deps, 'sweep does not accept positional arguments', 'sweep works on the whole repository queue',
+      'use sweep [--dry-run] [--json] [--repo O/R]');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  const state = { callsUsed: 0, eligible: null, examined: 0, candidateNumbers: [], outcomes: [] };
+  const scan = await scanQuietClaimCandidates(flags, deps, state);
+  if (scan.stop) {
+    print(deps.stderr, scan.stop.kind === 'repo'
+      ? 'Sweep repository lookup failed; pass --repo owner/name or repair repository access.'
+      : `Sweep search failure: ${scan.stop.code}`);
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const { repo, settings, candidates, examined } = scan;
+  let callsUsed = scan.callsUsed;
+  const { failedCandidates, claimedButQuiet } = await classifyQuietClaims(scan, deps, state, () => { callsUsed++; });
+  const dryRun = Boolean(flags['dry-run']);
+  const releasedClaims = [];
+  let releaseFailed = false;
+  for (const claim of claimedButQuiet) {
+    const entry = { number: claim.number, identity: claim.identity, ageDays: claim.ageDays, released: false };
+    if (!dryRun) {
+      const captured = { ...deps, stdout: { write() {} }, stderr: { write() {} } };
+      const code = await run(['log', String(claim.number), 'handoff',
+        `released by sweep: no activity for ${claim.ageDays} days and no recent branch commits; next: any eligible agent may claim`,
+        '--as', claim.identity, '--claim-token', claim.token, '--repo', repo], captured);
+      entry.released = code === EXIT_CODES.OK;
+      if (!entry.released) { entry.code = code; releaseFailed = true; }
+    }
+    releasedClaims.push(entry);
+  }
+
+  const finishedParents = [];
+  let parentsKnown = true;
+  try {
+    const openResult = await deps.ghAsync(issueSearchArgs(repo, 'open'));
+    const openParsed = processSucceeded(openResult) ? readIssueSearch(openResult, 'open issue list', { repo }) : { ok: false };
+    if (!openParsed.ok) throw new Error('open list unreadable');
+    for (const issue of countedOpenIssues(openParsed.value, settings)) {
+      const summary = issue.sub_issues_summary;
+      if (!summary || !(summary.total > 0) || summary.completed !== summary.total) continue;
+      callsUsed++;
+      const subResult = await deps.ghAsync(['api', `repos/${repo}/issues/${issue.number}/sub_issues`, '--paginate']);
+      const subs = processSucceeded(subResult)
+        ? readPaginated(subResult, `sub-issues of #${issue.number}`, (item) => Number.isSafeInteger(item?.number) && ['open', 'closed'].includes(item?.state))
+        : { ok: false };
+      if (!subs.ok) { parentsKnown = false; continue; }
+      if (!subs.value.length || subs.value.some((child) => child.state !== 'closed')) continue;
+      const children = subs.value.map((child) => child.number);
+      finishedParents.push({
+        number: issue.number, title: issue.title, children,
+        command: shJoin(['issue.mjs', 'close', issue.number, '--done', `All ${children.length} child issues closed: ${children.map((n) => `#${n}`).join(' ')}`, '--repo', repo]),
+      });
+    }
+  } catch { parentsKnown = false; }
+
+  const complete = failedCandidates.length === 0 && examined === candidates.length && parentsKnown && !releaseFailed;
+  const data = { dryRun, releasedClaims, finishedParents, failedCandidates, coverage: { eligible: candidates.length, examined, callsUsed, complete }, complete };
+  if (flags.json) {
+    print(deps.stdout, JSON.stringify(data, null, 2));
+  } else {
+    print(deps.stdout, `${dryRun ? 'Would release' : 'Released'} ${releasedClaims.length} stale claim(s); ${finishedParents.length} parent(s) with every child closed.`);
+    for (const c of releasedClaims) print(deps.stdout, `#${c.number} ${c.identity} (${c.ageDays}d)${c.released ? ' released' : c.code ? ` release failed (exit ${c.code})` : ''}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
+    for (const p of finishedParents) print(deps.stdout, `#${p.number} all ${p.children.length} children closed — ${p.command}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
+    if (!complete) print(deps.stdout, `Incomplete: ${failedCandidates.length} claim read(s) failed${parentsKnown ? '' : ', parent list unreadable'}${releaseFailed ? ', a release failed' : ''}.`);
   }
   return complete ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
 }
@@ -4424,6 +4510,7 @@ function printHelp(deps) {
     '      (the four fields are optional and informational; they default from TRACK_WORK_PROVIDER/HOST/SESSION/ORCHESTRATOR and never affect ownership)',
     '  lease <N> --json [--repo O/R] (read-only active claimant identity/token)',
     '  claims [--json] [--within-hours N] [--repo O/R] (read-only list of every active claim: issue, identity, claimed-at, last activity, age, live/idle/stale; 1 search + 1 comments call per issue with a claim comment; --within-hours N lists only issues updated in the last N hours)',
+    '  sweep [--dry-run] [--json] [--repo O/R] (releases stale claims with a handoff; lists finished parents with the command that closes each)',
     '  eligible <N> --json [--as "<identity>"] [--owner-file F] [--repo O/R] (read-only issue and lease admission snapshot)',
     '  owner <N> --owner NAME --next ACTION --acknowledged RECEIPT [--dry-run] [--repo O/R] (durable delivery owner)',
     '  log <N> <finding|handoff|verified|blocked> ["<text>"] [--text-file F|-] [--blocker-key K] [--claim-token T] [--dry-run] [--repo O/R]',
@@ -4458,7 +4545,7 @@ function printHelp(deps) {
 // C0/C1 controls (includes CR, LF, NEL, DEL) plus the Unicode line and paragraph separators.
 const CLAIM_IDENTITY_FORBIDDEN = /\p{Cc}|\p{Zl}|\p{Zp}/u;
 
-const COMMANDS = { new: cmdNew, claim: cmdClaim, lease: cmdLease, claims: cmdClaims, eligible: cmdEligible, owner: cmdOwner, log: cmdLog, close: cmdClose, answer: cmdAnswer, link: cmdLink, report: cmdReport, setup: cmdSetup };
+const COMMANDS = { new: cmdNew, claim: cmdClaim, lease: cmdLease, claims: cmdClaims, sweep: cmdSweep, eligible: cmdEligible, owner: cmdOwner, log: cmdLog, close: cmdClose, answer: cmdAnswer, link: cmdLink, report: cmdReport, setup: cmdSetup };
 
 export async function run(argv, deps) {
   if (argv.includes('--claims-only') && argv[0] !== 'report') {
