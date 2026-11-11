@@ -6983,3 +6983,18 @@ test('claims --within-hours: boundaries, fractional label, scope on a failed sea
   await run(['claims', '--json', '--within-hours', '6', '--repo', REPO], failed.deps);
   assert.equal(JSON.parse(failed.stdout.text()).coverage.scope, 'updated-within-6h');
 });
+
+test('work templates name the files and the exact check, and no template repeats a section', () => {
+  const dir = new URL('../templates/', import.meta.url);
+  const read = (name) => fs.readFileSync(new URL(name, dir), 'utf8');
+  for (const name of ['task.md', 'bug.md', 'change.md']) {
+    assert.match(read(name), /^Files: /m, `${name} has a Files line`);
+  }
+  for (const name of ['task.md', 'bug.md', 'change.md']) {
+    assert.match(read(name), /^## Verification$/m, `${name} has a Verification section`);
+  }
+  for (const name of fs.readdirSync(dir).filter((f) => f.endsWith('.md'))) {
+    const headings = read(name).match(/^## .+$/gm) || [];
+    assert.equal(new Set(headings).size, headings.length, `${name} repeats a heading`);
+  }
+});
