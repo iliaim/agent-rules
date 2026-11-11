@@ -6996,6 +6996,7 @@ test('flowMeasures: finished per day, claim-to-close, rework, open age and owner
       { claimedAtMs: 0, closedAtMs: 4 * H, reopens: 1 },
       { claimedAtMs: null, closedAtMs: 5 * H, reopens: 0 },
     ],
+    unread: 0,
     openAgesDays: [1, 3, 5, 7, 9],
     ownerWaitDays: [2, 4],
     windowDays: 7,
@@ -7003,6 +7004,7 @@ test('flowMeasures: finished per day, claim-to-close, rework, open age and owner
   assert.deepEqual(flow, {
     windowDays: 7,
     finished: 3,
+    unread: 0,
     finishedPerDay: 0.4,
     claimToCloseHoursMedian: 3,
     claimToCloseSamples: 2,
@@ -7033,4 +7035,12 @@ test('report prints and exposes flow measures without changing its exit code', a
   const text = reportDeps({ open: [{ number: 1, title: 'a', labels: [], created_at: '2026-09-15T00:00:00Z', updated_at: '2026-09-24T00:00:00Z' }] });
   assert.equal(await run(['report', '--repo', REPO], text.deps), EXIT_CODES.OK);
   assert.match(text.stdout.text(), /^Flow \(/m);
+});
+
+test('flowMeasures counts closures whose reads failed as finished and says how many are unread', async () => {
+  const { flowMeasures } = await import('./issue.mjs');
+  const flow = flowMeasures({ rows: [{ claimedAtMs: 0, closedAtMs: 3600000, reopens: 0 }], unread: 2, openAgesDays: [], ownerWaitDays: [], windowDays: 7 });
+  assert.equal(flow.finished, 3);
+  assert.equal(flow.unread, 2);
+  assert.equal(flow.claimToCloseSamples, 1);
 });
