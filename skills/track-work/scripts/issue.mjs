@@ -4135,7 +4135,7 @@ async function cmdSweep(args, flags, deps) {
 
 // Report-only flow numbers from history. Nothing here gates anything: it is a reading of how work moves.
 // Claim-to-close uses the first claim comment (the merge usually precedes the close by minutes).
-export function flowMeasures({ rows, unread = 0, openAgesDays, ownerWaitDays, windowDays }) {
+export function flowMeasures({ rows, unread = 0, partial = false, openAgesDays, ownerWaitDays, windowDays }) {
   const round = (value) => Math.round(value * 10) / 10;
   const median = (values) => {
     if (!values.length) return null;
@@ -4155,6 +4155,7 @@ export function flowMeasures({ rows, unread = 0, openAgesDays, ownerWaitDays, wi
     windowDays: round(windowDays),
     finished: rows.length + unread,
     unread,
+    partial,
     finishedPerDay: round((rows.length + unread) / windowDays),
     claimToCloseHoursMedian: median(claimHours),
     claimToCloseSamples: claimHours.length,
@@ -4524,6 +4525,7 @@ function cmdReport(args, flags, deps) {
   const flow = flowMeasures({
     rows: flowRows,
     unread: recentlyClosed.length - flowRows.length,
+    partial: !closedParsed.ok,
     openAgesDays: openIssues.map(ageDays).filter(Number.isFinite),
     ownerWaitDays: waiting.map(ageDays).filter(Number.isFinite),
     windowDays: Math.max((nowMs - Date.parse(sinceDate)) / DAY, 1 / 24),
@@ -4571,7 +4573,7 @@ function cmdReport(args, flags, deps) {
     + (doneParents.length ? "\n  (check each parent's own criteria before closing — closed children don't mean it is done)" : ''));
   const closedWindowLabel = flags.since === undefined ? 'last 7d' : `since ${sinceDate.slice(0, 10)}`;
   const fmt = (value, unit) => (value === null ? 'n/a' : `${value}${unit}`);
-  print(deps.stdout, `Flow (${closedWindowLabel}): ${flow.finished} finished (${flow.finishedPerDay}/day${flow.unread ? `, ${flow.unread} unread so left out of the other figures` : ''}); claim to close median ${fmt(flow.claimToCloseHoursMedian, 'h')} (${flow.claimToCloseSamples} claimed); reopened ${flow.reworkReopened}; open age median ${fmt(flow.openAgeDaysMedian, 'd')}, p90 ${fmt(flow.openAgeDaysP90, 'd')}; waiting on owner median ${fmt(flow.ownerWaitDaysMedian, 'd')} (${flow.ownerWaitCount})`);
+  print(deps.stdout, `Flow (${closedWindowLabel}${flow.partial ? ', PARTIAL: the closed-issue list could not be read' : ''}): ${flow.finished} finished (${flow.finishedPerDay}/day${flow.unread ? `, ${flow.unread} unread so left out of the other figures` : ''}); claim to close median ${fmt(flow.claimToCloseHoursMedian, 'h')} (${flow.claimToCloseSamples} claimed); reopened ${flow.reworkReopened}; open age median ${fmt(flow.openAgeDaysMedian, 'd')}, p90 ${fmt(flow.openAgeDaysP90, 'd')}; waiting on owner median ${fmt(flow.ownerWaitDaysMedian, 'd')} (${flow.ownerWaitCount})`);
   print(deps.stdout, `Closed as done (${closedWindowLabel}) with missing or incomplete acceptance evidence: ${acGaps.length}${list(acGaps.map((g) => g.number))}`);
   print(deps.stdout, `Closed-as-done review coverage: ${coverage.closedAsDone.examined}/${coverage.closedAsDone.eligible} examined (${coverage.closedAsDone.callsUsed} gh invocations${coverage.closedAsDone.complete ? ', complete' : ', incomplete'})`);
   print(deps.stdout, `Evidence that doesn't belong: ${badEvidence.length}${badEvidence.length ? ' — ' + badEvidence.map((b) => `#${b.issue}(PR #${b.pr}: ${b.reason})`).join(' ') : ''}`);
