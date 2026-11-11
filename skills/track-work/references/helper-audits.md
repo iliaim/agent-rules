@@ -15,9 +15,9 @@ an ambiguous mutation or closure audit.
   proof: the claimant's identity must be the default `<branch> · <checkout> · checkout-<hash>` form on
   a non-reserved branch, and GitHub must answer that the branch has no recent commit. A `--as` label,
   a never-pushed branch (404) or any failed lookup holds the claim until the stale window instead, and
-  `claim` then exits 4 naming the exit. `sweep [--dry-run]` releases every claim past the stale window with no
-  recent branch commit (a handoff under that claim's own token and identity) and lists each open parent whose
-  children are all closed with the `close` command for it; it never closes anything itself. The exit for a
+  `claim` then exits 4 naming the exit. `sweep` lists, and `sweep --apply` releases (a handoff under its own token and identity), every claim past the
+  stale window with no recent branch commit, and lists each open parent whose children are all closed with its
+  `close` command; it never closes anything itself. The exit for a
   claimant whose session is proven stopped (proven from the host's session or worker-lifecycle record):
   read `lease N --json`, then `log N handoff "stopped; next: ...; uncommitted: ..." --as "<identity>"
   --claim-token "<token>"`, and claim normally. The helper writes the takeover note in the claim

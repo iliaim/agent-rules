@@ -7,7 +7,7 @@
 //   node issue.mjs claim <N> [--as "<identity>"] [--owner-file F] [--provider P] [--host H] [--session S] [--orchestrator O] [--dry-run] [--repo O/R]
 //   node issue.mjs lease <N> --json [--repo O/R]
 //   node issue.mjs claims [--json] [--within-hours N] [--repo O/R]
-//   node issue.mjs sweep [--dry-run] [--json] [--repo O/R]
+//   node issue.mjs sweep [--apply] [--json] [--repo O/R]
 //   node issue.mjs eligible <N> --json [--as "<identity>"] [--owner-file F] [--repo O/R]
 //   node issue.mjs owner <N> --owner NAME --next ACTION --acknowledged RECEIPT [--dry-run] [--repo O/R]
 //   node issue.mjs log <N> <finding|handoff|verified|blocked> ["<text>"] [--text-file F|-] [--dry-run] [--repo O/R]
@@ -104,7 +104,7 @@ const VALUE_FLAGS = new Set([
   '--since', '--within-hours', '--text-file', '--blocker-key',
   '--said', '--read-as', '--from', '--source',
 ]);
-const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned', '--claims-only']);
+const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned', '--claims-only', '--apply']);
 const DAY = 86400000;
 // A claim with no comment and no claimant commit for this long yields, even inside staleClaimDays.
 const IDLE_CLAIM_MS = DEFAULT_IDLE_LEASE_MS;
@@ -3959,12 +3959,12 @@ async function cmdClaims(args, flags, deps) {
 
 // Clears what the queue accumulates by itself: releases stale claims (no comment past staleClaimDays and
 // no recent branch commits) with a handoff under the claim's own token and identity, and lists open parents
-// whose children are all closed with the one command that closes each. Mutations follow the helper's
-// convention: --dry-run lists them without writing. Parent closing is left to `close`, which keeps its evidence checks.
+// whose children are all closed with the one command that closes each. Write-free by default: only --apply
+// writes. Parent closing is left to `close`, which keeps its evidence checks.
 async function cmdSweep(args, flags, deps) {
   if (args.length) {
     printUsage(deps, 'sweep does not accept positional arguments', 'sweep works on the whole repository queue',
-      'use sweep [--dry-run] [--json] [--repo O/R]');
+      'use sweep [--apply] [--json] [--repo O/R]');
     return EXIT_CODES.USAGE_ERROR;
   }
   const state = { callsUsed: 0, eligible: null, examined: 0, candidateNumbers: [], outcomes: [] };
@@ -3978,7 +3978,7 @@ async function cmdSweep(args, flags, deps) {
   const { repo, settings, candidates, examined } = scan;
   let callsUsed = scan.callsUsed;
   const { failedCandidates, claimedButQuiet } = await classifyQuietClaims(scan, deps, state, () => { callsUsed++; });
-  const dryRun = Boolean(flags['dry-run']);
+  const dryRun = !flags.apply;
   const releasedClaims = [];
   let releaseFailed = false;
   for (const claim of claimedButQuiet) {
@@ -4510,7 +4510,7 @@ function printHelp(deps) {
     '      (the four fields are optional and informational; they default from TRACK_WORK_PROVIDER/HOST/SESSION/ORCHESTRATOR and never affect ownership)',
     '  lease <N> --json [--repo O/R] (read-only active claimant identity/token)',
     '  claims [--json] [--within-hours N] [--repo O/R] (read-only list of every active claim: issue, identity, claimed-at, last activity, age, live/idle/stale; 1 search + 1 comments call per issue with a claim comment; --within-hours N lists only issues updated in the last N hours)',
-    '  sweep [--dry-run] [--json] [--repo O/R] (releases stale claims with a handoff; lists finished parents with the command that closes each)',
+    '  sweep [--apply] [--json] [--repo O/R] (read-only unless --apply, which releases stale claims with a handoff; lists finished parents with the command that closes each)',
     '  eligible <N> --json [--as "<identity>"] [--owner-file F] [--repo O/R] (read-only issue and lease admission snapshot)',
     '  owner <N> --owner NAME --next ACTION --acknowledged RECEIPT [--dry-run] [--repo O/R] (durable delivery owner)',
     '  log <N> <finding|handoff|verified|blocked> ["<text>"] [--text-file F|-] [--blocker-key K] [--claim-token T] [--dry-run] [--repo O/R]',

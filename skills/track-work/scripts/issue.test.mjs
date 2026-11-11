@@ -7040,7 +7040,7 @@ test('sweep releases a stale claim with a handoff carrying its own token and ide
       [2, [sweepClaim(2, 102, 'live-worker · x', '22222222-2222-4222-8222-222222222222', '2026-09-25T11:30:00Z')]],
     ]),
   });
-  assert.equal(await run(['sweep', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  assert.equal(await run(['sweep', '--apply', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
   assert.equal(posted.length, 1);
   assert.equal(posted[0][2], '1');
   const body = posted[0][posted[0].indexOf('--body') + 1];
@@ -7055,7 +7055,7 @@ test('sweep does not release a stale claim whose branch shows recent commits', a
     claims: new Map([[1, [sweepClaim(1, 101, 'feature-x · widgets · checkout-abcd1234', '33333333-3333-4333-8333-333333333333', '2026-09-01T00:00:00Z')]]]),
     commits: [{ sha: 'abc', commit: { committer: { date: '2026-09-25T10:00:00Z' } } }],
   });
-  assert.equal(await run(['sweep', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  assert.equal(await run(['sweep', '--apply', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
   assert.equal(posted.length, 0);
   assert.deepEqual(JSON.parse(stdout.text()).releasedClaims, []);
 });
@@ -7068,4 +7068,18 @@ test('sweep reports an unreadable issue as incomplete and rejects positional arg
   assert.equal(JSON.parse(bad.stdout.text()).complete, false);
   const pos = sweepDeps();
   assert.equal(await run(['sweep', '5', '--repo', REPO], pos.deps), EXIT_CODES.USAGE_ERROR);
+});
+
+test('plain sweep is write-free and only --apply writes', async () => {
+  const claims = () => new Map([[1, [sweepClaim(1, 101, 'stale-worker · x', '11111111-1111-4111-8111-111111111111', '2026-09-01T00:00:00Z')]]]);
+  const plain = sweepDeps({ claims: claims() });
+  assert.equal(await run(['sweep', '--json', '--repo', REPO], plain.deps), EXIT_CODES.OK, plain.stdout.text());
+  assert.equal(plain.posted.length, 0);
+  const data = JSON.parse(plain.stdout.text());
+  assert.equal(data.dryRun, true);
+  assert.deepEqual(data.releasedClaims.map((c) => [c.number, c.released]), [[1, false]]);
+  const applied = sweepDeps({ claims: claims() });
+  assert.equal(await run(['sweep', '--apply', '--json', '--repo', REPO], applied.deps), EXIT_CODES.OK, applied.stdout.text());
+  assert.equal(applied.posted.length, 1);
+  assert.equal(JSON.parse(applied.stdout.text()).dryRun, false);
 });
