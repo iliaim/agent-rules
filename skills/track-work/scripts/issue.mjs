@@ -1543,7 +1543,7 @@ function latestReopenTime(issue, deps, request = deps.gh, repo = null) {
     .filter((event) => event.event.toLowerCase() === 'reopened')
     .map((event) => Date.parse(event.created_at))
     .filter(Number.isFinite);
-  return { ok: true, time: reopenTimes.length ? Math.max(...reopenTimes) : -Infinity };
+  return { ok: true, time: reopenTimes.length ? Math.max(...reopenTimes) : -Infinity, count: reopenTimes.length };
 }
 
 function evidenceAfterEpoch(comments, epoch, until = Infinity) {
@@ -3945,6 +3945,38 @@ async function cmdClaims(args, flags, deps) {
   return complete ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
 }
 
+// Report-only flow numbers from history. Nothing here gates anything: it is a reading of how work moves.
+// Claim-to-close uses the first claim comment (the merge usually precedes the close by minutes).
+export function flowMeasures({ rows, openAgesDays, ownerWaitDays, windowDays }) {
+  const round = (value) => Math.round(value * 10) / 10;
+  const median = (values) => {
+    if (!values.length) return null;
+    const sorted = [...values].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    return round(sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2);
+  };
+  const p90 = (values) => {
+    if (!values.length) return null;
+    const sorted = [...values].sort((a, b) => a - b);
+    return round(sorted[Math.ceil(0.9 * sorted.length) - 1]);
+  };
+  const claimHours = rows
+    .filter((row) => Number.isFinite(row.claimedAtMs) && row.closedAtMs >= row.claimedAtMs)
+    .map((row) => (row.closedAtMs - row.claimedAtMs) / 3600000);
+  return {
+    windowDays: round(windowDays),
+    finished: rows.length,
+    finishedPerDay: round(rows.length / windowDays),
+    claimToCloseHoursMedian: median(claimHours),
+    claimToCloseSamples: claimHours.length,
+    reworkReopened: rows.filter((row) => row.reopens > 0).length,
+    openAgeDaysMedian: median(openAgesDays),
+    openAgeDaysP90: p90(openAgesDays),
+    ownerWaitDaysMedian: median(ownerWaitDays),
+    ownerWaitCount: ownerWaitDays.length,
+  };
+}
+
 function cmdReport(args, flags, deps) {
   if (flags['claims-only']) return cmdReportClaimsOnly(args, flags, deps);
   if (args.length) {
@@ -4034,6 +4066,7 @@ function cmdReport(args, flags, deps) {
 
   const acGaps = [];
   const badEvidence = [];
+  const flowRows = [];
 
   for (const issue of recentlyClosed) {
     const { numbers: requiredACs, malformed: malformedACs } = parseAcceptanceCriteria(issue.body || '');
@@ -4086,6 +4119,8 @@ function cmdReport(args, flags, deps) {
       truncated.add('closed-as-done review');
       continue;
     }
+    const firstClaim = commentsParsed.value.filter((c) => (c.body || '').startsWith('Log · claimed')).map((c) => Date.parse(c.created_at)).filter(Number.isFinite).sort((a, b) => a - b)[0];
+    flowRows.push({ claimedAtMs: firstClaim ?? null, closedAtMs: Date.parse(issue.closed_at), reopens: reopen.count || 0 });
     const evidenceComments = evidenceAfterEpoch(commentsParsed.value, reopen.time, Date.parse(issue.closed_at));
     const { verifiedACs, verifiedComments } = extractVerifiedEvidence(evidenceComments);
     if (isVerifyIssue) {
@@ -4296,6 +4331,13 @@ function cmdReport(args, flags, deps) {
   }
 
   const legacyFound = findLegacyTrackers(deps, repoRoot);
+  const ageDays = (it) => (nowMs - new Date(it.created_at).getTime()) / DAY;
+  const flow = flowMeasures({
+    rows: flowRows,
+    openAgesDays: openIssues.map(ageDays).filter(Number.isFinite),
+    ownerWaitDays: waiting.map(ageDays).filter(Number.isFinite),
+    windowDays: Math.max((nowMs - Date.parse(sinceDate)) / DAY, 1 / 24),
+  });
 
   const data = {
     backlog: { open: n, budget: settings.openIssueBudget, status: backlogStatus, counts: settings.openIssueBudgetCounts || 'all' },
@@ -4312,6 +4354,7 @@ function cmdReport(args, flags, deps) {
     evidenceThatDoesNotBelong: badEvidence,
     claimedButQuiet: quietClaims,
     activeClaims,
+    flow,
     coverage,
     repairableFindings,
     legacyTrackers: legacyFound,
@@ -4337,6 +4380,8 @@ function cmdReport(args, flags, deps) {
   print(deps.stdout, `Open parents whose children are all closed: ${doneParents.length}${list(data.doneParents)}`
     + (doneParents.length ? "\n  (check each parent's own criteria before closing — closed children don't mean it is done)" : ''));
   const closedWindowLabel = flags.since === undefined ? 'last 7d' : `since ${sinceDate.slice(0, 10)}`;
+  const fmt = (value, unit) => (value === null ? 'n/a' : `${value}${unit}`);
+  print(deps.stdout, `Flow (${closedWindowLabel}): ${flow.finished} finished (${flow.finishedPerDay}/day); claim to close median ${fmt(flow.claimToCloseHoursMedian, 'h')} (${flow.claimToCloseSamples} claimed); reopened ${flow.reworkReopened}; open age median ${fmt(flow.openAgeDaysMedian, 'd')}, p90 ${fmt(flow.openAgeDaysP90, 'd')}; waiting on owner median ${fmt(flow.ownerWaitDaysMedian, 'd')} (${flow.ownerWaitCount})`);
   print(deps.stdout, `Closed as done (${closedWindowLabel}) with missing or incomplete acceptance evidence: ${acGaps.length}${list(acGaps.map((g) => g.number))}`);
   print(deps.stdout, `Closed-as-done review coverage: ${coverage.closedAsDone.examined}/${coverage.closedAsDone.eligible} examined (${coverage.closedAsDone.callsUsed} gh invocations${coverage.closedAsDone.complete ? ', complete' : ', incomplete'})`);
   print(deps.stdout, `Evidence that doesn't belong: ${badEvidence.length}${badEvidence.length ? ' — ' + badEvidence.map((b) => `#${b.issue}(PR #${b.pr}: ${b.reason})`).join(' ') : ''}`);
