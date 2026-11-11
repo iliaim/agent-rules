@@ -6983,3 +6983,10 @@ test('claims --within-hours: boundaries, fractional label, scope on a failed sea
   await run(['claims', '--json', '--within-hours', '6', '--repo', REPO], failed.deps);
   assert.equal(JSON.parse(failed.stdout.text()).coverage.scope, 'updated-within-6h');
 });
+
+test('SKILL.md plus references stay no longer than the 2026-11-11 baseline (words)', () => {
+  const root = new URL('../', import.meta.url);
+  const files = ['SKILL.md', ...fs.readdirSync(new URL('references/', root)).filter((f) => f.endsWith('.md')).map((f) => `references/${f}`)];
+  const words = files.reduce((total, f) => total + fs.readFileSync(new URL(f, root), 'utf8').split(/\s+/).filter(Boolean).length, 0);
+  assert.ok(words <= 10110, `skill text grew to ${words} words; cut as much as you add (owner filter, #17250)`);
+});
