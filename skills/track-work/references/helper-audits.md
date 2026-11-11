@@ -64,15 +64,11 @@ populations and results exceeding GitHub's 1000-result search ceiling. Nested re
 returned comments and evidence pointers, with at most one deferred Verify child per closed issue;
 there is no recursive crawl or retry loop.
 
-`coverage.*.callsUsed` counts actual `gh` invocations within that audit, including its candidate search
-and nested reads, even failed invocations. It excludes the initial open-backlog search and repository
-inference/settings reads. A paginated invocation may make several HTTP requests, so these counts do
-not measure HTTP requests or establish a runtime limit. `examined` counts issues whose comments (and, for closures,
-reopen timeline) were read successfully; `complete` additionally requires valid responses from every
-required nested evidence read. API failures, throttling and malformed responses mark the affected section incomplete,
-return exit 6 and suppress that section's repair routes, while independently complete sections retain
-their routes. Retry after the GitHub failure is resolved; incomplete counts are not proof of a clean
-audit.
+`coverage.*.callsUsed` counts the `gh` invocations of that audit, failed ones included (not HTTP requests, and not
+a runtime limit). `examined` counts issues whose comments (and, for closures, reopen timeline) were read;
+`complete` also needs valid responses from every nested evidence read. Failures, throttling and malformed
+responses mark the section incomplete, exit 6 and withhold its repair routes; independent complete sections keep
+theirs. Retry after the GitHub failure is resolved; incomplete counts are not proof of a clean audit.
 
 Use `report --claims-only [--json] [--repo O/R]` to run only the quiet-claim section. It rejects
 `--since` before repository lookup because that option narrows only closed-issue coverage. The mode

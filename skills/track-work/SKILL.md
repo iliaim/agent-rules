@@ -125,8 +125,6 @@ skips the proof check) once its criteria are verified; do not hand
 closing to the owner. An issue stays open only for a named reason (missing proof, an active wait, or a decision
 that is truly the owner's), stated in a comment.
 
-When maintaining helper behavior, run `node --test <track-work-directory>/scripts/*.test.mjs`. Normal work needs no maintenance evals or source.
-
-## Improving this skill
-
-When changing the skill or helper, review the [behavioral cases](evals/evals.json), [rubric](evals/rubric.md), and [evaluation procedure](evals/README.md). Keep repository-specific authority in `AGENTS.md` and the delivery workflow.
+When changing the skill or helper, review the [behavioral cases](evals/evals.json), [rubric](evals/rubric.md) and
+[evaluation procedure](evals/README.md), and run `node --test <track-work-directory>/scripts/*.test.mjs`. Keep
+repository-specific authority in `AGENTS.md` and the delivery workflow. Normal work needs no maintenance evals or source.
