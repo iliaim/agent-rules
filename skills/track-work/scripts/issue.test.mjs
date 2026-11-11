@@ -6991,7 +6991,8 @@ test('work templates name the files and the exact check, and no template repeats
     assert.match(read(name), /^Files: /m, `${name} has a Files line`);
   }
   for (const name of ['task.md', 'bug.md', 'change.md']) {
-    assert.match(read(name), /^## Verification$/m, `${name} has a Verification section`);
+    const verification = read(name).split(/^## Verification$/m)[1] || '';
+    assert.match(verification.split(/^## /m)[0], /exact command/, `${name} Verification asks for an exact command`);
   }
   for (const name of fs.readdirSync(dir).filter((f) => f.endsWith('.md'))) {
     const headings = read(name).match(/^## .+$/gm) || [];
