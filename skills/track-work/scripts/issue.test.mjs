@@ -7200,3 +7200,64 @@ test('plain sweep is write-free and only --apply writes', async () => {
   assert.equal(applied.posted.length, 1);
   assert.equal(JSON.parse(applied.stdout.text()).dryRun, false);
 });
+
+// --- flow measures: report-only numbers from history (FightCard #17250 slice 6) ---
+
+test('flowMeasures: finished per day, claim-to-close, rework, open age and owner wait, with no gate', async () => {
+  const { flowMeasures } = await import('./issue.mjs');
+  const H = 3600000;
+  const D = 24 * H;
+  const flow = flowMeasures({
+    rows: [
+      { claimedAtMs: 0, closedAtMs: 2 * H, reopens: 0 },
+      { claimedAtMs: 0, closedAtMs: 4 * H, reopens: 1 },
+      { claimedAtMs: null, closedAtMs: 5 * H, reopens: 0 },
+    ],
+    unread: 0,
+    openAgesDays: [1, 3, 5, 7, 9],
+    ownerWaitDays: [2, 4],
+    windowDays: 7,
+  });
+  assert.deepEqual(flow, {
+    windowDays: 7,
+    finished: 3,
+    unread: 0,
+    finishedPerDay: 0.4,
+    claimToCloseHoursMedian: 3,
+    claimToCloseSamples: 2,
+    reworkReopened: 1,
+    openAgeDaysMedian: 5,
+    openAgeDaysP90: 9,
+    ownerWaitDaysMedian: 3,
+    ownerWaitCount: 2,
+  });
+  const empty = flowMeasures({ rows: [], openAgesDays: [], ownerWaitDays: [], windowDays: 7 });
+  assert.equal(empty.finished, 0);
+  assert.equal(empty.claimToCloseHoursMedian, null);
+  assert.equal(empty.openAgeDaysMedian, null);
+});
+
+test('report prints and exposes flow measures without changing its exit code', async () => {
+  const { deps, stdout } = reportDeps({
+    open: [
+      { number: 1, title: 'a', labels: [], created_at: '2026-09-15T00:00:00Z', updated_at: '2026-09-24T00:00:00Z' },
+      { number: 2, title: 'b', labels: [{ name: 'needs:owner' }], created_at: '2026-09-20T00:00:00Z', updated_at: '2026-09-24T00:00:00Z' },
+    ],
+  });
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.OK);
+  const flow = JSON.parse(stdout.text()).flow;
+  assert.equal(flow.openAgeDaysMedian, 8);
+  assert.equal(flow.ownerWaitCount, 1);
+  assert.equal(flow.ownerWaitDaysMedian, 5.5);
+  const text = reportDeps({ open: [{ number: 1, title: 'a', labels: [], created_at: '2026-09-15T00:00:00Z', updated_at: '2026-09-24T00:00:00Z' }] });
+  assert.equal(await run(['report', '--repo', REPO], text.deps), EXIT_CODES.OK);
+  assert.match(text.stdout.text(), /^Flow \(/m);
+});
+
+test('flowMeasures counts closures whose reads failed as finished and says how many are unread', async () => {
+  const { flowMeasures } = await import('./issue.mjs');
+  const flow = flowMeasures({ rows: [{ claimedAtMs: 0, closedAtMs: 3600000, reopens: 0 }], unread: 2, openAgesDays: [], ownerWaitDays: [], windowDays: 7 });
+  assert.equal(flow.finished, 3);
+  assert.equal(flow.unread, 2);
+  assert.equal(flow.claimToCloseSamples, 1);
+});

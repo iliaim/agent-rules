@@ -50,17 +50,16 @@ an ambiguous mutation or closure audit.
 
 `report` (read-only) prints the backlog against its budget, what waits on the owner, P0s older than a
 day, claims gone quiet, the oldest and quietest issues, overdue `Verify:` checks, possible duplicates,
-parents whose children are all closed, closures lacking evidence, and leftover file-based trackers. It
-reads every complete JSON document from paginated GitHub issue-search (`repo:… is:issue`) and REST
-array responses, including gh 2.46's merged-array output, so open pull requests cannot poison the issue
-backlog; it must report malformed, truncated, partial, oversized or failed nested coverage as exit
+parents whose children are all closed, closures lacking evidence, leftover file-based trackers and a `Flow`
+line (finished per day, claim to close, reopened, open age, owner wait; never a gate). It reads every
+complete JSON document from paginated GitHub issue-search and REST array responses, including gh 2.46's
+merged-array output, so open pull requests cannot poison the issue backlog; it must report malformed, truncated, partial, oversized or failed nested coverage as exit
 6/non-success rather than silently
 presenting an incomplete audit or an empty successful backlog. The quiet-claim audit narrows its
 comment reads through a complete `in:comments "Log · claimed:"` issue search; the closed-as-done
 window defaults to seven days and can be narrowed with `report --since YYYY-MM-DD`. The report prints
 coverage counts for both audits and advisory `Repair` routes only for sections that completed;
-incomplete sections are not actionable evidence. It traverses the full validated candidate sets,
-without a shared invocation cap or a 30-closure cutoff. Existing search validation rejects incomplete
+incomplete sections are not actionable evidence. Search validation rejects incomplete
 populations and results exceeding GitHub's 1000-result search ceiling. Nested reads follow finite
 returned comments and evidence pointers, with at most one deferred Verify child per closed issue;
 there is no recursive crawl or retry loop.
