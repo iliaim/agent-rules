@@ -3935,8 +3935,8 @@ async function cmdClaims(args, flags, deps) {
   } else {
     print(deps.stdout, `Active claims: ${claims.length}`);
     for (const claim of claims) {
-      const extra = Object.entries(claim.fields || {}).map(([k, v]) => `${k}=${v}`).join(' ');
-      const line = `#${claim.number} ${claim.state} ${claim.ageHours}h — ${claim.identity} — ${claim.title}${extra ? ` [${extra}]` : ''} (claimed ${claim.claimedAt}, last activity ${claim.lastActivityAt})`;
+      const extra = CLAIM_FIELD_NAMES.map((name) => `${name}=${claim.fields?.[name] ?? 'unknown'}`).join(' ');
+      const line = `#${claim.number} ${claim.state} ${claim.ageHours}h — ${claim.identity} — ${claim.title} [${extra}] (claimed ${claim.claimedAt}, last activity ${claim.lastActivityAt})`;
       print(deps.stdout, line.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
     }
     print(deps.stdout, `Coverage: ${examined}/${candidates.length} examined (${callsUsed} gh invocations${complete ? ', complete' : ', incomplete'}) scope=${scope}${withinHours === null ? '' : ' — claims on issues with no update in that window are NOT listed'}`);

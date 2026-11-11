@@ -6983,3 +6983,14 @@ test('claims --within-hours: boundaries, fractional label, scope on a failed sea
   await run(['claims', '--json', '--within-hours', '6', '--repo', REPO], failed.deps);
   assert.equal(JSON.parse(failed.stdout.text()).coverage.scope, 'updated-within-6h');
 });
+
+test('claims text output prints unknown for each missing claim field while JSON still omits them', async () => {
+  const token = '88888888-8888-4888-8888-888888888888';
+  const entries = [{ number: 8, title: 'partial', comments: [quietClaimComment(8, 801, `Log · claimed: w\nClaim token: ${token}\nClaim host: mini`, '2026-09-25T11:00:00Z')] }];
+  const text = claimsScenario(entries);
+  assert.equal(await run(['claims', '--repo', REPO], text.deps), EXIT_CODES.OK);
+  assert.match(text.stdout.text(), /provider=unknown host=mini session=unknown orchestrator=unknown/);
+  const json = claimsScenario(entries);
+  await run(['claims', '--json', '--repo', REPO], json.deps);
+  assert.deepEqual(JSON.parse(json.stdout.text()).claims[0].fields, { host: 'mini' });
+});
