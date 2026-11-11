@@ -7010,3 +7010,93 @@ test('work templates name the files and the exact check, and no template repeats
     assert.equal(new Set(headings).size, headings.length, `${name} repeats a heading`);
   }
 });
+
+// --- ready: one ordered answer to "what can I start" (FightCard #17250 slice 1) ---
+
+function readyDeps({ issues, blockedBy = new Map(), comments = new Map(), depStates = new Map(), failBlockedBy = new Set() }) {
+  const routes = [
+    [(a) => isCmd(a, 'api') && String(a[1]).startsWith('search/issues?q='), validSearchEnvelope(issues)],
+    [(a) => isCmd(a, 'api') && /\/dependencies\/blocked_by$/.test(a[1]), (a) => {
+      const n = Number(a[1].match(/issues\/(\d+)\//)[1]);
+      return failBlockedBy.has(n) ? { status: 1, stdout: '', stderr: 'boom' } : okJson(blockedBy.get(n) || []);
+    }],
+    [(a) => isCmd(a, 'api') && /\/comments$/.test(a[1]), (a) => okJson(comments.get(Number(a[1].match(/issues\/(\d+)\//)[1])) || [])],
+    [(a) => isCmd(a, 'api') && /^repos\/[^/]+\/[^/]+\/issues\/\d+$/.test(a[1]), (a) => {
+      const n = Number(a[1].match(/issues\/(\d+)$/)[1]);
+      return okJson({ number: n, state: depStates.get(n) || 'open' });
+    }],
+  ];
+  return makeDeps({ gh: routerGh(routes) });
+}
+
+const readyIssue = (number, extra = {}) => completeSearchIssue({ number, title: `task ${number}`, labels: [], body: '', ...extra });
+const lbl = (...names) => names.map((name) => ({ name }));
+
+test('ready lists eligible issues P0 first, then P1, then oldest, and skips owner, epic, blocked and live-claimed ones', async () => {
+  const token = '99999999-9999-4999-8999-999999999999';
+  const issues = [
+    readyIssue(1, { created_at: '2026-09-01T00:00:00Z' }),
+    readyIssue(2, { labels: lbl('priority:P1'), created_at: '2026-09-10T00:00:00Z' }),
+    readyIssue(3, { labels: lbl('priority:P0'), created_at: '2026-09-20T00:00:00Z' }),
+    readyIssue(4, { labels: lbl('needs:owner') }),
+    readyIssue(5, { labels: lbl('type:epic') }),
+    readyIssue(6),
+    readyIssue(7),
+    readyIssue(8, { created_at: '2026-08-01T00:00:00Z' }),
+  ];
+  const { deps, stdout } = readyDeps({
+    issues,
+    comments: new Map([[6, [{ id: 1, body: `Log · claimed: w\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z', html_url: 'x' }]]]),
+    blockedBy: new Map([[7, [{ number: 99, state: 'open' }]]]),
+  });
+  assert.equal(await run(['ready', '--json', '--limit', '20', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.ready.map((item) => item.number), [3, 2, 8, 1]);
+  assert.deepEqual(data.ready.map((item) => item.priority), ['P0', 'P1', null, null]);
+  assert.equal(data.complete, true);
+});
+
+test('ready stops reading once it has enough, so calls stay bounded by the limit', async () => {
+  const issues = [readyIssue(1, { labels: lbl('priority:P0') }), readyIssue(2), readyIssue(3), readyIssue(4)];
+  const { deps, stdout } = readyDeps({ issues });
+  assert.equal(await run(['ready', '--json', '--limit', '1', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.deepEqual(JSON.parse(stdout.text()).ready.map((item) => item.number), [1]);
+  const touched = deps.gh.calls.filter((args) => /issues\/\d+\//.test(String(args[1]))).map((args) => Number(args[1].match(/issues\/(\d+)\//)[1]));
+  assert.deepEqual([...new Set(touched)], [1]);
+});
+
+test('ready is read-only, treats a stale claim as not holding the issue, and reports unreadable issues instead of guessing', async () => {
+  const token = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const { deps, stdout } = readyDeps({
+    issues: [readyIssue(1), readyIssue(2), readyIssue(3)],
+    comments: new Map([[1, [{ id: 1, body: `Log · claimed: w\nClaim token: ${token}`, created_at: '2026-09-01T00:00:00Z', html_url: 'x' }]]]),
+    failBlockedBy: new Set([3]),
+  });
+  assert.equal(await run(['ready', '--json', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.ready.map((item) => [item.number, item.staleClaim === true]), [[1, true], [2, false]]);
+  assert.deepEqual(data.unknown, [3]);
+  assert.equal(data.complete, false);
+  assert.equal(deps.gh.calls.some((args) => args[0] === 'issue' || args.includes('-X') || args.includes('--method')), false);
+});
+
+test('ready rejects positional arguments and a bad --limit before any GitHub call', async () => {
+  for (const argv of [['ready', '5'], ['ready', '--limit', '0'], ['ready', '--limit', 'x'], ['ready', '--limit', '1000']]) {
+    const { deps } = readyDeps({ issues: [] });
+    assert.equal(await run([...argv, '--repo', REPO], deps), EXIT_CODES.USAGE_ERROR, argv.join(' '));
+    assert.equal(deps.gh.calls.length, 0);
+  }
+});
+
+test('ready breaks ties between equal priority and equal age by issue number', async () => {
+  const same = '2026-09-10T00:00:00Z';
+  const { deps, stdout } = readyDeps({ issues: [
+    readyIssue(30, { labels: lbl('priority:P1'), created_at: same }),
+    readyIssue(10, { labels: lbl('priority:P1'), created_at: same }),
+    readyIssue(20, { labels: lbl('priority:P1'), created_at: same }),
+    readyIssue(5, { created_at: same }),
+    readyIssue(4, { created_at: same }),
+  ] });
+  assert.equal(await run(['ready', '--json', '--limit', '10', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.deepEqual(JSON.parse(stdout.text()).ready.map((item) => item.number), [10, 20, 30, 4, 5]);
+});
