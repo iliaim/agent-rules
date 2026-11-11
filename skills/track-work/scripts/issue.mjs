@@ -7,6 +7,7 @@
 //   node issue.mjs claim <N> [--as "<identity>"] [--owner-file F] [--provider P] [--host H] [--session S] [--orchestrator O] [--dry-run] [--repo O/R]
 //   node issue.mjs lease <N> --json [--repo O/R]
 //   node issue.mjs claims [--json] [--within-hours N] [--repo O/R]
+//   node issue.mjs ready [--limit N] [--json] [--repo O/R]
 //   node issue.mjs eligible <N> --json [--as "<identity>"] [--owner-file F] [--repo O/R]
 //   node issue.mjs owner <N> --owner NAME --next ACTION --acknowledged RECEIPT [--dry-run] [--repo O/R]
 //   node issue.mjs log <N> <finding|handoff|verified|blocked> ["<text>"] [--text-file F|-] [--dry-run] [--repo O/R]
@@ -100,7 +101,7 @@ const VALUE_FLAGS = new Set([
   '--done', '--deferred-to', '--why', '--duplicate-of', '--as', '--success', '--reconcile-key', '--claim-token', '--owner-file',
   '--provider', '--host', '--session', '--orchestrator',
   '--owner', '--next', '--acknowledged',
-  '--since', '--within-hours', '--text-file', '--blocker-key',
+  '--since', '--within-hours', '--limit', '--text-file', '--blocker-key',
   '--said', '--read-as', '--from', '--source',
 ]);
 const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned', '--claims-only']);
@@ -2181,7 +2182,12 @@ function loadClaimEligibility(deps, repo, issueNumber) {
         || (typeof label !== 'string' && (typeof label?.name !== 'string' || !label.name)))) {
     return { ok: false, reason: 'issue metadata was incomplete' };
   }
+  return loadEligibilityFromIssue(deps, repo, issue);
+}
 
+// Reads the native blocked-by list and dependency states for an issue already in hand.
+function loadEligibilityFromIssue(deps, repo, issue) {
+  const issueNumber = issue.number;
   const dependencyArgs = ['api', `repos/${repo}/issues/${issueNumber}/dependencies/blocked_by`, '--paginate'];
   let dependencyResult;
   try { dependencyResult = execGh(deps, dependencyArgs); } catch { return { ok: false, reason: 'native dependency list is unknown' }; }
@@ -3945,6 +3951,82 @@ async function cmdClaims(args, flags, deps) {
   return complete ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
 }
 
+// One ordered answer to "what can I start": eligible, unclaimed issues, P0 then P1 then oldest.
+// Read-only. It examines issues in that order and stops once --limit are found, so GitHub calls are
+// one search plus (blocked-by + dependency states + comments) per issue examined. `claim` stays the gate.
+const READY_DEFAULT_LIMIT = 10;
+const READY_UNCONDITIONAL = new Set(['issue-not-open', 'umbrella-issue', 'owner-needed', 'invalid-wait-record']);
+
+function readyPriority(issue) {
+  if (hasLabel(issue, 'priority:P0')) return 'P0';
+  if (hasLabel(issue, 'priority:P1')) return 'P1';
+  return null;
+}
+
+function cmdReady(args, flags, deps) {
+  const limitText = flags.limit === undefined ? String(READY_DEFAULT_LIMIT) : flags.limit;
+  if (args.length || !/^[1-9]\d{0,2}$/.test(limitText)) {
+    printUsage(deps, args.length ? 'ready does not accept positional arguments' : `--limit '${limitText}' is not a number from 1 to 999`,
+      'ready lists the issues you can start now, best first', 'use ready [--limit N] [--json] [--repo O/R]');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  const limit = Number(limitText);
+  const repo = repoOrFail(flags, deps);
+  if (!repo) return EXIT_CODES.GH_FAILURE;
+  const settings = loadSettingsForRepo(flags, repo, deps);
+  if (settings.invalid) return EXIT_CODES.INCOMPLETE;
+  const searchArgs = issueSearchArgs(repo, 'open');
+  const searchResult = deps.gh(searchArgs);
+  if (!processSucceeded(searchResult)) {
+    reportGhFailure(deps, searchArgs, searchResult);
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const parsed = readIssueSearch(searchResult, 'open issue list', { repo });
+  if (!parsed.ok) {
+    print(deps.stderr, msg('the open-issue list could not be read', parsed.reason, 'repair GitHub access and re-run this read-only command'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const nowMs = deps.now().getTime();
+  const candidates = countedOpenIssues(parsed.value, settings)
+    .filter((issue) => !evaluateIssueEligibility({ issue, dependencies: [], now: deps.now() }).reasons.some((r) => READY_UNCONDITIONAL.has(r)))
+    .sort((a, b) => {
+      const rank = (issue) => ({ P0: 0, P1: 1 }[readyPriority(issue)] ?? 2);
+      return rank(a) - rank(b) || new Date(a.created_at) - new Date(b.created_at) || a.number - b.number;
+    });
+  const ready = [];
+  const unknown = [];
+  let examined = 0;
+  let notEligible = 0;
+  let claimed = 0;
+  for (const issue of candidates) {
+    if (ready.length >= limit) break;
+    examined++;
+    const loaded = loadEligibilityFromIssue(deps, repo, issue);
+    if (!loaded.ok) { unknown.push(issue.number); continue; }
+    if (!loaded.decision.eligible) { notEligible++; continue; }
+    const commentsResult = execGh(deps, ['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate']);
+    const comments = commentsResult ? readPaginated(commentsResult, `claim comments for #${issue.number}`, isIssueComment) : null;
+    if (!comments?.ok) { unknown.push(issue.number); continue; }
+    const lease = activeClaimStatus(comments.value);
+    let staleClaim = false;
+    if (lease?.token) {
+      const age = evaluateLeaseAge({ lastActivityAt: lease.lastActivityAt, nowMs, staleDays: settings.staleClaimDays, idleMs: IDLE_CLAIM_MS });
+      if (!age.valid) { unknown.push(issue.number); continue; }
+      if (!age.stale) { claimed++; continue; }
+      staleClaim = true;
+    }
+    ready.push({ number: issue.number, title: issue.title, priority: readyPriority(issue), createdAt: issue.created_at, ...(staleClaim ? { staleClaim: true } : {}) });
+  }
+  const complete = unknown.length === 0;
+  if (flags.json) {
+    print(deps.stdout, JSON.stringify({ ready, examined, candidates: candidates.length, notEligible, claimed, unknown, complete }));
+  } else {
+    for (const item of ready) print(deps.stdout, `#${item.number} ${item.priority || '--'} ${item.title}${item.staleClaim ? ' (stale claim)' : ''}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
+    print(deps.stdout, `Ready: ${ready.length} (examined ${examined} of ${candidates.length}; ${claimed} held by a live claim, ${notEligible} not eligible${unknown.length ? `, unreadable: ${unknown.map((n) => `#${n}`).join(' ')}` : ''})`);
+  }
+  return complete ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
+}
+
 function cmdReport(args, flags, deps) {
   if (flags['claims-only']) return cmdReportClaimsOnly(args, flags, deps);
   if (args.length) {
@@ -4424,6 +4506,7 @@ function printHelp(deps) {
     '      (the four fields are optional and informational; they default from TRACK_WORK_PROVIDER/HOST/SESSION/ORCHESTRATOR and never affect ownership)',
     '  lease <N> --json [--repo O/R] (read-only active claimant identity/token)',
     '  claims [--json] [--within-hours N] [--repo O/R] (read-only list of every active claim: issue, identity, claimed-at, last activity, age, live/idle/stale; 1 search + 1 comments call per issue with a claim comment; --within-hours N lists only issues updated in the last N hours)',
+    '  ready [--limit N] [--json] [--repo O/R] (read-only: issues you can start now, P0 then P1 then oldest; `claim` stays the gate)',
     '  eligible <N> --json [--as "<identity>"] [--owner-file F] [--repo O/R] (read-only issue and lease admission snapshot)',
     '  owner <N> --owner NAME --next ACTION --acknowledged RECEIPT [--dry-run] [--repo O/R] (durable delivery owner)',
     '  log <N> <finding|handoff|verified|blocked> ["<text>"] [--text-file F|-] [--blocker-key K] [--claim-token T] [--dry-run] [--repo O/R]',
@@ -4458,7 +4541,7 @@ function printHelp(deps) {
 // C0/C1 controls (includes CR, LF, NEL, DEL) plus the Unicode line and paragraph separators.
 const CLAIM_IDENTITY_FORBIDDEN = /\p{Cc}|\p{Zl}|\p{Zp}/u;
 
-const COMMANDS = { new: cmdNew, claim: cmdClaim, lease: cmdLease, claims: cmdClaims, eligible: cmdEligible, owner: cmdOwner, log: cmdLog, close: cmdClose, answer: cmdAnswer, link: cmdLink, report: cmdReport, setup: cmdSetup };
+const COMMANDS = { new: cmdNew, claim: cmdClaim, lease: cmdLease, claims: cmdClaims, ready: cmdReady, eligible: cmdEligible, owner: cmdOwner, log: cmdLog, close: cmdClose, answer: cmdAnswer, link: cmdLink, report: cmdReport, setup: cmdSetup };
 
 export async function run(argv, deps) {
   if (argv.includes('--claims-only') && argv[0] !== 'report') {
