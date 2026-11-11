@@ -120,12 +120,12 @@ transfer the exact remaining verification through a valid `Verify:` child; a tra
 Read the evidence guide for the helper's exact closure path and limits. Read the PR guide when choosing
 reference/automatic-closing relationships; helper-managed auto-closure can bypass its required record.
 
-The agent that did the work closes the issue itself with `close N --done` (never bare `gh issue close`, which
-skips the proof check; `report` names such closures and the fix) once its criteria are verified; do not hand
+The agent that did the work closes the issue with `close N --done` (never bare `gh issue close`, which
+skips the proof check) once its criteria are verified; do not hand
 closing to the owner. An issue stays open only for a named reason (missing proof, an active wait, or a decision
 that is truly the owner's), stated in a comment.
 
-When maintaining helper behavior, run `node --test <track-work-directory>/scripts/*.test.mjs`.
+When maintaining helper behavior, run `node --test <track-work-directory>/scripts/*.test.mjs`. Normal work needs no maintenance evals or source.
 
 ## Improving this skill
 
