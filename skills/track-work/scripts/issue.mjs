@@ -4116,9 +4116,13 @@ async function cmdSweep(args, flags, deps) {
       const children = subs.value.map((child) => child.number);
       const doneText = `All ${children.length} child issues closed: ${children.map((n) => `#${n}`).join(' ')}`;
       // The close gate's own verdict, run read-only: a parent whose criteria lack verified evidence is not finished.
+      let gateText = '';
       const gate = await run(['close', String(issue.number), '--done', doneText, '--dry-run', '--repo', repo],
-        { ...deps, stdout: { write() {} }, stderr: { write() {} } });
-      if (gate !== EXIT_CODES.OK) continue;
+        { ...deps, stdout: { write: (chunk) => { gateText += chunk; } }, stderr: { write() {} } });
+      // The gate's last step is an informational backlog count; failing only that is not a refusal.
+      const passed = gate === EXIT_CODES.OK || (gate === EXIT_CODES.INCOMPLETE && gateText.includes('the backlog line could not be computed'));
+      if (gate === EXIT_CODES.GH_FAILURE) parentsKnown = false;
+      if (!passed) continue;
       finishedParents.push({
         number: issue.number, title: issue.title, children,
         command: shJoin(['issue.mjs', 'close', issue.number, '--done', doneText, '--repo', repo]),

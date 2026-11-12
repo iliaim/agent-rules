@@ -7238,6 +7238,20 @@ test('sweep lists a finished parent only when it would pass the close gate: unpr
   assert.equal(deps.gh.calls.some((a) => isCmd(a, 'issue', 'close')), false);
 });
 
+test('sweep marks the parent list unreadable, not clean, when the close gate cannot read a parent', async () => {
+  const { deps, stdout } = sweepDeps({
+    parents: [SWEEP_PARENT(30, 1, 1)],
+    subIssues: new Map([[30, [{ number: 40, state: 'closed' }]]]),
+    parentBodies: new Map([[30, { body: '## Acceptance criteria\n- [ ] AC1: shipped\n' }]]),
+  });
+  const inner = deps.gh;
+  deps.gh = (args, opts) => (isCmd(args, 'api') && /issues\/30$/.test(args[1]) ? { status: 1, stdout: '', stderr: 'boom' } : inner(args, opts));
+  assert.equal(await run(['sweep', '--json', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.finishedParents, []);
+  assert.equal(data.complete, false);
+});
+
 test('sweep lists stale claims youngest first so claims only a few days old stand out before --apply', async () => {
   const { deps, stdout } = sweepDeps({ claims: new Map([
     [1, [sweepClaim(1, 101, 'old-worker · x', '11111111-1111-4111-8111-111111111111', '2026-08-01T00:00:00Z')]],
