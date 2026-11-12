@@ -6,7 +6,7 @@ an ambiguous mutation or closure audit.
 ## Claims
 
 - A confirmed matching handoff ends its lease immediately. Recheck canonical eligibility and claim
-  released work directly; there is no cooldown or override flag. Comment dates do not create waits;
+  released work; there is no cooldown or override flag. Comment dates do not create waits;
   unresolved prerequisites remain enforced through the canonical issue body, labels and dependencies.
 - For the ordinary claim/handoff workflow, see [Working an issue](issue-workflow.md#working-an-issue).
   A claim that has been quiet for several days (the repo's `staleClaimDays`, default 3) may be taken over.
@@ -15,13 +15,13 @@ an ambiguous mutation or closure audit.
   proof: the claimant's identity must be the default `<branch> · <checkout> · checkout-<hash>` form on
   a non-reserved branch, and GitHub must answer that the branch has no recent commit. A `--as` label,
   a never-pushed branch (404) or any failed lookup holds the claim until the stale window instead, and
-  `claim` then exits 4 naming the exit. `sweep` lists, and `sweep --apply` releases (a handoff under its own token and identity), every claim past the
-  stale window with no recent branch commit, and lists each open parent whose children are all closed with its
-  `close` command; it never closes anything itself. The exit for a
+  `claim` then exits 4 naming the exit. `sweep` lists, youngest first, and `sweep --apply` releases (a handoff under its own token and identity), every claim past the
+  stale window with no recent branch commit, and lists each open parent whose children are all closed and which `close` would
+  pass, with its command; it never closes anything. The exit for a
   claimant whose session is proven stopped (proven from the host's session or worker-lifecycle record):
   read `lease N --json`, then `log N handoff "stopped; next: ...; uncommitted: ..." --as "<identity>"
-  --claim-token "<token>"`, and claim normally. The helper writes the takeover note in the claim
-  comment itself, and re-reads comments after posting. If that final read names a
+  --claim-token "<token>"`, and claim normally. The helper writes the takeover note itself
+  and re-reads comments after posting. If that final read names a
   different latest claimant, it exits 4; do not continue work or post another claim automatically.
   GitHub comments do not provide compare-and-swap ownership, so this post-write read is a bounded
   concurrency check rather than a lock: simultaneous hosts may both leave comments, but only the

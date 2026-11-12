@@ -7110,7 +7110,7 @@ test('ready breaks ties between equal priority and equal age by issue number', a
 
 // --- sweep: release stale claims, list finished parents (FightCard #17250 slice 2) ---
 
-function sweepDeps({ claims = new Map(), parents = [], subIssues = new Map(), commits = [] } = {}) {
+function sweepDeps({ claims = new Map(), parents = [], subIssues = new Map(), commits = [], parentBodies = new Map() } = {}) {
   const issues = [...claims.keys()].map((number) => quietClaimIssue(number));
   const openAll = [...issues, ...parents.map((parent) => completeSearchIssue(parent))];
   const comments = new Map([...claims].map(([number, list]) => [number, [...list]]));
@@ -7120,6 +7120,12 @@ function sweepDeps({ claims = new Map(), parents = [], subIssues = new Map(), co
     [(a) => isCmd(a, 'api') && String(a[1]).startsWith('search/issues?q=') && String(a[1]).includes('in%3Acomments'), validSearchEnvelope(issues)],
     [(a) => isCmd(a, 'api') && String(a[1]).startsWith('search/issues?q='), validSearchEnvelope(openAll)],
     [(a) => isCmd(a, 'api') && /\/commits\?/.test(a[1]), () => okJson(commits)],
+    [(a) => isCmd(a, 'api') && /issues\/\d+$/.test(a[1]) && parentBodies.has(Number(a[1].match(/issues\/(\d+)$/)[1])), (a) => {
+      const number = Number(a[1].match(/issues\/(\d+)$/)[1]);
+      return okJson({ number, state: 'open', title: `parent ${number}`, labels: [{ name: 'type:change' }], body: parentBodies.get(number).body, html_url: `https://github.com/${REPO}/issues/${number}`, url: `https://api.github.com/repos/${REPO}/issues/${number}`, created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' });
+    }],
+    [(a) => isCmd(a, 'api') && /issues\/\d+\/timeline/.test(a[1]), okJson([])],
+    [(a) => isCmd(a, 'api') && /issues\/\d+\/comments/.test(a[1]) && parentBodies.has(Number(a[1].match(/issues\/(\d+)\//)[1])), (a) => rawArrayPages([parentBodies.get(Number(a[1].match(/issues\/(\d+)\//)[1])).comments || []])],
     [(a) => isCmd(a, 'api') && /\/sub_issues$/.test(a[1]), (a) => okJson(subIssues.get(Number(a[1].match(/issues\/(\d+)\//)[1])) || [])],
     [(a) => isCmd(a, 'api') && /\/comments$/.test(a[1]), (a) => rawArrayPages([comments.get(Number(a[1].match(/issues\/(\d+)\//)[1])) || []])],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => {
@@ -7146,6 +7152,7 @@ test('sweep --dry-run lists stale claims it would release and finished parents w
     ]),
     parents: [SWEEP_PARENT(30, 2, 2), SWEEP_PARENT(31, 3, 2)],
     subIssues: new Map([[30, [{ number: 40, state: 'closed' }, { number: 41, state: 'closed' }]]]),
+    parentBodies: new Map([[30, { body: '## Acceptance criteria\n- [ ] AC1: shipped\n', comments: [{ id: 700, body: 'Log · verified: AC1 ✔ scenario passed at https://example.com/proof', created_at: '2026-09-25T12:00:00Z', html_url: `https://github.com/${REPO}/issues/30#issuecomment-700`, issue_url: `https://api.github.com/repos/${REPO}/issues/30`, url: `https://api.github.com/repos/${REPO}/issues/comments/700` }] }]]),
   });
   assert.equal(await run(['sweep', '--dry-run', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
   const data = JSON.parse(stdout.text());
@@ -7214,6 +7221,31 @@ test('sweep rechecks a claim right before releasing it: new activity or a new br
   assert.equal(await run(['sweep', '--apply', '--json', '--repo', REPO], branchCase.deps), EXIT_CODES.OK, branchCase.stdout.text());
   assert.equal(branchCase.posted.length, 0);
   assert.equal(JSON.parse(branchCase.stdout.text()).releasedClaims[0].skipped, 'branch has a new commit');
+});
+
+test('sweep lists a finished parent only when it would pass the close gate: unproven criteria of its own keep it off the list', async () => {
+  const proven = '## Acceptance criteria\n- [ ] AC1: shipped\n';
+  const unproven = '## Acceptance criteria\n- [ ] AC1: shipped\n- [ ] AC2: observed live\n';
+  const verified = [{ id: 700, body: 'Log · verified: AC1 ✔ scenario passed at https://example.com/proof', created_at: '2026-09-25T12:00:00Z', html_url: `https://github.com/${REPO}/issues/30#issuecomment-700`, issue_url: `https://api.github.com/repos/${REPO}/issues/30`, url: `https://api.github.com/repos/${REPO}/issues/comments/700` }];
+  const { deps, stdout, posted } = sweepDeps({
+    parents: [SWEEP_PARENT(30, 1, 1), SWEEP_PARENT(31, 1, 1)],
+    subIssues: new Map([[30, [{ number: 40, state: 'closed' }]], [31, [{ number: 41, state: 'closed' }]]]),
+    parentBodies: new Map([[30, { body: proven, comments: verified }], [31, { body: unproven, comments: [{ ...verified[0], id: 701, issue_url: `https://api.github.com/repos/${REPO}/issues/31`, html_url: `https://github.com/${REPO}/issues/31#issuecomment-701`, url: `https://api.github.com/repos/${REPO}/issues/comments/701` }] }]]),
+  });
+  await run(['sweep', '--json', '--repo', REPO], deps);
+  assert.deepEqual(JSON.parse(stdout.text()).finishedParents.map((p) => p.number), [30]);
+  assert.equal(posted.length, 0);
+  assert.equal(deps.gh.calls.some((a) => isCmd(a, 'issue', 'close')), false);
+});
+
+test('sweep lists stale claims youngest first so claims only a few days old stand out before --apply', async () => {
+  const { deps, stdout } = sweepDeps({ claims: new Map([
+    [1, [sweepClaim(1, 101, 'old-worker · x', '11111111-1111-4111-8111-111111111111', '2026-08-01T00:00:00Z')]],
+    [2, [sweepClaim(2, 102, 'young-worker · x', '22222222-2222-4222-8222-222222222222', '2026-09-20T00:00:00Z')]],
+    [3, [sweepClaim(3, 103, 'mid-worker · x', '33333333-3333-4333-8333-333333333333', '2026-09-10T00:00:00Z')]],
+  ]) });
+  await run(['sweep', '--json', '--repo', REPO], deps);
+  assert.deepEqual(JSON.parse(stdout.text()).releasedClaims.map((c) => c.number), [2, 3, 1]);
 });
 
 test('sweep reports an unreadable issue as incomplete and rejects positional arguments', async () => {

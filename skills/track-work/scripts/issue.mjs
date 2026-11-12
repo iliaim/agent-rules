@@ -4043,7 +4043,7 @@ function cmdReady(args, flags, deps) {
 
 // Clears what the queue accumulates by itself: releases stale claims (no comment past staleClaimDays and
 // no recent branch commits) with a handoff under the claim's own token and identity, and lists open parents
-// whose children are all closed with the one command that closes each. Write-free by default: only --apply
+// whose children are all closed with the one command that closes each, but only those the close evidence gate would pass. Write-free by default: only --apply
 // writes. Parent closing is left to `close`, which keeps its evidence checks.
 async function cmdSweep(args, flags, deps) {
   if (args.length) {
@@ -4065,6 +4065,7 @@ async function cmdSweep(args, flags, deps) {
   const dryRun = !flags.apply;
   const releasedClaims = [];
   let releaseFailed = false;
+  claimedButQuiet.sort((a, b) => a.ageDays - b.ageDays || a.number - b.number); // youngest first: the ones most likely still live
   for (const claim of claimedButQuiet) {
     const entry = { number: claim.number, identity: claim.identity, ageDays: claim.ageDays, released: false };
     if (!dryRun) {
@@ -4113,9 +4114,14 @@ async function cmdSweep(args, flags, deps) {
       if (!subs.ok) { parentsKnown = false; continue; }
       if (!subs.value.length || subs.value.some((child) => child.state !== 'closed')) continue;
       const children = subs.value.map((child) => child.number);
+      const doneText = `All ${children.length} child issues closed: ${children.map((n) => `#${n}`).join(' ')}`;
+      // The close gate's own verdict, run read-only: a parent whose criteria lack verified evidence is not finished.
+      const gate = await run(['close', String(issue.number), '--done', doneText, '--dry-run', '--repo', repo],
+        { ...deps, stdout: { write() {} }, stderr: { write() {} } });
+      if (gate !== EXIT_CODES.OK) continue;
       finishedParents.push({
         number: issue.number, title: issue.title, children,
-        command: shJoin(['issue.mjs', 'close', issue.number, '--done', `All ${children.length} child issues closed: ${children.map((n) => `#${n}`).join(' ')}`, '--repo', repo]),
+        command: shJoin(['issue.mjs', 'close', issue.number, '--done', doneText, '--repo', repo]),
       });
     }
   } catch { parentsKnown = false; }
@@ -4662,7 +4668,7 @@ function printHelp(deps) {
     '  lease <N> --json [--repo O/R] (read-only active claimant identity/token)',
     '  claims [--json] [--within-hours N] [--repo O/R] (read-only list of every active claim: issue, identity, claimed-at, last activity, age, live/idle/stale; 1 search + 1 comments call per issue with a claim comment; --within-hours N lists only issues updated in the last N hours)',
     '  ready [--limit N] [--json] [--repo O/R] (read-only: issues you can start now, P0 then P1 then oldest; `claim` stays the gate)',
-    '  sweep [--apply] [--json] [--repo O/R] (read-only unless --apply, which releases stale claims with a handoff; lists finished parents with the command that closes each)',
+    '  sweep [--apply] [--json] [--repo O/R] (read-only unless --apply, which releases stale claims with a handoff; lists parents the close gate would pass, with the command)',
     '  eligible <N> --json [--as "<identity>"] [--owner-file F] [--repo O/R] (read-only issue and lease admission snapshot)',
     '  owner <N> --owner NAME --next ACTION --acknowledged RECEIPT [--dry-run] [--repo O/R] (durable delivery owner)',
     '  log <N> <finding|handoff|verified|blocked> ["<text>"] [--text-file F|-] [--blocker-key K] [--claim-token T] [--dry-run] [--repo O/R]',
