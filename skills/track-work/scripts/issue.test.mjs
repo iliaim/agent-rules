@@ -13,7 +13,7 @@ import { join, dirname, basename } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { run, runProcess, resolveGhBin, EXIT_CODES, activeClaimStatus, parseDeliveryOwner, normalizeLogContent } from './issue.mjs';
+import { run, runProcess, resolveGhBin, EXIT_CODES, activeClaimStatus, parseDeliveryOwner, normalizeLogContent, uncheckedTaskItems } from './issue.mjs';
 
 const REPO = 'acme/widgets';
 const ORG_REPO = 'fightcard-org/widgets';
@@ -1792,7 +1792,7 @@ test('close --done --dry-run refuses an issue with unticked task-list items outs
   const text = stdout.text();
   assert.match(text, /4 unticked task-list item\(s\): "recap task type"; "event-update task type"; "owner live step" \(\+1 more\)/);
   assert.doesNotMatch(text, /step one landed/);
-  assert.match(text, /tick each finished item/);
+  assert.match(text, /tick each item that is done/);
   assert.match(text, /sub-issue/);
   assert.match(text, /dropped/);
   assert.match(text, /--not-planned/);
@@ -1807,6 +1807,44 @@ test('close --done: ticked items, items in code or comments, and acceptance-crit
   });
   assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
+});
+
+test('uncheckedTaskItems follows CommonMark fences, CRLF bodies, comments and the sections other gates own', () => {
+  // A fence closes only on the same character, at least the opener's length, and no info string.
+  assert.deepEqual(uncheckedTaskItems('````md\n```\n- [ ] inside\n```\n````\n- [ ] real\n'), ['real']);
+  assert.deepEqual(uncheckedTaskItems('```js\n- [ ] a\n```js\n- [ ] b\n```\n- [ ] c\n'), ['c']);
+  assert.deepEqual(uncheckedTaskItems('~~~\n```\n- [ ] x\n~~~\n- [ ] y\n'), ['y']);
+  // Browser-edited bodies use CRLF.
+  assert.deepEqual(uncheckedTaskItems('- [ ] a\r\n- [x] b\r\n'), ['a']);
+  // A comment marker inside a fence is example text, not a comment that hides what follows.
+  assert.deepEqual(uncheckedTaskItems('```\n<!--\n```\n- [ ] real\n'), ['real']);
+  assert.deepEqual(uncheckedTaskItems('<!--\n- [ ] hidden\n-->\n- [ ] shown <!-- note --> here\n'), ['shown  here']);
+  // Acceptance and Success criteria boxes are proven by evidence, --success or --deferred-to, never by ticking.
+  assert.deepEqual(uncheckedTaskItems('## Success criteria\n- [ ] p95 under 2s\n## Acceptance criteria\n- [ ] AC1: x\n## Steps\n- [ ] s\n'), ['s']);
+  // An untouched template placeholder line is not work.
+  assert.deepEqual(uncheckedTaskItems('## Steps\n- [ ] 1. <optional when obvious; required when order matters; tick each step when it lands>\n'), []);
+  assert.deepEqual(uncheckedTaskItems('## Steps\n- [ ] update /fights/<slug>/ page\n'), ['update /fights/<slug>/ page']);
+});
+
+test('close --done refuses a CRLF body with an unticked item, and its fix names only what the helper checks', async () => {
+  const { deps, stdout } = closeDeps({ issueBody: '## Build order\r\n- [ ] wire the runner\r\n- [x] done step\r\n', issueTitle: 'Epic: agent runner', comments: [] });
+  assert.equal(await run(['close', '7', '--done', 'children closed', '--dry-run', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /1 unticked task-list item\(s\): "wire the runner"/);
+  assert.doesNotMatch(stdout.text(), /evidence/);
+});
+
+test('close --done --deferred-to still transfers unticked Success criteria boxes to a Verify issue', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: '## Success criteria\n- [ ] The odds page loads correctly.\n',
+    comments: [],
+    deferredIssue: {
+      number: 99,
+      state: 'open',
+      title: 'Verify: post-deploy success check',
+      body: '## What to confirm\nSuccess criteria for #7: odds page loads correctly\n\n## Check when\n2026-10-01\n\n## How to check\nOpen https://example.com/deployed-page and record pass, fail or inconclusive.\n',
+    },
+  });
+  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
 });
 
 test('close --done: a failed-sounding observation warns but does not block closure', async () => {

@@ -51,10 +51,11 @@ a status-zero API response alone is not proof.
   but the helper has no exception flag: that record is not verified evidence and does not bypass
   its closure gate.
 - `close --done` also refuses while the body has an unticked `- [ ]` item outside `Acceptance criteria`
-  (fenced code and HTML comments aside), naming the items. Tick each finished one (`- [x]`, with its
-  evidence), move remaining work to a sub-issue and tick the line with its link, or tick a dropped one as
-  `- [x] ~~item~~ dropped — <why>`; the edited body is the record. Children all closed does not finish a
-  parent whose own checklist is still open.
+  and `Success criteria` (their own gates above apply), naming the items; fenced code, HTML comments
+  and untouched template placeholder lines do not count. Tick each item that is done (`- [x]`; the
+  helper checks only the tick), move remaining work to a sub-issue and tick the line with its link, or
+  tick a dropped one as `- [x] ~~item~~ dropped — <why>`; the edited body is the record. Children all
+  closed does not finish a parent whose own checklist is still open.
 - `close N --done "<implementation result>" --deferred-to M` transfers missing AC proof and/or success
   observation to a valid open `Verify:` child in the same repository. The child must identify this
   parent canonically and name the exact obligation, target/version, recognizable check trigger,

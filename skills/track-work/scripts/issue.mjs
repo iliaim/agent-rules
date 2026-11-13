@@ -1187,26 +1187,49 @@ function parseAcceptanceCriteria(body) {
   return { numbers: set, malformed };
 }
 
-// Unticked task-list items (`- [ ] ...`) anywhere in the body except the Acceptance criteria section,
-// whose boxes stay unticked and are proven by `Log · verified` evidence instead. Fenced code and HTML
-// comments are not work. An epic that lists its build order as checkboxes is not finished while one is open.
-function uncheckedTaskItems(body) {
+// Unticked task-list items (`- [ ] ...`) anywhere in the body except the sections other gates own:
+// Acceptance criteria (proven by `Log · verified` evidence) and Success criteria (proven by --success or
+// transferred with --deferred-to). Fenced code (CommonMark: a fence closes only on the same character, at
+// least the opener's length, and no info string), HTML comments and untouched template placeholder lines
+// (`- [ ] 1. <...>`) are not work. An epic listing its build order as checkboxes is not finished while one is open.
+const GATED_CHECKLIST_SECTIONS = new Set(['Acceptance criteria', 'Success criteria']);
+export function uncheckedTaskItems(body) {
   const items = [];
   let section = null;
   let fence = null;
-  for (const line of String(body || '').replace(/<!--[\s\S]*?-->/g, '').split('\n')) {
-    const fenceMark = line.match(/^\s*(`{3,}|~{3,})/);
-    if (fenceMark) {
-      if (fence === null) fence = fenceMark[1][0];
-      else if (fenceMark[1][0] === fence) fence = null;
+  let inComment = false;
+  for (const rawLine of String(body || '').split(/\r?\n/)) {
+    if (fence) {
+      const close = rawLine.match(/^\s*(`{3,}|~{3,})\s*$/);
+      if (close && close[1][0] === fence.char && close[1].length >= fence.length) fence = null;
       continue;
     }
-    if (fence !== null) continue;
+    let line = rawLine;
+    if (inComment) {
+      const end = line.indexOf('-->');
+      if (end < 0) continue;
+      line = line.slice(end + 3);
+      inComment = false;
+    }
+    line = line.replace(/<!--[\s\S]*?-->/g, '');
+    const openComment = line.indexOf('<!--');
+    if (openComment >= 0) {
+      line = line.slice(0, openComment);
+      inComment = true;
+    }
+    const open = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+    if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
+      fence = { char: open[1][0], length: open[1].length };
+      continue;
+    }
     const heading = line.match(/^##\s+(.+?)\s*$/);
     if (heading) { section = heading[1].trim(); continue; }
-    if (section === 'Acceptance criteria') continue;
+    if (GATED_CHECKLIST_SECTIONS.has(section)) continue;
     const item = line.match(/^\s*(?:[-*+]|\d+[.)])\s+\[ \]\s+(\S.*)$/);
-    if (item) items.push(item[1].replace(/\p{Cc}/gu, ' ').trim());
+    if (!item) continue;
+    const text = item[1].replace(/\p{Cc}/gu, ' ').trim();
+    if (/^(?:\d+[.)]\s*)?<[^<>]{3,}>\.?$/.test(text)) continue;
+    items.push(text);
   }
   return items;
 }
@@ -3242,7 +3265,7 @@ function cmdClose(args, flags, deps) {
       print(deps.stdout, msg(
         `the issue body has ${uncheckedTaskItemsSummary(openItems)}`,
         'closing as done would leave listed work open with no record of what happened to it',
-        'tick each finished item (`- [x]`, with its evidence), move remaining work to a sub-issue and tick the line with its link, or tick a dropped item as `- [x] ~~item~~ dropped — <why>`; or close with --not-planned --why'
+        'tick each item that is done (`- [x]`), move remaining work to a sub-issue and tick the line with its link, or tick a dropped item as `- [x] ~~item~~ dropped — <why>`; or close with --not-planned --why'
       ));
       return EXIT_CODES.INCOMPLETE;
     }
