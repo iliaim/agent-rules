@@ -1187,6 +1187,35 @@ function parseAcceptanceCriteria(body) {
   return { numbers: set, malformed };
 }
 
+// Unticked task-list items (`- [ ] ...`) anywhere in the body except the Acceptance criteria section,
+// whose boxes stay unticked and are proven by `Log · verified` evidence instead. Fenced code and HTML
+// comments are not work. An epic that lists its build order as checkboxes is not finished while one is open.
+function uncheckedTaskItems(body) {
+  const items = [];
+  let section = null;
+  let fence = null;
+  for (const line of String(body || '').replace(/<!--[\s\S]*?-->/g, '').split('\n')) {
+    const fenceMark = line.match(/^\s*(`{3,}|~{3,})/);
+    if (fenceMark) {
+      if (fence === null) fence = fenceMark[1][0];
+      else if (fenceMark[1][0] === fence) fence = null;
+      continue;
+    }
+    if (fence !== null) continue;
+    const heading = line.match(/^##\s+(.+?)\s*$/);
+    if (heading) { section = heading[1].trim(); continue; }
+    if (section === 'Acceptance criteria') continue;
+    const item = line.match(/^\s*(?:[-*+]|\d+[.)])\s+\[ \]\s+(\S.*)$/);
+    if (item) items.push(item[1].replace(/\p{Cc}/gu, ' ').trim());
+  }
+  return items;
+}
+
+function uncheckedTaskItemsSummary(items) {
+  const shown = items.slice(0, 3).map((item) => `"${item.length > 80 ? `${item.slice(0, 77)}...` : item}"`).join('; ');
+  return `${items.length} unticked task-list item(s): ${shown}${items.length > 3 ? ` (+${items.length - 3} more)` : ''}`;
+}
+
 function parseAcceptanceDecisions(body, requiredACs) {
   const content = parseSections(body)['Acceptance decisions'];
   const decisions = new Map();
@@ -3208,6 +3237,15 @@ function cmdClose(args, flags, deps) {
       ));
       return EXIT_CODES.INCOMPLETE;
     }
+    const openItems = uncheckedTaskItems(issue.body || '');
+    if (openItems.length) {
+      print(deps.stdout, msg(
+        `the issue body has ${uncheckedTaskItemsSummary(openItems)}`,
+        'closing as done would leave listed work open with no record of what happened to it',
+        'tick each finished item (`- [x]`, with its evidence), move remaining work to a sub-issue and tick the line with its link, or tick a dropped item as `- [x] ~~item~~ dropped — <why>`; or close with --not-planned --why'
+      ));
+      return EXIT_CODES.INCOMPLETE;
+    }
 
     const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate'];
     const commentsResult = deps.gh(commentsArgs);
@@ -4098,6 +4136,7 @@ async function cmdSweep(args, flags, deps) {
   }
 
   const finishedParents = [];
+  const parentsWithOpenItems = [];
   let parentsKnown = true;
   try {
     const openResult = await deps.ghAsync(issueSearchArgs(repo, 'open'));
@@ -4114,6 +4153,13 @@ async function cmdSweep(args, flags, deps) {
       if (!subs.ok) { parentsKnown = false; continue; }
       if (!subs.value.length || subs.value.some((child) => child.state !== 'closed')) continue;
       const children = subs.value.map((child) => child.number);
+      // Children closed is not the parent finished: its own unticked checklist work keeps it off the list.
+      // The close gate below refuses it too; reading the listed body here also gives the count to report.
+      const openItems = uncheckedTaskItems(issue.body);
+      if (openItems.length) {
+        parentsWithOpenItems.push({ number: issue.number, title: issue.title, children, openItems: openItems.length });
+        continue;
+      }
       const doneText = `All ${children.length} child issues closed: ${children.map((n) => `#${n}`).join(' ')}`;
       // The close gate's own verdict, run read-only: a parent whose criteria lack verified evidence is not finished.
       let gateText = '';
@@ -4131,13 +4177,14 @@ async function cmdSweep(args, flags, deps) {
   } catch { parentsKnown = false; }
 
   const complete = failedCandidates.length === 0 && examined === candidates.length && parentsKnown && !releaseFailed;
-  const data = { dryRun, releasedClaims, finishedParents, failedCandidates, coverage: { eligible: candidates.length, examined, callsUsed, complete }, complete };
+  const data = { dryRun, releasedClaims, finishedParents, parentsWithOpenItems, failedCandidates, coverage: { eligible: candidates.length, examined, callsUsed, complete }, complete };
   if (flags.json) {
     print(deps.stdout, JSON.stringify(data, null, 2));
   } else {
     print(deps.stdout, `${dryRun ? 'Would release' : 'Released'} ${releasedClaims.length} stale claim(s); ${finishedParents.length} parent(s) with every child closed.`);
     for (const c of releasedClaims) print(deps.stdout, `#${c.number} ${c.identity} (${c.ageDays}d)${c.released ? ' released' : c.skipped ? ` skipped: ${c.skipped}` : c.code ? ` release failed (exit ${c.code})` : ''}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
     for (const p of finishedParents) print(deps.stdout, `#${p.number} all ${p.children.length} children closed — ${p.command}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
+    for (const p of parentsWithOpenItems) print(deps.stdout, `#${p.number} all ${p.children.length} children closed but ${p.openItems} unticked task-list item(s) in its body — not finished; tick, move to sub-issues or mark dropped`);
     if (!complete) print(deps.stdout, `Incomplete: ${failedCandidates.length} claim read(s) failed${parentsKnown ? '' : ', parent list unreadable'}${releaseFailed ? ', a release failed' : ''}.`);
   }
   return complete ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
