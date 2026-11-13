@@ -1190,8 +1190,9 @@ function parseAcceptanceCriteria(body) {
 // Unticked task-list items (`- [ ] ...`) anywhere in the body except the sections other gates own:
 // Acceptance criteria (proven by `Log · verified` evidence) and Success criteria (proven by --success or
 // transferred with --deferred-to). Fenced code (CommonMark: a fence closes only on the same character, at
-// least the opener's length, and no info string), HTML comments and untouched template placeholder lines
-// (`- [ ] 1. <...>`) are not work. An epic listing its build order as checkboxes is not finished while one is open.
+// least the opener's length, and no info string), HTML comments (multi-line only from a line starting `<!--`)
+// and untouched template placeholder lines (`- [ ] 1. <...>`) are not work. An epic listing its build order
+// as checkboxes is not finished while one is open.
 const GATED_CHECKLIST_SECTIONS = new Set(['Acceptance criteria', 'Success criteria']);
 export function uncheckedTaskItems(body) {
   const items = [];
@@ -1212,10 +1213,11 @@ export function uncheckedTaskItems(body) {
       inComment = false;
     }
     line = line.replace(/<!--[\s\S]*?-->/g, '');
-    const openComment = line.indexOf('<!--');
-    if (openComment >= 0) {
-      line = line.slice(0, openComment);
+    // Only a line that starts with `<!--` opens a multi-line comment (CommonMark HTML block); an unclosed
+    // `<!--` mid-line, such as one in inline code, renders as text and hides nothing.
+    if (/^ {0,3}<!--/.test(line)) {
       inComment = true;
+      continue;
     }
     const open = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
     if (open && !(open[1][0] === '`' && open[2].includes('`'))) {

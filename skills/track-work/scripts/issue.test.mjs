@@ -1819,8 +1819,13 @@ test('uncheckedTaskItems follows CommonMark fences, CRLF bodies, comments and th
   // A comment marker inside a fence is example text, not a comment that hides what follows.
   assert.deepEqual(uncheckedTaskItems('```\n<!--\n```\n- [ ] real\n'), ['real']);
   assert.deepEqual(uncheckedTaskItems('<!--\n- [ ] hidden\n-->\n- [ ] shown <!-- note --> here\n'), ['shown  here']);
+  // A mid-line `<!--` with no `-->` (here inside inline code) is literal text on GitHub; only a line that
+  // starts with `<!--` opens a multi-line comment (CommonMark HTML block).
+  assert.deepEqual(uncheckedTaskItems('## Steps\n- [x] documented the `<!--` marker rule\n- [ ] ship the migration\n'), ['ship the migration']);
+  assert.deepEqual(uncheckedTaskItems('   <!-- note\n- [ ] hidden\n-->\n- [ ] shown\n'), ['shown']);
   // Acceptance and Success criteria boxes are proven by evidence, --success or --deferred-to, never by ticking.
   assert.deepEqual(uncheckedTaskItems('## Success criteria\n- [ ] p95 under 2s\n## Acceptance criteria\n- [ ] AC1: x\n## Steps\n- [ ] s\n'), ['s']);
+  assert.deepEqual(uncheckedTaskItems('## Success criteria\r\n- [ ] x\r\n## Steps\r\n- [ ] s\r\n'), ['s']);
   // An untouched template placeholder line is not work.
   assert.deepEqual(uncheckedTaskItems('## Steps\n- [ ] 1. <optional when obvious; required when order matters; tick each step when it lands>\n'), []);
   assert.deepEqual(uncheckedTaskItems('## Steps\n- [ ] update /fights/<slug>/ page\n'), ['update /fights/<slug>/ page']);
