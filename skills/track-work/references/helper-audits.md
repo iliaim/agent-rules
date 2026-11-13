@@ -17,7 +17,8 @@ an ambiguous mutation or closure audit.
   a never-pushed branch (404) or any failed lookup holds the claim until the stale window instead, and
   `claim` then exits 4 naming the exit. `sweep` lists, youngest first, and `sweep --apply` releases (a handoff under its own token and identity), every claim past the
   stale window with no recent branch commit, and lists each open parent whose children are all closed and which `close` would
-  pass, with its command; it never closes anything. The exit for a
+  pass, with its command; a parent whose own body still has unticked `- [ ]` items is reported apart with
+  their count, not as finished. It never closes anything. The exit for a
   claimant whose session is proven stopped (proven from the host's session or worker-lifecycle record):
   read `lease N --json`, then `log N handoff "stopped; next: ...; uncommitted: ..." --as "<identity>"
   --claim-token "<token>"`, and claim normally. The helper writes the takeover note itself

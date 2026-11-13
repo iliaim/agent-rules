@@ -1785,6 +1785,30 @@ test('close --done: refuses closure when an AC lacks verified evidence', async (
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
 });
 
+test('close --done --dry-run refuses an issue with unticked task-list items outside its acceptance criteria and names them (fightcardai#17483)', async () => {
+  const body = '## Objective\nMigrate the runner.\n\n## Build order\n- [x] step one landed\n- [ ] recap task type\n- [ ] event-update task type\n1. [ ] owner live step\n- [ ] evidence migration\n';
+  const { deps, stdout } = closeDeps({ issueBody: body, issueTitle: 'Epic: agent runner', comments: [] });
+  assert.equal(await run(['close', '7', '--done', 'All 1 child issues closed: #40', '--dry-run', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  const text = stdout.text();
+  assert.match(text, /4 unticked task-list item\(s\): "recap task type"; "event-update task type"; "owner live step" \(\+1 more\)/);
+  assert.doesNotMatch(text, /step one landed/);
+  assert.match(text, /tick each finished item/);
+  assert.match(text, /sub-issue/);
+  assert.match(text, /dropped/);
+  assert.match(text, /--not-planned/);
+  assert.doesNotMatch(text, /would run/);
+});
+
+test('close --done: ticked items, items in code or comments, and acceptance-criteria boxes do not count as open work', async () => {
+  const body = CLOSE_BODY + '\n## Steps\n- [x] step one\n* [X] step two\n\n## Notes\n```\n- [ ] example inside a fence\n```\n<!-- - [ ] hidden template line -->\n';
+  const { deps, stdout } = closeDeps({
+    issueBody: body,
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
+});
+
 test('close --done: a failed-sounding observation warns but does not block closure', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: CLOSE_BODY,
@@ -7236,6 +7260,31 @@ test('sweep lists a finished parent only when it would pass the close gate: unpr
   assert.deepEqual(JSON.parse(stdout.text()).finishedParents.map((p) => p.number), [30]);
   assert.equal(posted.length, 0);
   assert.equal(deps.gh.calls.some((a) => isCmd(a, 'issue', 'close')), false);
+});
+
+test('sweep does not list a parent with unticked task-list items in its body as finished, and reports it with the open count (fightcardai#17483)', async () => {
+  const proven = '## Acceptance criteria\n- [ ] AC1: shipped\n';
+  const withOpenWork = proven + '\n## Build order\n- [x] step one\n- [ ] step two\n- [ ] step three\n';
+  const verified = (number, id) => [{ id, body: 'Log · verified: AC1 ✔ scenario passed at https://example.com/proof', created_at: '2026-09-25T12:00:00Z', html_url: `https://github.com/${REPO}/issues/${number}#issuecomment-${id}`, issue_url: `https://api.github.com/repos/${REPO}/issues/${number}`, url: `https://api.github.com/repos/${REPO}/issues/comments/${id}` }];
+  for (const searchBody of [withOpenWork, '']) { // the close gate holds it even when the search listing omits the body
+    const { deps, stdout, posted } = sweepDeps({
+      parents: [{ ...SWEEP_PARENT(30, 1, 1), body: searchBody }, { ...SWEEP_PARENT(31, 1, 1), body: proven }],
+      subIssues: new Map([[30, [{ number: 40, state: 'closed' }]], [31, [{ number: 41, state: 'closed' }]]]),
+      parentBodies: new Map([[30, { body: withOpenWork, comments: verified(30, 700) }], [31, { body: proven, comments: verified(31, 701) }]]),
+    });
+    assert.equal(await run(['sweep', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+    const data = JSON.parse(stdout.text());
+    assert.deepEqual(data.finishedParents.map((p) => p.number), [31]);
+    if (searchBody) assert.deepEqual(data.parentsWithOpenItems.map((p) => [p.number, p.openItems]), [[30, 2]]);
+    assert.equal(posted.length, 0);
+  }
+  const { deps, stdout } = sweepDeps({
+    parents: [{ ...SWEEP_PARENT(30, 1, 1), body: withOpenWork }],
+    subIssues: new Map([[30, [{ number: 40, state: 'closed' }]]]),
+    parentBodies: new Map([[30, { body: withOpenWork, comments: verified(30, 700) }]]),
+  });
+  await run(['sweep', '--repo', REPO], deps);
+  assert.match(stdout.text(), /#30 all 1 children closed but 2 unticked task-list item\(s\) in its body/);
 });
 
 test('sweep marks the parent list unreadable, not clean, when the close gate cannot read a parent', async () => {
