@@ -10,6 +10,13 @@ function claimIdentityFromBody(body) {
   return match[1].replace(/ \(took over a claim quiet since [^)]+\)$/, '');
 }
 
+// Written on every claim by helpers that read claims first-holds (iliaim/agent-rules#60). A claim carrying it never
+// replaces an active claim. Older claims lack it and keep the earlier reading, in which a later claim replaced the
+// active one: their records lean on it (a release older helpers wrote without a token was superseded by the next
+// claim), so reading them first-holds would leave long-released issues held.
+export const FIRST_HOLDS_CLAIM_LINE = 'Claim rule: first-holds';
+const FIRST_HOLDS_PATTERN = /^Claim rule: first-holds\r?$/m;
+
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 
@@ -71,6 +78,8 @@ export function isOwnClaim(active, identity, owner) {
 
 // Returns null when no unreleased lease exists.
 // A handoff or activity only applies when both the active identity and token match the claim.
+// A first-holds claim written while another claim is active never becomes active, whoever wrote it, so two sessions
+// racing for the same issue cannot both end up holding it (claim confirms against this same reading).
 export function activeClaimStatus(comments) {
   const ordered = comments
     .filter((comment) => /^(Log · claimed|Log · )/.test(comment.body || '')
@@ -88,6 +97,7 @@ export function activeClaimStatus(comments) {
   for (const { comment } of ordered) {
     const body = comment.body || '';
     if (body.startsWith('Log · claimed')) {
+      if (active && FIRST_HOLDS_PATTERN.test(body)) continue;
       const identity = claimIdentityFromBody(body);
       const token = body.match(/^Claim token: ([^\s]+)/m)?.[1]
         || `legacy:${createHash('sha256').update(`${identity}\0${comment.id || comment.html_url || comment.created_at}`).digest('hex').slice(0, 16)}`;

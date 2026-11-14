@@ -55,12 +55,24 @@ an ambiguous mutation or closure audit.
   has unticked `- [ ]` items is reported apart with their count, not as finished. It never closes anything.
 - A claim comment the helper cannot parse (for example `Log · claimed` with no identity) cannot be handed off
   by `--as`. Last resort: a maintainer edits or deletes that comment on GitHub and records why on the issue.
-- `claim` re-reads comments after posting. If that final read names a
-  different latest claimant, it exits 4; do not continue work or post another claim automatically.
-  GitHub comments do not provide compare-and-swap ownership, so this post-write read is a bounded
-  concurrency check rather than a lock: simultaneous hosts may both leave comments, but only the
-  latest observed claimant may continue. If confirmation is unavailable, ownership is unproven and
-  the helper exits 7; re-read before any retry or further work.
+- **The first unreleased claim holds.** Every claim the helper writes carries the line `Claim rule: first-holds`,
+  and such a claim written while another claim is active never becomes the active claim, for `claim` and for every
+  reader (`lease`, `eligible`, `claims`, `ready`, `report`, `sweep`). `claim` re-reads comments after posting and
+  carries on only if its own claim is the active one; otherwise it exits 4, so of two sessions racing for an
+  unclaimed issue at most one is told it holds it. After exit 4, do not continue work or post another claim
+  automatically. If confirmation is unavailable, ownership is unproven and the helper exits 7; re-read before any
+  retry or further work.
+- Claims written before that line existed read as they always did: a later one replaces the active claim. Their
+  records rely on it. Older helpers wrote releases without a token, which the next claim superseded, and
+  takeovers from before fightcardai#17685 replaced the claim on purpose.
+- **What the check cannot rule out.** GitHub comments have no compare-and-swap, so the check relies on the final
+  read listing every earlier comment, ordered by GitHub's `created_at` (comment id within the same second). If
+  GitHub serves a list that does not yet show a claim posted just before yours, or stamps a later claim with an
+  earlier time, both sessions can be told they hold the issue; the claim GitHub orders first is the holder, and
+  the other session's next `claim` exits 4. Two sessions with the same claim identity and no owner
+  record are one claimant to the helper: a session that reads the other's claim is told it already holds the issue.
+  A claim written without the first-holds line (by an older helper copy or by hand) still replaces the active one,
+  so a race involving one can still end with both sessions told they hold the issue, or neither.
 
 ## Structured closure records
 

@@ -76,3 +76,52 @@ test('claim fields are informational: they never change who owns a claim', async
   const owner = { version: 1, provider: 'codex', nativeId: 'n', host: 'mini', cwd: '/w' };
   assert.equal(isOwnClaim(withFields, 'worker-a', owner), false);
 });
+
+const FIRST_HOLDS = '\nClaim rule: first-holds';
+
+test('a first-holds claim written while another claim is active never becomes active', () => {
+  const first = { body: `Log · claimed: worker-a · widgets\nClaim token: token-a${FIRST_HOLDS}`, created_at: '2026-09-25T10:00:00Z', id: 1 };
+  const later = { body: `Log · claimed: worker-b · widgets\nClaim token: token-b${FIRST_HOLDS}`, created_at: '2026-09-25T10:00:00Z', id: 2 };
+  const status = activeClaimStatus([later, first]);
+  assert.equal(status.identity, 'worker-a · widgets', 'same second: the lower comment id is first');
+  assert.equal(status.token, 'token-a');
+  assert.equal(status.latest, first);
+
+  // Over an older, unmarked claim too, and with a CRLF body.
+  const unmarked = { body: 'Log · claimed: worker-old · widgets\nClaim token: token-old', created_at: '2026-09-25T09:00:00Z', id: 0 };
+  assert.equal(activeClaimStatus([unmarked, later]).token, 'token-old');
+  const crlf = { ...later, body: later.body.replace(/\n/g, '\r\n') };
+  assert.equal(activeClaimStatus([first, crlf]).token, 'token-a');
+
+  // The same identity writing again changes nothing either: the first token stays the one a handoff must name.
+  const again = { body: `Log · claimed: worker-a · widgets\nClaim token: token-a2${FIRST_HOLDS}`, created_at: '2026-09-25T10:05:00Z', id: 3 };
+  assert.equal(activeClaimStatus([first, again]).token, 'token-a');
+
+  // The ignored claim is not revived by the holder's handoff, and a claim written after the handoff holds.
+  const handoff = { body: 'Log · handoff: stopped; next: none; uncommitted: none\nClaim token: token-a\nClaim identity: worker-a · widgets', created_at: '2026-09-25T10:10:00Z', id: 4 };
+  assert.equal(activeClaimStatus([first, later, handoff]), null);
+  const after = { body: `Log · claimed: worker-b · widgets\nClaim token: token-b2${FIRST_HOLDS}`, created_at: '2026-09-25T10:11:00Z', id: 5 };
+  assert.equal(activeClaimStatus([first, later, handoff, after]).token, 'token-b2');
+
+  // Activity and a handoff carrying the ignored claim's token neither renew nor release the holder.
+  const foreignHandoff = { body: 'Log · handoff: stopped; next: none; uncommitted: none\nClaim token: token-b\nClaim identity: worker-b · widgets', created_at: '2026-09-25T10:20:00Z', id: 6 };
+  assert.equal(activeClaimStatus([first, later, foreignHandoff]).token, 'token-a');
+});
+
+test('claims written before the first-holds line read as before: a later one replaces the active claim', () => {
+  // Older helpers' records rely on this: a release they wrote without a token was superseded by the next claim.
+  const comments = [
+    { body: 'Log · claimed: worker-a · widgets\nClaim token: token-a', created_at: '2026-10-09T18:59:25Z', id: 1 },
+    { body: 'Log · handoff: worker-a · widgets\nHandoff: stopped after review', created_at: '2026-10-09T18:59:33Z', id: 2 },
+    { body: 'Log · claimed: worker-b · widgets\nClaim token: token-b', created_at: '2026-10-09T19:53:35Z', id: 3 },
+    { body: 'Log · handoff: stopped; next: none; uncommitted: none\nClaim token: token-b\nClaim identity: worker-b · widgets', created_at: '2026-10-09T19:53:44Z', id: 4 },
+  ];
+  assert.equal(activeClaimStatus(comments.slice(0, 3)).token, 'token-b');
+  assert.equal(activeClaimStatus(comments), null);
+  // Takeovers written by helpers from before fightcardai#17685 are unmarked and still count.
+  const takeover = [
+    comments[0],
+    { body: 'Log · claimed: worker-c · widgets (took over a claim quiet since 2026-10-09T18:59:25.000Z)\nClaim token: token-c', created_at: '2026-10-15T10:00:00Z', id: 5 },
+  ];
+  assert.equal(activeClaimStatus(takeover).identity, 'worker-c · widgets');
+});
