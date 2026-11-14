@@ -2526,7 +2526,7 @@ function cmdClaim(args, flags, deps) {
     return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
   }
   if (!isOwnClaim(winnerActive, identity, owner) || !ownClaim) {
-    print(deps.stderr, msg(`claim for #${n} lost the final ownership check`, 'another claim was recorded first and holds the issue', 'continue only after re-reading the issue and confirming ownership'));
+    print(deps.stderr, msg(`claim for #${n} lost the final ownership check`, 'another claim holds the issue', 'continue only after re-reading the issue and confirming ownership'));
     return EXIT_CODES.CLAIM_LOST;
   }
   print(deps.stdout, `Claimed #${n}: ${posted.result.stdout.trim()}`);
