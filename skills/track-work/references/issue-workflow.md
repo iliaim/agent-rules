@@ -71,8 +71,9 @@ quality gate. Replace vague terms such as "works", "correct", "fast", "current",
 what to do, what counts as pass, and where to observe it without asking the author.
 
 Write each criterion as a `- [ ] ACn: <text>` checkbox, all of them first under `## Acceptance criteria`
-with any prose after them. `close --done` reads only those lines: it refuses a bug, change or task with
-none, and any duplicate number or other checkbox form. `new` names these cases as advisory gaps while
+with any prose after them. `close --done` reads only those lines: it refuses a bug, change or task (or
+any other issue with that section, except Verify, Decide and Investigate) with none, and any duplicate
+number or other checkbox form. `new` names these cases as advisory gaps while
 filing, so fix the body then rather than at closing.
 
 Before filing or closing, consider only the risk dimensions that apply: nominal path, invalid or empty

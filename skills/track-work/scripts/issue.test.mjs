@@ -381,7 +381,41 @@ test('new: duplicate or non-dash criteria warn the way close will refuse them', 
   assert.equal(duplicate.code, EXIT_CODES.OK);
   assert.match(duplicate.out, /duplicate AC1.*close --done will refuse/);
   const star = await newTaskOutput('* [ ] AC1: the odds refresh every 30 minutes');
-  assert.match(star.out, /is not numbered: "\* \[ \] AC1: the odds refresh every 30 minutes".*close --done will refuse/);
+  assert.match(star.out, /is not in the form `- \[ \] AC<n>: <text>`: "\* \[ \] AC1: the odds refresh every 30 minutes".*close --done will refuse/);
+});
+
+test('new: a criterion with no text or the wrong spacing is named as not in the required form', async () => {
+  const empty = await newTaskOutput('- [ ] AC1:\n- [ ] AC2: the page shows the last refresh time');
+  assert.match(empty.out, /is not in the form `- \[ \] AC<n>: <text>`: "- \[ \] AC1:".*close --done will refuse/);
+  assert.doesNotMatch(empty.out, /is not numbered/);
+});
+
+test('new: a malformed criterion is named even while another criterion is still a placeholder', async () => {
+  const { out } = await newTaskOutput('- [ ] AC1: <observable result>\n* [ ] AC2: the page shows the last refresh time');
+  assert.match(out, /'Acceptance criteria' still has the template placeholder/);
+  assert.match(out, /"\* \[ \] AC2: the page shows the last refresh time".*close --done will refuse/);
+});
+
+test('new: a CRLF body reads criteria the way close does', async () => {
+  const good = await newTaskOutput('- [ ] AC1: the odds refresh every 30 minutes\r\n- [ ] AC2: the page shows the last refresh time'.replace(/\n/g, '\r\n'));
+  assert.doesNotMatch(good.out, /close --done will refuse/);
+  const prose = await newTaskOutput('The odds refresh every 30 minutes.\r\nThe page shows the time.');
+  assert.match(prose.out, /no numbered acceptance criteria.*close --done will refuse/);
+});
+
+test('new: a repo template that does not require criteria still hears that close will refuse a task without them', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
+  });
+  const templateDir = join(repoDir, '.github', 'ISSUE_TEMPLATE');
+  fs.mkdirSync(templateDir, { recursive: true });
+  fs.writeFileSync(join(templateDir, 'task.md'), '---\nname: Task\nrequired: ["Objective"]\n---\n\n## Objective\n<fill this in>\n');
+  for (const body of ['## Objective\nMake the odds refresh.\n', '## Objective\nMake the odds refresh.\n\n## Acceptance criteria\n<TBD later>\n']) {
+    const bodyPath = writeFixture(repoDir, 'body.md', body);
+    assert.equal(await run(['new', 'task', 'Custom task', '--repo', REPO, '--body-file', bodyPath], deps), EXIT_CODES.OK);
+  }
+  const warnings = stdout.text().match(/no numbered acceptance criteria.*close --done will refuse/g) || [];
+  assert.equal(warnings.length, 2);
 });
 
 test('new: well-formed criteria, and kinds close does not hold to criteria, get no criteria warning', async () => {
@@ -1651,6 +1685,28 @@ test('log: a verified line with two criteria warns that only the first counts', 
   assert.equal(await run(['log', '5', 'verified', text, '--repo', REPO], deps), EXIT_CODES.OK);
   assert.match(stdout.text(), /names 2 criteria on one line; only AC1 counts as proof/);
   assert.match(stdout.text(), /one `ACn ✔ [^`]*` per line/);
+});
+
+test('log: a line naming several criteria with one marker warns which one counts', async () => {
+  for (const [text, counted] of [
+    ['AC1, AC2 ✔ refresh and page checked https://github.com/acme/widgets/actions/runs/1', '2'],
+    ['AC1 ✔ refresh checked, same run covers AC2 https://github.com/acme/widgets/actions/runs/1', '1'],
+  ]) {
+    const { deps, stdout } = makeDeps({ gh: routerGh([emptyComments, [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]) });
+    assert.equal(await run(['log', '5', 'verified', text, '--repo', REPO], deps), EXIT_CODES.OK);
+    assert.match(stdout.text(), new RegExp(`names 2 criteria on one line; only AC${counted} counts as proof`));
+  }
+});
+
+test('log: lowercase criteria on one line are posted without crashing', async () => {
+  let posted = null;
+  const { deps } = makeDeps({ gh: routerGh([emptyComments, [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+    posted = a[a.indexOf('--body') + 1];
+    return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
+  }]]) });
+  const text = 'ac1 ✔ page checked https://x.example/1 ac2 ✔ page checked https://x.example/2';
+  assert.equal(await run(['log', '5', 'verified', text, '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.ok(posted, 'the comment is still posted');
 });
 
 test('log: one criterion per line gets no two-criteria warning', async () => {

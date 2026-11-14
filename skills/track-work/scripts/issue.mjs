@@ -1067,18 +1067,21 @@ function lintBody(kind, required, bodyText, flags) {
   const closeRefuses = 'close --done will refuse it';
   const kindDef = KINDS[kind];
   const { numbers: acNumbers, malformed: acMalformed } = parseAcceptanceCriteria(bodyText);
-  const placeholderCriteria = isEmptyOrPlaceholder(sections['Acceptance criteria']);
-  for (const line of placeholderCriteria ? [] : acMalformed) {
+  // A missing or placeholder section already has its own gap above when the template requires it.
+  const placeholderGapShown = required.includes('Acceptance criteria') && isEmptyOrPlaceholder(sections['Acceptance criteria']);
+  for (const line of acMalformed) {
     const duplicate = /^duplicate AC\d+$/.test(line);
     gaps.push({
       what: duplicate
         ? `${line} in the acceptance criteria: ${closeRefuses}`
-        : `an acceptance-criteria line is not numbered: "${line}" — ${closeRefuses}`,
+        : /AC\d+/.test(line)
+          ? `an acceptance-criteria line is not in the form \`- [ ] AC<n>: <text>\`: "${line}" — ${closeRefuses}`
+          : `an acceptance-criteria line is not numbered: "${line}" — ${closeRefuses}`,
       fix: duplicate ? 'give each criterion its own number' : 'use the form `- [ ] AC<n>: <text>`',
       example: '- [ ] AC1: the fix stops the crash on reload',
     });
   }
-  if (!placeholderCriteria && !acNumbers.size && !acMalformed.length
+  if (!placeholderGapShown && !acNumbers.size && !acMalformed.length
     && expectsAcceptanceCriteria(kindDef.titlePrefix, kindDef.labels, sections)) {
     gaps.push({
       what: `no numbered acceptance criteria: ${closeRefuses} (it reads only \`- [ ] ACn:\` checkboxes that start the 'Acceptance criteria' section)`,
@@ -2542,11 +2545,11 @@ function lintLogText(event, text) {
     }
   } else if (event === 'verified') {
     for (const line of text.split('\n')) {
-      // extractVerifiedEvidence reads one criterion per line: the first pass marker, else the first gap marker.
-      const marked = [...new Set([...line.matchAll(/AC(\d+)\s*(?:✔|partly|✘)/gi)].map((match) => match[1]))];
-      if (marked.length > 1) {
-        const counted = (line.match(/AC(\d+)\s*✔/) || line.match(/AC(\d+)\s*(?:partly|✘)/i))[1];
-        warnings.push(msg(`"${line.trim()}" names ${marked.length} criteria on one line; only AC${counted} counts as proof`,
+      // extractVerifiedEvidence credits one criterion per line: the first pass marker, else the first gap marker.
+      const counted = (line.match(/AC(\d+)\s*✔/) || line.match(/AC(\d+)\s*(?:partly|✘)/i))?.[1];
+      const named = new Set([...line.matchAll(/AC(\d+)/gi)].map((match) => match[1]));
+      if (counted && named.size > 1) {
+        warnings.push(msg(`"${line.trim()}" names ${named.size} criteria on one line; only AC${counted} counts as proof`,
           'close reads one criterion per line, so the others stay unproven',
           'put one `ACn ✔ scenario/result/context <url>` per line, repeating the URL if one proof covers several'));
       }
