@@ -1709,6 +1709,13 @@ test('log: lowercase criteria on one line are posted without crashing', async ()
   assert.ok(posted, 'the comment is still posted');
 });
 
+test('log: a commit link whose SHA contains ac and digits is not a second criterion', async () => {
+  const { deps, stdout } = makeDeps({ gh: routerGh([emptyComments, [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]) });
+  const text = 'AC1 ✔ refresh page checked https://github.com/acme/widgets/commit/9fac12d';
+  assert.equal(await run(['log', '5', 'verified', text, '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.doesNotMatch(stdout.text(), /criteria on one line/);
+});
+
 test('log: one criterion per line gets no two-criteria warning', async () => {
   const { deps, stdout } = makeDeps({ gh: routerGh([emptyComments, [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]) });
   const text = 'AC1 ✔ refresh test passed https://github.com/acme/widgets/actions/runs/1\nAC2 ✔ page check observed https://github.com/acme/widgets/actions/runs/2';

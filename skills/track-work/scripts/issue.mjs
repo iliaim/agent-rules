@@ -2547,7 +2547,8 @@ function lintLogText(event, text) {
     for (const line of text.split('\n')) {
       // extractVerifiedEvidence credits one criterion per line: the first pass marker, else the first gap marker.
       const counted = (line.match(/AC(\d+)\s*✔/) || line.match(/AC(\d+)\s*(?:partly|✘)/i))?.[1];
-      const named = new Set([...line.matchAll(/AC(\d+)/gi)].map((match) => match[1]));
+      // Links are left out: a commit SHA such as 9fac12d must not read as a second criterion.
+      const named = new Set([...line.replace(/https?:\/\/\S+/g, ' ').matchAll(/\bAC(\d+)\b/gi)].map((match) => match[1]));
       if (counted && named.size > 1) {
         warnings.push(msg(`"${line.trim()}" names ${named.size} criteria on one line; only AC${counted} counts as proof`,
           'close reads one criterion per line, so the others stay unproven',
