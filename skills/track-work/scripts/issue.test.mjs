@@ -1082,9 +1082,11 @@ test('claim: a token-bearing claim still parses as the active identity', async (
 test('claim: a late handoff from a prior claim cannot release the newer claimant', async () => {
   const oldToken = '11111111-1111-4111-8111-111111111111';
   const currentToken = '22222222-2222-4222-8222-222222222222';
+  // The newer claimant took over under a helper from before fightcardai#17685 (the only way a claim replaced an
+  // active one); a claim written over an active claim without that takeover never becomes active.
   const comments = [
     { body: `Log · claimed: old-worker · widgets\nClaim token: ${oldToken}`, created_at: '2026-09-25T10:00:00Z' },
-    { body: `Log · claimed: current-worker · widgets\nClaim token: ${currentToken}`, created_at: '2026-09-25T11:00:00Z' },
+    { body: `Log · claimed: current-worker · widgets (took over a claim quiet since 2026-09-25T10:00:00.000Z)\nClaim token: ${currentToken}`, created_at: '2026-09-25T11:00:00Z' },
     { body: `Log · handoff: old worker stopped\nClaim token: ${oldToken}\nClaim identity: old-worker · widgets`, created_at: '2026-09-25T11:30:00Z' },
   ];
   const { deps } = claimDeps({ comments });
@@ -1096,6 +1098,83 @@ test('claim: a late handoff from a prior claim cannot release the newer claimant
   };
   assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'third-worker · widgets'], deps), EXIT_CODES.CLAIM_LOST);
   assert.equal(writes, 0);
+});
+
+// Two sessions claiming the same unclaimed issue. Each session reads the comments, posts its claim, then re-reads
+// to confirm. `order` interleaves those six steps; each session's reads answer with exactly the comments posted
+// before that step, so the run replays the interleaving even though the two commands execute one after the other.
+// A session whose comment is not known yet (it runs second) appears to the first with a stand-in token: the first
+// session's decision depends only on whether the winning claim carries its own token.
+async function runClaimRace(order) {
+  // A session posts only if its first read showed no claim (any visible claim is active: nothing is handed off).
+  const posts = [];
+  const sawClaim = {};
+  for (const step of order) {
+    if (step.endsWith('.read')) sawClaim[step[0]] = posts.length > 0;
+    if (step.endsWith('.post') && !sawClaim[step[0]]) posts.push(step[0]);
+  }
+  const bodies = { A: null, B: null };
+  const visibleBefore = (stepIndex) => posts
+    .filter((name) => order.indexOf(`${name}.post`) < stepIndex)
+    .map((name) => ({
+      id: 1000 + posts.indexOf(name),
+      // Same second for both: GitHub timestamps have one-second resolution, so the comment id breaks the tie.
+      created_at: '2026-09-25T12:00:01Z',
+      html_url: `https://github.com/${REPO}/issues/5#issuecomment-${1000 + posts.indexOf(name)}`,
+      body: bodies[name] || `Log · claimed: worker-${name.toLowerCase()} · widgets\nClaim token: stand-in-${name}`,
+    }));
+  const session = (name) => {
+    let commentReads = 0;
+    const ctx = makeDeps({
+      git: claimGitMock(),
+      gh: routerGh([
+        [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [] })],
+        [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5/dependencies/blocked_by`, okJson([])],
+        [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => {
+          commentReads += 1;
+          return okJson(visibleBefore(order.indexOf(`${name}.${commentReads === 1 ? 'read' : 'confirm'}`)));
+        }],
+        [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+          bodies[name] = a[a.indexOf('--body') + 1];
+          return { status: 0, stdout: `https://github.com/${REPO}/issues/5#issuecomment-${1000 + posts.indexOf(name)}\n`, stderr: '' };
+        }],
+      ]),
+    });
+    return ctx;
+  };
+  const a = session('A');
+  const b = session('B');
+  const codeA = await run(['claim', '5', '--repo', REPO, '--as', 'worker-a · widgets'], a.deps);
+  const codeB = await run(['claim', '5', '--repo', REPO, '--as', 'worker-b · widgets'], b.deps);
+  return { codeA, codeB, final: activeClaimStatus(visibleBefore(order.length)) };
+}
+
+test('claim race: B read before A posted, A posts and confirms, then B posts and confirms; only A is told it holds the claim', async () => {
+  const { codeA, codeB, final } = await runClaimRace(['B.read', 'A.read', 'A.post', 'A.confirm', 'B.post', 'B.confirm']);
+  assert.equal(codeA, EXIT_CODES.OK);
+  assert.equal(codeB, EXIT_CODES.CLAIM_LOST);
+  assert.equal(final.identity, 'worker-a · widgets', 'every later reader still sees A as the holder');
+});
+
+test('claim race: whatever order two sessions read and write in, at most one is told it holds the claim, and it is the one every reader sees', async () => {
+  const steps = { A: ['A.read', 'A.post', 'A.confirm'], B: ['B.read', 'B.post', 'B.confirm'] };
+  const orders = [];
+  const weave = (a, b, acc) => {
+    if (!a.length && !b.length) { orders.push(acc); return; }
+    if (a.length) weave(a.slice(1), b, [...acc, a[0]]);
+    if (b.length) weave(a, b.slice(1), [...acc, b[0]]);
+  };
+  weave(steps.A, steps.B, []);
+  assert.equal(orders.length, 20);
+  for (const order of orders) {
+    const { codeA, codeB, final } = await runClaimRace(order);
+    const label = order.join(' ');
+    const winners = [['A', codeA], ['B', codeB]].filter(([, code]) => code === EXIT_CODES.OK).map(([name]) => name);
+    assert.ok(winners.length <= 1, `both told they hold the claim: ${label}`);
+    assert.equal(winners.length, 1, `nobody holds the claim: ${label}`);
+    assert.equal(final.identity, `worker-${winners[0].toLowerCase()} · widgets`, `the holder is not the active claim: ${label}`);
+    for (const code of [codeA, codeB]) assert.ok([EXIT_CODES.OK, EXIT_CODES.CLAIM_LOST].includes(code), `unexpected exit ${code}: ${label}`);
+  }
 });
 
 test('claim: distinct checkouts with the same branch and basename do not collide', async () => {

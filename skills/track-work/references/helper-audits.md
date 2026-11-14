@@ -55,12 +55,20 @@ an ambiguous mutation or closure audit.
   has unticked `- [ ]` items is reported apart with their count, not as finished. It never closes anything.
 - A claim comment the helper cannot parse (for example `Log · claimed` with no identity) cannot be handed off
   by `--as`. Last resort: a maintainer edits or deletes that comment on GitHub and records why on the issue.
-- `claim` re-reads comments after posting. If that final read names a
-  different latest claimant, it exits 4; do not continue work or post another claim automatically.
-  GitHub comments do not provide compare-and-swap ownership, so this post-write read is a bounded
-  concurrency check rather than a lock: simultaneous hosts may both leave comments, but only the
-  latest observed claimant may continue. If confirmation is unavailable, ownership is unproven and
-  the helper exits 7; re-read before any retry or further work.
+- **The first unreleased claim holds.** A claim comment written while another claim is active never becomes the
+  active claim, for `claim` and for every reader (`lease`, `eligible`, `claims`, `ready`, `report`, `sweep`). The
+  one exception is a takeover written by a helper from before fightcardai#17685 (its claim line ends `(took over a
+  claim quiet since ...)`), which still counts. `claim` re-reads comments after posting and carries on only if its
+  own claim is the active one; otherwise it exits 4, so of two sessions racing for an unclaimed issue at most one
+  is told it holds it. After exit 4, do not continue work or post another claim automatically. If confirmation is
+  unavailable, ownership is unproven and the helper exits 7; re-read before any retry or further work.
+- **What the check cannot rule out.** GitHub comments have no compare-and-swap, so the check relies on the final
+  read listing every earlier comment. If GitHub serves a list that does not yet show a claim posted just before
+  yours, both sessions can be told they hold the issue; the next read shows the earlier claim as the holder, and
+  the later session's next `claim` exits 4. Two sessions with the same claim identity and no owner record are one
+  claimant to the helper, and both carry on. A helper copy from before this rule still treats the latest claim as
+  the holder, so a race involving one can still end with both told they hold the issue. A race that such a helper
+  settled for the later claim now reads for the earlier one; move it with a handoff, as for any claim.
 
 ## Structured closure records
 

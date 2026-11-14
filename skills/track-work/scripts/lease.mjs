@@ -1,14 +1,21 @@
 import { createHash } from 'node:crypto';
 import { posix, win32 } from 'node:path';
 
-function claimIdentityFromBody(body) {
+// Claims written by helper versions before fightcardai#17685 may carry this takeover suffix.
+const LEGACY_TAKEOVER_SUFFIX = / \(took over a claim quiet since [^)]+\)$/;
+
+function claimLine(body) {
   // Stop at the first CR or LF: a comment saved with CRLF (or a stray CR) must not yield an identity carrying a \r
   // that no `--as` value can reproduce.
-  const match = (body || '').match(/^Log · claimed: ([^\r\n]+)/);
-  if (!match) return null;
-  // Claims written by helper versions before fightcardai#17685 may carry this takeover suffix.
-  return match[1].replace(/ \(took over a claim quiet since [^)]+\)$/, '');
+  return (body || '').match(/^Log · claimed: ([^\r\n]+)/)?.[1] ?? null;
 }
+
+function claimIdentityFromBody(body) {
+  const line = claimLine(body);
+  return line === null ? null : line.replace(LEGACY_TAKEOVER_SUFFIX, '');
+}
+
+const isLegacyTakeover = (body) => LEGACY_TAKEOVER_SUFFIX.test(claimLine(body) ?? '');
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
@@ -71,6 +78,10 @@ export function isOwnClaim(active, identity, owner) {
 
 // Returns null when no unreleased lease exists.
 // A handoff or activity only applies when both the active identity and token match the claim.
+// The first unreleased claim holds: a claim comment written while another claim is active never becomes active,
+// whoever wrote it, so two sessions racing for the same issue cannot both end up holding it (claim confirms against
+// this same reading). The one exception is a takeover written by a helper from before fightcardai#17685, which
+// replaced the active claim on purpose under the rules of its time.
 export function activeClaimStatus(comments) {
   const ordered = comments
     .filter((comment) => /^(Log · claimed|Log · )/.test(comment.body || '')
@@ -88,6 +99,7 @@ export function activeClaimStatus(comments) {
   for (const { comment } of ordered) {
     const body = comment.body || '';
     if (body.startsWith('Log · claimed')) {
+      if (active && !isLegacyTakeover(body)) continue;
       const identity = claimIdentityFromBody(body);
       const token = body.match(/^Claim token: ([^\s]+)/m)?.[1]
         || `legacy:${createHash('sha256').update(`${identity}\0${comment.id || comment.html_url || comment.created_at}`).digest('hex').slice(0, 16)}`;

@@ -230,7 +230,7 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
   checkout name and checkout-path hash. `claim --as` replaces that identity with the supplied label, used exactly as given so
   `log`, handoff and `eligible` match from any checkout. The label does not prove a session or checkout, and like
   every claim it is never taken over on age: it moves only by a handoff. A handoff releases only its matching active claim
-  token, and unrelated comments do not renew activity. Before handing off, inspect the latest claim and handoff comments and
+  token, and unrelated comments do not renew activity. Before handing off, inspect the active claim (`lease N --json`) and
   have the evidence that the session recorded on the claim has ended ([Helper audits: claims](helper-audits.md#claims));
   the checkout in the default identity alone does not show it. If a claim records no session or its session
   cannot be identified, do not infer ownership from a matching session label: the claim stays held until its
