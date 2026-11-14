@@ -55,20 +55,23 @@ an ambiguous mutation or closure audit.
   has unticked `- [ ]` items is reported apart with their count, not as finished. It never closes anything.
 - A claim comment the helper cannot parse (for example `Log · claimed` with no identity) cannot be handed off
   by `--as`. Last resort: a maintainer edits or deletes that comment on GitHub and records why on the issue.
-- **The first unreleased claim holds.** A claim comment written while another claim is active never becomes the
-  active claim, for `claim` and for every reader (`lease`, `eligible`, `claims`, `ready`, `report`, `sweep`). The
-  one exception is a takeover written by a helper from before fightcardai#17685 (its claim line ends `(took over a
-  claim quiet since ...)`), which still counts. `claim` re-reads comments after posting and carries on only if its
-  own claim is the active one; otherwise it exits 4, so of two sessions racing for an unclaimed issue at most one
-  is told it holds it. After exit 4, do not continue work or post another claim automatically. If confirmation is
-  unavailable, ownership is unproven and the helper exits 7; re-read before any retry or further work.
+- **The first unreleased claim holds.** Every claim the helper writes carries the line `Claim rule: first-holds`,
+  and such a claim written while another claim is active never becomes the active claim, for `claim` and for every
+  reader (`lease`, `eligible`, `claims`, `ready`, `report`, `sweep`). `claim` re-reads comments after posting and
+  carries on only if its own claim is the active one; otherwise it exits 4, so of two sessions racing for an
+  unclaimed issue at most one is told it holds it. After exit 4, do not continue work or post another claim
+  automatically. If confirmation is unavailable, ownership is unproven and the helper exits 7; re-read before any
+  retry or further work.
+- Claims written before that line existed read as they always did: a later one replaces the active claim. Their
+  records rely on it. Older helpers wrote releases without a token, which the next claim superseded, and
+  takeovers from before fightcardai#17685 replaced the claim on purpose.
 - **What the check cannot rule out.** GitHub comments have no compare-and-swap, so the check relies on the final
   read listing every earlier comment. If GitHub serves a list that does not yet show a claim posted just before
   yours, both sessions can be told they hold the issue; the next read shows the earlier claim as the holder, and
   the later session's next `claim` exits 4. Two sessions with the same claim identity and no owner record are one
-  claimant to the helper, and both carry on. A helper copy from before this rule still treats the latest claim as
-  the holder, so a race involving one can still end with both told they hold the issue. A race that such a helper
-  settled for the later claim now reads for the earlier one; move it with a handoff, as for any claim.
+  claimant to the helper, and both carry on. A helper copy without the first-holds line still writes claims that
+  replace the active one, so a race involving one can still end with both sessions told they hold the issue, or
+  neither.
 
 ## Structured closure records
 

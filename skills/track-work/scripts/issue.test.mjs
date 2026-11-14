@@ -1082,11 +1082,9 @@ test('claim: a token-bearing claim still parses as the active identity', async (
 test('claim: a late handoff from a prior claim cannot release the newer claimant', async () => {
   const oldToken = '11111111-1111-4111-8111-111111111111';
   const currentToken = '22222222-2222-4222-8222-222222222222';
-  // The newer claimant took over under a helper from before fightcardai#17685 (the only way a claim replaced an
-  // active one); a claim written over an active claim without that takeover never becomes active.
   const comments = [
     { body: `Log · claimed: old-worker · widgets\nClaim token: ${oldToken}`, created_at: '2026-09-25T10:00:00Z' },
-    { body: `Log · claimed: current-worker · widgets (took over a claim quiet since 2026-09-25T10:00:00.000Z)\nClaim token: ${currentToken}`, created_at: '2026-09-25T11:00:00Z' },
+    { body: `Log · claimed: current-worker · widgets\nClaim token: ${currentToken}`, created_at: '2026-09-25T11:00:00Z' },
     { body: `Log · handoff: old worker stopped\nClaim token: ${oldToken}\nClaim identity: old-worker · widgets`, created_at: '2026-09-25T11:30:00Z' },
   ];
   const { deps } = claimDeps({ comments });
@@ -1121,7 +1119,7 @@ async function runClaimRace(order) {
       // Same second for both: GitHub timestamps have one-second resolution, so the comment id breaks the tie.
       created_at: '2026-09-25T12:00:01Z',
       html_url: `https://github.com/${REPO}/issues/5#issuecomment-${1000 + posts.indexOf(name)}`,
-      body: bodies[name] || `Log · claimed: worker-${name.toLowerCase()} · widgets\nClaim token: stand-in-${name}`,
+      body: bodies[name] || `Log · claimed: worker-${name.toLowerCase()} · widgets\nClaim token: stand-in-${name}\nClaim rule: first-holds`,
     }));
   const session = (name) => {
     let commentReads = 0;
@@ -1146,7 +1144,7 @@ async function runClaimRace(order) {
   const b = session('B');
   const codeA = await run(['claim', '5', '--repo', REPO, '--as', 'worker-a · widgets'], a.deps);
   const codeB = await run(['claim', '5', '--repo', REPO, '--as', 'worker-b · widgets'], b.deps);
-  return { codeA, codeB, final: activeClaimStatus(visibleBefore(order.length)) };
+  return { codeA, codeB, final: activeClaimStatus(visibleBefore(order.length)), postedBodies: posts.map((name) => bodies[name]) };
 }
 
 test('claim race: B read before A posted, A posts and confirms, then B posts and confirms; only A is told it holds the claim', async () => {
@@ -1166,15 +1164,18 @@ test('claim race: whatever order two sessions read and write in, at most one is 
   };
   weave(steps.A, steps.B, []);
   assert.equal(orders.length, 20);
+  const written = [];
   for (const order of orders) {
-    const { codeA, codeB, final } = await runClaimRace(order);
+    const { codeA, codeB, final, postedBodies } = await runClaimRace(order);
     const label = order.join(' ');
     const winners = [['A', codeA], ['B', codeB]].filter(([, code]) => code === EXIT_CODES.OK).map(([name]) => name);
     assert.ok(winners.length <= 1, `both told they hold the claim: ${label}`);
     assert.equal(winners.length, 1, `nobody holds the claim: ${label}`);
     assert.equal(final.identity, `worker-${winners[0].toLowerCase()} · widgets`, `the holder is not the active claim: ${label}`);
     for (const code of [codeA, codeB]) assert.ok([EXIT_CODES.OK, EXIT_CODES.CLAIM_LOST].includes(code), `unexpected exit ${code}: ${label}`);
+    written.push(...postedBodies);
   }
+  for (const body of written) assert.match(body, /^Claim rule: first-holds$/m, 'claim writes the first-holds line');
 });
 
 test('claim: distinct checkouts with the same branch and basename do not collide', async () => {
@@ -1549,7 +1550,7 @@ test('claim: --as sets a custom identity instead of the git branch', async () =>
   const code = await run(['claim', '5', '--as', 'agent-42', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
   // A bare label is kept verbatim so later log/handoff/eligible calls match from any checkout.
-  assert.match(postedBody, /^Log · claimed: agent-42\nClaim token: [0-9a-f-]{36}$/);
+  assert.match(postedBody, /^Log · claimed: agent-42\nClaim token: [0-9a-f-]{36}\nClaim rule: first-holds$/);
 });
 
 test('claim: --as is kept verbatim, with or without a " · " separator and with or without git', async () => {
@@ -1583,7 +1584,7 @@ test('claim: falls back to "no branch · <cwd>" when not in a git repo', async (
   };
   const code = await run(['claim', '5', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
-  assert.match(postedBody, new RegExp(`^Log · claimed: no branch · ${basename(repoDir)}\\nClaim token: [0-9a-f-]{36}$`));
+  assert.match(postedBody, new RegExp(`^Log · claimed: no branch · ${basename(repoDir)}\\nClaim token: [0-9a-f-]{36}\\nClaim rule: first-holds$`));
 });
 
 test('claim --dry-run: prints the would-be comment and never posts it', async () => {
@@ -7007,14 +7008,14 @@ test('claim: fields come from TRACK_WORK_* environment, and a flag wins over the
   assert.doesNotMatch(body, /Claim session:|Claim orchestrator:/);
 });
 
-test('claim without fields posts exactly the old body (backward compatible)', async () => {
+test('claim without fields posts exactly the claim line, its token and the first-holds line', async () => {
   const { deps } = claimDeps({ comments: [] });
   deps.env = {};
   const posted = [];
   const base = deps.gh;
   deps.gh = (args, opts) => { if (isCmd(args, 'issue', 'comment')) posted.push(args); return base(args, opts); };
   assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps), EXIT_CODES.OK);
-  assert.match(FIELD_COMMENT(posted), /^Log · claimed: feature-x · widgets\nClaim token: [0-9a-f-]{36}$/);
+  assert.match(FIELD_COMMENT(posted), /^Log · claimed: feature-x · widgets\nClaim token: [0-9a-f-]{36}\nClaim rule: first-holds$/);
 });
 
 test('claim: control characters and line separators in a field are rejected before any GitHub call', async () => {
@@ -7544,7 +7545,7 @@ test('#17685 session gone: a handoff with the claim\'s identity and token releas
   assert.equal(await run(['log', '5', 'handoff', evidence, '--as', claimant, '--claim-token', '22222222-2222-4222-8222-222222222222', '--repo', REPO], deps), EXIT_CODES.CLAIM_LOST, 'wrong token refused');
   assert.equal(await run(['log', '5', 'handoff', evidence, '--as', claimant, '--claim-token', IDLE_TOKEN, '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
   assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'third · widgets'], deps), EXIT_CODES.OK, stdout.text());
-  assert.match(posted.at(-1), /^Log · claimed: third · widgets\nClaim token: [0-9a-f-]{36}$/);
+  assert.match(posted.at(-1), /^Log · claimed: third · widgets\nClaim token: [0-9a-f-]{36}\nClaim rule: first-holds$/);
 });
 
 test('#17685 a claim comment written with CRLF line endings can still be handed off by its identity and token', async () => {

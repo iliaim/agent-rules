@@ -39,7 +39,7 @@ import * as os from 'node:os';
 import { join, dirname, basename, parse as parsePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_IDLE_LEASE_MS, evaluateIssueEligibility, evaluateLeaseAge, parseWaitRecord } from './eligibility.mjs';
-import { activeClaimStatus, CLAIM_FIELD_NAMES, isOwnClaim, validClaimOwner } from './lease.mjs';
+import { activeClaimStatus, CLAIM_FIELD_NAMES, FIRST_HOLDS_CLAIM_LINE, isOwnClaim, validClaimOwner } from './lease.mjs';
 export { activeClaimStatus, claimFieldsFromBody, claimOwnerFromBody, isOwnClaim, sameClaimOwner, validClaimOwner } from './lease.mjs';
 
 // --- Constants ---
@@ -2477,7 +2477,7 @@ function cmdClaim(args, flags, deps) {
   const active = availability.active;
 
   const claimToken = randomUUID();
-  let body = `Log · claimed: ${identity}\nClaim token: ${claimToken}`;
+  let body = `Log · claimed: ${identity}\nClaim token: ${claimToken}\n${FIRST_HOLDS_CLAIM_LINE}`;
 
   if (active) {
     if (availability.status === 'invalid-activity') {
