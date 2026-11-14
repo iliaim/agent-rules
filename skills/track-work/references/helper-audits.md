@@ -33,8 +33,9 @@ an ambiguous mutation or closure audit.
   person's first-hand statement.
 - **How a repository supplies the evidence:** its own session checker (or an orchestrator, or a person)
   decides the session has ended, then, per claim:
-  1. `lease N --json` — read `active.identity`, `active.token` and `active.owner` / `active.ownerStatus` (the
-     session to check);
+  1. `lease N --json` — read `active.identity`, `active.token`, and the session to check: `active.owner` /
+     `active.ownerStatus` (from `--owner-file`) or `active.fields.session` (the `Claim session:` label; `fields`
+     is present only when the claim has labels);
   2. `log N handoff "stopped (session gone): <session id> <observed state> per <source> at <time>; next: ...;
      uncommitted: ..." --as "<active.identity>" --claim-token "<active.token>"`.
 

@@ -7342,6 +7342,9 @@ test('#17685 a claim comment written with CRLF line endings can still be handed 
   const claimant = 'feature-y · widgets · checkout-1a2b3c4d';
   const comments = [{ body: `Log · claimed: ${claimant}\r\nClaim token: ${IDLE_TOKEN}\r\n`, created_at: '2026-09-25T11:00:00Z' }];
   assert.equal(activeClaimStatus(comments).identity, claimant);
+  for (const body of [`Log · claimed: ${claimant}\r`, `Log · claimed: ${claimant}\rstray\nClaim token: ${IDLE_TOKEN}`]) {
+    assert.equal(activeClaimStatus([{ body, created_at: '2026-09-25T11:00:00Z' }]).identity, claimant, JSON.stringify(body));
+  }
   const { deps, stdout } = claimDeps({ comments });
   assert.equal(await run(['log', '5', 'handoff', 'stopped (session gone): evidence; next: x; uncommitted: none', '--as', claimant, '--claim-token', IDLE_TOKEN, '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
 });

@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import { posix, win32 } from 'node:path';
 
 function claimIdentityFromBody(body) {
-  // [^\r\n]: a comment saved with CRLF endings must not carry a \r that no `--as` value can reproduce.
-  const match = (body || '').match(/^Log · claimed: ([^\r\n]+)(?:\r?\n|$)/);
+  // Stop at the first CR or LF: a comment saved with CRLF (or a stray CR) must not yield an identity carrying a \r
+  // that no `--as` value can reproduce.
+  const match = (body || '').match(/^Log · claimed: ([^\r\n]+)/);
   if (!match) return null;
   // Claims written by helper versions before fightcardai#17685 may carry this takeover suffix.
   return match[1].replace(/ \(took over a claim quiet since [^)]+\)$/, '');
