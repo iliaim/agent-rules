@@ -341,6 +341,58 @@ test('new: lint warns on an unnumbered acceptance-criteria checkbox', async () =
   assert.match(stdout.text(), /is not numbered: "- \[ \] fix the odds table"/);
 });
 
+// The checks `close --done` will apply to the criteria are named when the issue is filed, as advisory gaps.
+const TASK_BODY = (criteria) => `## Objective
+Make the odds table refresh on its own.
+
+## Acceptance criteria
+${criteria}
+
+## Verification
+Run \`node scripts/check-odds.mjs\` and confirm it prints real prices
+`;
+
+async function newTaskOutput(criteria, kind = 'task') {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', TASK_BODY(criteria));
+  const code = await run(['new', kind, 'Odds refresh', '--repo', REPO, '--body-file', bodyPath], deps);
+  return { code, out: stdout.text(), created: deps.gh.calls.some((a) => isCmd(a, 'issue', 'create')) };
+}
+
+test('new: criteria written as prose are filed, with a warning that close --done will refuse them', async () => {
+  const { code, out, created } = await newTaskOutput('The odds refresh every 30 minutes and the page shows the time of the last refresh.');
+  assert.equal(code, EXIT_CODES.OK);
+  assert.ok(created, 'the issue is still filed');
+  assert.match(out, /advisory — the issue will still be filed/);
+  assert.match(out, /no numbered acceptance criteria.*close --done will refuse/);
+  assert.match(out, /- \[ \] AC1: /);
+});
+
+test('new: criteria after a prose line are not read by close, so new warns', async () => {
+  const { code, out } = await newTaskOutput('Both of these:\n- [ ] AC1: the odds refresh every 30 minutes\n- [ ] AC2: the page shows the last refresh time');
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(out, /no numbered acceptance criteria.*close --done will refuse/);
+});
+
+test('new: duplicate or non-dash criteria warn the way close will refuse them', async () => {
+  const duplicate = await newTaskOutput('- [ ] AC1: the odds refresh every 30 minutes\n- [ ] AC1: the page shows the last refresh time');
+  assert.equal(duplicate.code, EXIT_CODES.OK);
+  assert.match(duplicate.out, /duplicate AC1.*close --done will refuse/);
+  const star = await newTaskOutput('* [ ] AC1: the odds refresh every 30 minutes');
+  assert.match(star.out, /is not numbered: "\* \[ \] AC1: the odds refresh every 30 minutes".*close --done will refuse/);
+});
+
+test('new: well-formed criteria, and kinds close does not hold to criteria, get no criteria warning', async () => {
+  const good = await newTaskOutput('- [ ] AC1: the odds refresh every 30 minutes\n- [ ] AC2: the page shows the last refresh time');
+  assert.equal(good.code, EXIT_CODES.OK);
+  assert.doesNotMatch(good.out, /close --done will refuse|gaps? found/);
+  const investigate = await newTaskOutput('The odds refresh every 30 minutes.', 'investigate');
+  assert.equal(investigate.code, EXIT_CODES.OK);
+  assert.doesNotMatch(investigate.out, /close --done will refuse/);
+});
+
 test('new: lint warns when a bug has no regression criterion, and not when it has one', async () => {
   const createOk = [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }];
   const missing = makeDeps({ gh: routerGh([noDuplicates, zeroBacklog, createOk]) });
@@ -1591,6 +1643,21 @@ test('log: a verified line naming an AC with no URL warns', async () => {
   assert.match(out, /"AC1: confirmed working" names an AC but has no URL/);
   assert.doesNotMatch(out, /"AC2:.*has no URL/);
   assert.match(out, /"AC2: confirmed at https:\/\/example\.com\/proof" names an AC without a pass marker/);
+});
+
+test('log: a verified line with two criteria warns that only the first counts', async () => {
+  const { deps, stdout } = makeDeps({ gh: routerGh([emptyComments, [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]) });
+  const text = 'AC1 ✔ and AC2 ✔ refresh test passed https://github.com/acme/widgets/actions/runs/1';
+  assert.equal(await run(['log', '5', 'verified', text, '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(stdout.text(), /names 2 criteria on one line; only AC1 counts as proof/);
+  assert.match(stdout.text(), /one `ACn ✔ [^`]*` per line/);
+});
+
+test('log: one criterion per line gets no two-criteria warning', async () => {
+  const { deps, stdout } = makeDeps({ gh: routerGh([emptyComments, [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]) });
+  const text = 'AC1 ✔ refresh test passed https://github.com/acme/widgets/actions/runs/1\nAC2 ✔ page check observed https://github.com/acme/widgets/actions/runs/2';
+  assert.equal(await run(['log', '5', 'verified', text, '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.doesNotMatch(stdout.text(), /criteria on one line/);
 });
 
 test('log: a passing AC with only a URL warns about missing observation context', async () => {
