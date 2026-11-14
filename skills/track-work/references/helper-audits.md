@@ -1,6 +1,6 @@
 # Helper audits and reconciliation
 
-Read for claim takeover/confirmation, running `report`, interpreting deferred success, or reconciling
+Read for releasing a claim whose session ended, claim confirmation, running `report`, interpreting deferred success, or reconciling
 an ambiguous mutation or closure audit.
 
 ## Claims
@@ -9,20 +9,53 @@ an ambiguous mutation or closure audit.
   released work; there is no cooldown or override flag. Comment dates do not create waits;
   unresolved prerequisites remain enforced through the canonical issue body, labels and dependencies.
 - For the ordinary claim/handoff workflow, see [Working an issue](issue-workflow.md#working-an-issue).
-  A claim that has been quiet for several days (the repo's `staleClaimDays`, default 3) may be taken over.
-  So may a younger claim with no activity for 6 hours: no comment on the issue and no commit on the
-  claimant's branch (read from GitHub, so push or comment to keep a claim). The 6-hour takeover needs
-  proof: the claimant's identity must be the default `<branch> · <checkout> · checkout-<hash>` form on
-  a non-reserved branch, and GitHub must answer that the branch has no recent commit. A `--as` label,
-  a never-pushed branch (404) or any failed lookup holds the claim until the stale window instead, and
-  `claim` then exits 4 naming the exit. `sweep` lists, youngest first, and `sweep --apply` releases (a handoff under its own token and identity), every claim past the
-  stale window with no recent branch commit, and lists each open parent whose children are all closed and which `close` would
-  pass, with its command; a parent whose own body still has unticked `- [ ]` items is reported apart with
-  their count, not as finished. It never closes anything. The exit for a
-  claimant whose session is proven stopped (proven from the host's session or worker-lifecycle record):
-  read `lease N --json`, then `log N handoff "stopped; next: ...; uncommitted: ..." --as "<identity>"
-  --claim-token "<token>"`, and claim normally. The helper writes the takeover note itself
-  and re-reads comments after posting. If that final read names a
+- **A claim moves on evidence about its session, never on age.** Another session's active claim changes hands
+  in exactly two ways: its holder hands it off, or someone holding evidence that the holding session has ended
+  records a handoff for it (below). Nothing else moves it: not how long it has been quiet, not missing comments or
+  commits, not a branch that is missing from GitHub, not a failed, timed-out or empty lookup. `claim N` exits 4
+  on any foreign claim, however old, and names both routes; `eligible` answers `claimable: false`,
+  `claimStatus: active-claim`. No evidence and an unknown answer both mean hold, and the case is reported.
+  The helper never reads provider or host session records and cannot verify evidence: it records the evidence
+  with the release, and whoever writes the handoff answers for it.
+- **What counts as evidence that a session ended:**
+  - a provider or host record that the session recorded on the claim has stopped and cannot carry on: a
+    stopped, killed or exited worker-lifecycle record, or a provider record that the session ended, re-checked
+    immediately before the handoff (a resumable session that ended can be resumed);
+  - the session must be the one recorded on the claim: the `Claim owner:` record (`provider`, `nativeId`,
+    `host`, `cwd`, written by `claim --owner-file`) or the `Claim session:` label. The checkout in the default
+    identity is not enough, because a new session in the same checkout can resume the claim;
+  - a statement from a person with first-hand knowledge that the session is closed, quoted in the handoff.
+
+  **Not evidence:** age or quiet time; no comments; no commits; a branch that was never pushed; a matching
+  `--as` label; a session listing that does not show it ("not found"); a lookup that failed, timed out or
+  could not reach the host; a process list from a different host. A claim with no recorded session (made
+  with `--as` or by an older helper, without an owner record) moves only by its holder's handoff or a
+  person's first-hand statement.
+- **How a repository supplies the evidence:** its own session checker (or an orchestrator, or a person)
+  decides the session has ended, then, per claim:
+  1. `lease N --json` — read `active.identity`, `active.token`, and the session to check: `active.owner` /
+     `active.ownerStatus` (from `--owner-file`) or `active.fields.session` (the `Claim session:` label; `fields`
+     is present only when the claim has labels);
+  2. `log N handoff "stopped (session gone): <session id> <observed state> per <source> at <time>; next: ...;
+     uncommitted: ..." --as "<active.identity>" --claim-token "<active.token>"`.
+
+  Always pass `--claim-token`: without it the identity alone selects the claim, so a newer claim with the same
+  identity could be released. The helper refuses a handoff whose identity or token is not the current active
+  claim and confirms the release with a post-write read. Then any eligible agent claims normally. A repository
+  that wants automated evidence should have its agents claim with `--owner-file`, so its checker can find each
+  claim's session. A session that resumes work re-runs `claim N` first: exit 4, or a fresh claim, means its
+  earlier claim was released.
+- **Quiet is a label.** `claims`, `ready`, `report`, `report --claims-only` and `sweep` mark a claim with no
+  claim activity for the repository's `staleClaimDays` (default 3) as quiet (`claims` also marks `idle` after 6
+  hours). They read no branch. The label never releases or takes over anything; it says where a handoff may be
+  needed. `ready` lists quiet claims as held (`quietClaims`), not as work to start.
+- `sweep` never releases a claim, with or without `--apply`: it lists quiet claims as held (`heldClaims`, youngest
+  first, each with the reason and the handoff route; `releasedClaims` stays empty), and lists each open parent
+  whose children are all closed and which `close` would pass, with its command; a parent whose own body still
+  has unticked `- [ ]` items is reported apart with their count, not as finished. It never closes anything.
+- A claim comment the helper cannot parse (for example `Log · claimed` with no identity) cannot be handed off
+  by `--as`. Last resort: a maintainer edits or deletes that comment on GitHub and records why on the issue.
+- `claim` re-reads comments after posting. If that final read names a
   different latest claimant, it exits 4; do not continue work or post another claim automatically.
   GitHub comments do not provide compare-and-swap ownership, so this post-write read is a bounded
   concurrency check rather than a lock: simultaneous hosts may both leave comments, but only the

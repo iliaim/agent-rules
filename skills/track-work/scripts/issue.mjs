@@ -107,7 +107,7 @@ const VALUE_FLAGS = new Set([
 ]);
 const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned', '--claims-only', '--apply']);
 const DAY = 86400000;
-// A claim with no comment and no claimant commit for this long yields, even inside staleClaimDays.
+// Read-only label in `claims`: a claim with no claim activity for this long shows as `idle`. It never moves a claim.
 const IDLE_CLAIM_MS = DEFAULT_IDLE_LEASE_MS;
 
 const SKILL_TEMPLATES_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'templates');
@@ -1026,8 +1026,9 @@ function repairHintForClosedFinding(repo, finding) {
   return steps.join('; ') + '.';
 }
 
+// Quiet is a label: the claim is held until its holder hands off or someone records evidence its session ended.
 function repairHintForQuietClaim(repo, finding) {
-  return `run "issue.mjs claim ${finding.number} --repo ${repo}"; it will refuse a fresh claim and allow takeover only when the configured quiet threshold is met.`;
+  return `held until its holder hands off; ${claimReleaseRoute(finding.number, finding.identity)} (add --repo ${repo}).`;
 }
 
 function parseReportSince(raw) {
@@ -1851,12 +1852,11 @@ function mutationAuditResult(deps, repo, settings) {
   return EXIT_CODES.OK;
 }
 
-// --- Claim identity / staleness (shared by `claim` and `report`) ---
+// --- Claim identity (shared by `claim`, `log`, `eligible` and `report`) ---
 
 function computeIdentity(flags, deps) {
   // A supplied label is used exactly as given, so later log/handoff/eligible calls with the same
-  // --as match from any checkout. Pass "<branch> · <label>" to have the branch-activity check read
-  // that branch; a bare label names no branch (see claimantCommitQuery).
+  // --as match from any checkout.
   if (flags.as) return flags.as;
   const branchResult = deps.git(['rev-parse', '--abbrev-ref', 'HEAD']);
   const topResult = deps.git(['rev-parse', '--show-toplevel']);
@@ -1896,6 +1896,8 @@ function cmdLease(args, flags, deps) {
     identity: active.identity,
     token: active.token,
     lastActivityAt: Number.isFinite(active.lastActivityAt) ? new Date(active.lastActivityAt).toISOString() : null,
+    owner: active.owner,
+    ownerStatus: active.ownerStatus,
     ...(Object.keys(active.fields || {}).length ? { fields: active.fields } : {}),
   } : null }));
   return EXIT_CODES.OK;
@@ -2146,84 +2148,6 @@ function cmdNew(args, flags, deps) {
   return mutationAuditResult(deps, repo, settings);
 }
 
-// Does the claim identity carry genuine checkout-branch metadata, as `computeIdentity` writes it
-// (`<branch> · <checkout> · checkout-<8 hex>`) with a branch that is not reserved? Only then does the text before
-// the first ` · ` name a branch whose commits can show activity. A `--as` label such as a session name, `no branch · <dir>`
-// or a reserved branch (HEAD/main/master, shared by many checkouts) does not.
-const CHECKOUT_IDENTITY = /^(\S+) · .+ · checkout-[0-9a-f]{8}$/;
-function hasGenuineCheckoutBranch(identity) {
-  const branch = CHECKOUT_IDENTITY.exec(String(identity || ''))?.[1];
-  return Boolean(branch) && !['HEAD', 'main', 'master'].includes(branch);
-}
-
-// Did the claimant's branch get a commit after `sinceMs`? The claim identity starts with the branch.
-// Returns true/false, or null when GitHub could not answer (the claim then holds).
-// Quiet-stale recovery and the report read a branch that was never pushed (404/422) or is untrackable
-// (no branch/HEAD/main/master) as no commits: push or comment to keep a claim. The 6-hour idle takeover is
-// stricter: it needs genuine checkout-branch metadata and a strict answer (see evaluateClaimAvailability).
-// Identities are "<branch> · <label>"; a bare label (no separator) names no branch.
-const NON_BRANCH_NAMES = new Set(['no branch', 'HEAD', 'main', 'master']);
-
-function claimantCommitQuery(repo, identity, sinceMs) {
-  const parts = String(identity || '').split(' · ');
-  const branch = parts[0].trim();
-  if (parts.length < 2 || !branch || NON_BRANCH_NAMES.has(branch)) return null;
-  const since = new Date(sinceMs).toISOString();
-  return ['api', `repos/${repo}/commits?sha=${encodeURIComponent(branch)}&since=${encodeURIComponent(since)}&per_page=1`];
-}
-
-// Branch work protects a lease only while it falls within the same freshness
-// window that admitted the takeover check: six hours for idle takeover, or the
-// configured stale threshold for stale takeover/reporting. Older commits must
-// not renew a lease indefinitely.
-function branchFreshnessSinceMs({ age, nowMs, staleDays, idleMs = IDLE_CLAIM_MS } = {}) {
-  if (!age?.valid || !Number.isFinite(nowMs) || !Number.isFinite(staleDays) || staleDays < 0
-      || !Number.isFinite(idleMs) || idleMs < 0) return null;
-  const freshnessMs = age.stale ? staleDays * 24 * 60 * 60 * 1000 : age.idle ? idleMs : null;
-  return freshnessMs === null ? null : nowMs - freshnessMs;
-}
-
-// `strict` (the idle takeover) accepts only a successful response whose list is empty as proof of inactivity: a missing
-// branch (404/422) or a list holding only commits older than the window is unknown, not inactive.
-function parseClaimantCommitActivity(result, sinceMs, { strict = false } = {}) {
-  if (!processSucceeded(result)) {
-    return !strict && /\b(?:404|422)\b|Not Found|No commit found/i.test(`${result?.stderr || ''}${result?.stdout || ''}`) ? false : null;
-  }
-  try {
-    const list = JSON.parse(result.stdout);
-    if (!Array.isArray(list)) return null;
-    if (!list.length) return false;
-    const timestamps = list.map((item) => {
-      const value = item?.commit?.committer?.date ?? item?.commit?.author?.date;
-      const parsed = typeof value === 'string' ? Date.parse(value) : NaN;
-      return Number.isFinite(parsed) ? parsed : null;
-    });
-    if (timestamps.some((timestamp) => timestamp === null)) return null;
-    const recent = timestamps.some((timestamp) => timestamp >= sinceMs);
-    return recent || !strict ? recent : null;
-  } catch {
-    return null;
-  }
-}
-
-function claimantCommittedSince(deps, repo, identity, sinceMs, invoke = deps.gh, options = {}) {
-  const query = claimantCommitQuery(repo, identity, sinceMs);
-  if (!query) return false;
-  let r;
-  try { r = invoke(query); } catch { return null; }
-  return parseClaimantCommitActivity(r, sinceMs, options);
-}
-
-async function claimantCommittedSinceAsync(deps, repo, identity, sinceMs) {
-  const query = claimantCommitQuery(repo, identity, sinceMs);
-  if (!query) return false;
-  try {
-    return parseClaimantCommitActivity(await deps.ghAsync(query), sinceMs);
-  } catch {
-    return null;
-  }
-}
-
 function loadClaimEligibility(deps, repo, issueNumber) {
   const issueArgs = ['api', `repos/${repo}/issues/${issueNumber}`];
   let issueResult;
@@ -2286,7 +2210,10 @@ function readClaimOwnerFile(flags, deps) {
   }
 }
 
-export function evaluateClaimAvailability({ deps, repo, identity, owner = null, settings, comments }) {
+// Another session's active claim is never claimable, however long it has been quiet: the helper cannot tell
+// whether a session is alive. It moves only by a handoff under its exact identity and token, from the holder
+// or from someone holding evidence that the holding session has ended (see claimReleaseRoute).
+export function evaluateClaimAvailability({ identity, owner = null, comments }) {
   const lease = activeClaimStatus(comments);
   const active = lease?.token ? lease : null;
   if (!active) return { claimable: true, status: 'unclaimed', active: null };
@@ -2294,26 +2221,7 @@ export function evaluateClaimAvailability({ deps, repo, identity, owner = null, 
     return { claimable: null, status: 'invalid-activity', active };
   }
   if (isOwnClaim(active, identity, owner)) return { claimable: true, status: 'already-owned', active };
-  const nowMs = deps.now().getTime();
-  const age = evaluateLeaseAge({ lastActivityAt: active.lastActivityAt, nowMs, staleDays: settings.staleClaimDays, idleMs: IDLE_CLAIM_MS });
-  if (!age.valid) return { claimable: null, status: 'invalid-age', active };
-  if (!age.stale && !age.idle) return { claimable: false, status: 'active-claim', active, age };
-  const branchSinceMs = branchFreshnessSinceMs({ age, nowMs, staleDays: settings.staleClaimDays });
-  const query = branchSinceMs === null ? null : claimantCommitQuery(repo, active.identity, branchSinceMs);
-  let branchActivity;
-  if (age.idle && !age.stale) {
-    // The 6-hour takeover needs proof: genuine checkout-branch metadata and a successful, empty activity answer.
-    if (branchSinceMs === null) return { claimable: null, status: 'branch-activity-unknown', active, age, branchActivity: null };
-    if (!query || !hasGenuineCheckoutBranch(active.identity)) return { claimable: false, status: 'branch-unverifiable', active, age };
-    branchActivity = claimantCommittedSince(deps, repo, active.identity, branchSinceMs, deps.gh, { strict: true });
-  } else if (branchSinceMs === null || !query) {
-    branchActivity = false;
-  } else {
-    branchActivity = claimantCommittedSince(deps, repo, active.identity, branchSinceMs);
-  }
-  if (branchActivity === true) return { claimable: false, status: 'branch-active', active, age, branchActivity };
-  if (branchActivity !== false) return { claimable: null, status: 'branch-activity-unknown', active, age, branchActivity };
-  return { claimable: true, status: age.idle && !age.stale ? 'idle-takeover' : 'stale-takeover', active, age };
+  return { claimable: false, status: 'active-claim', active };
 }
 
 function cmdEligible(args, flags, deps) {
@@ -2473,10 +2381,11 @@ function cmdOwner(args, flags, deps) {
   return EXIT_CODES.OK;
 }
 
-// The exit for a held claim whose claimant session is proven stopped: the same exact identity-and-token handoff
-// that a worker-exit wrapper issues for a worker it stopped.
+// The only exit for another session's claim besides the holder's own handoff: evidence that the session recorded
+// on the claim has ended, written into the same exact identity-and-token handoff a worker-exit wrapper issues.
+// Age, silence, a missing branch and a failed or empty lookup are not evidence.
 function claimReleaseRoute(n, identity) {
-  return `if the claimant's session is proven stopped, an orchestrator releases it: read the token with \`lease ${n} --json\`, then run \`${shJoin(['log', n, 'handoff', 'stopped; next: ...; uncommitted: ...', '--as', identity, '--claim-token', '<token>'])}\``;
+  return `if you hold evidence that the claimant's session has ended (session gone: a provider or host record that the session named on the claim stopped, not quiet activity or a failed lookup), read the token with \`lease ${n} --json\`, then run \`${shJoin(['log', n, 'handoff', 'stopped (session gone): <session, state, source, time>; next: ...; uncommitted: ...', '--as', identity, '--claim-token', '<token>'])}\``;
 }
 
 // Optional informational claim fields: flag first, then TRACK_WORK_<NAME>. Returns null after a usage error.
@@ -2555,57 +2464,13 @@ function cmdClaim(args, flags, deps) {
       print(deps.stdout, `#${n} is already claimed by you — carrying on.`);
       return EXIT_CODES.OK;
     }
-    if (availability.status === 'invalid-age') {
-      print(deps.stderr, msg(`the active claim on #${n} has an invalid activity age`, 'ownership age cannot be established safely', 'repair the claim log using the documented legacy migration route, then retry'));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    const age = availability.age;
-    const stale = age.stale;
-    const idleWindow = age.idle;
-    if (availability.status === 'active-claim') {
-        print(deps.stderr, msg(
-          `#${n} was already claimed by ${active.identity} at ${active.earliest.created_at}`,
-          'two agents working the same issue waste effort and can conflict',
-          `pick another issue, or wait until the claim is idle 6 hours (no comment or commit) or ${settings.staleClaimDays} days quiet and re-run claim`
-        ));
-        return EXIT_CODES.CLAIM_LOST;
-    }
-    if (availability.status === 'branch-unverifiable') {
-      print(deps.stderr, msg(
-        `the claim on #${n} by ${active.identity} is idle but cannot be proven inactive`,
-        'its identity has no checkout-branch metadata (a --as label, no branch or a reserved branch), so there is no branch whose commits could show activity',
-        `keep the claim, ask the claimant to hand off, re-run claim once it has been quiet ${settings.staleClaimDays} days, or ${claimReleaseRoute(n, active.identity)}`
-      ));
-      return EXIT_CODES.CLAIM_LOST;
-    }
-    if (availability.claimable !== true) {
-      print(deps.stderr, msg(
-        `the claim on #${n} by ${active.identity} is old enough to inspect`,
-        availability.status === 'branch-active' ? 'the claimant branch has recent work' : 'claimant branch activity could not be established',
-        availability.status === 'branch-active'
-          ? 'keep the claim or confirm the owner has explicitly handed it off; retry only after branch state is clear'
-          : `keep the claim, ask the claimant to hand off, ${stale ? 'retry when GitHub answers' : `re-run claim once it has been quiet ${settings.staleClaimDays} days`}, or ${claimReleaseRoute(n, active.identity)}`
-      ));
-      return EXIT_CODES.CLAIM_LOST;
-    }
-    if (idleWindow && !stale) {
-      const idleSince = new Date(active.lastCommentAt).toISOString().slice(0, 16).replace('T', ' ') + 'Z';
-      const previous = String(active.identity).replace(/\)/g, ']');
-      print(deps.stdout, msg(
-        `the claim on #${n} by ${active.identity} (since ${active.earliest.created_at}) is idle`,
-        `no claimant comment or commit since ${idleSince}, which is >= 6 hours`,
-        'it is being taken over'
-      ));
-      body = `Log · claimed: ${identity} (took over a claim quiet since ${idleSince}; idle 6h+, previously claimed by ${previous})\nClaim token: ${claimToken}`;
-    } else {
-      const quietSince = localDateString(new Date(active.lastCommentAt));
-      print(deps.stdout, msg(
-        `the claim on #${n} by ${active.identity} (since ${active.earliest.created_at}) is quiet`,
-        `no comment since ${quietSince}, which is >= ${settings.staleClaimDays} days`,
-        'it is being taken over'
-      ));
-      body = `Log · claimed: ${identity} (took over a claim quiet since ${quietSince})\nClaim token: ${claimToken}`;
-    }
+    // Held at any age: quiet comments, no commits, a missing branch or a failed lookup say nothing about the session.
+    print(deps.stderr, msg(
+      `#${n} was already claimed by ${active.identity} at ${active.earliest.created_at} (last claim activity ${new Date(active.lastActivityAt).toISOString()})`,
+      'two agents working the same issue waste effort and can conflict, and a quiet claim may belong to a session that is still working',
+      `pick another issue, ask the claimant to hand off, or ${claimReleaseRoute(n, active.identity)}`
+    ));
+    return EXIT_CODES.CLAIM_LOST;
   }
 
   if (owner) body += `\nClaim owner: ${JSON.stringify(owner)}`;
@@ -3607,7 +3472,7 @@ function isVerifyOverdue(body, today) {
 }
 
 const QUIET_FAILURE_CODES = new Set([
-  'branch-activity-unknown', 'capture-failed', 'cleanup-failed', 'identity-mismatch', 'incomplete-results',
+  'capture-failed', 'cleanup-failed', 'identity-mismatch', 'incomplete-results',
   'invalid-comment-response', 'invalid-envelope', 'invalid-settings', 'over-ceiling',
   'process-failed', 'request-failed', 'spawn-failed', 'temp-failed', 'count-mismatch',
 ]);
@@ -3808,35 +3673,12 @@ async function scanQuietClaimCandidates(flags, deps, state, { withinHours = null
   return { repo, settings, nowMs, candidates, outcomes, examined, callsUsed, updatedSince };
 }
 
-// Shared by `report --claims-only` and `sweep`: for each active claim past the stale threshold, prove
-// by branch activity whether it is really quiet. Branch proof is bounded to those claims; an unknown
-// lookup is reported as a failed candidate, never as quiet.
-async function classifyQuietClaims(scan, deps, state, incrementCalls) {
-  const { repo, settings, nowMs, candidates, outcomes } = scan;
+// Shared by `report --claims-only` and `sweep`: list each active claim with no claim activity for
+// staleClaimDays. Quiet is a read-only label: nothing releases or takes over a claim on it.
+async function classifyQuietClaims(scan) {
+  const { settings, nowMs, candidates, outcomes } = scan;
   const failedCandidates = [];
   const claimedButQuiet = [];
-  let branchChecks = 0;
-  // Branch proof is bounded to active claims already beyond the report threshold.
-  // A recent commit suppresses a quiet finding; an unknown lookup fails the audit closed.
-  for (const outcome of outcomes) {
-    if (!outcome?.ok || !outcome.active) continue;
-    outcome.leaseAge = evaluateLeaseAge({ lastActivityAt: outcome.active.lastActivityAt, nowMs, staleDays: settings.staleClaimDays });
-    if (!outcome.leaseAge.valid || !outcome.leaseAge.stale) continue;
-    const branchSinceMs = branchFreshnessSinceMs({ age: outcome.leaseAge, nowMs, staleDays: settings.staleClaimDays });
-    if (branchSinceMs === null) {
-      outcome.branchActivity = null;
-      continue;
-    }
-    if (!claimantCommitQuery(repo, outcome.active.identity, branchSinceMs)) {
-      outcome.branchActivity = false;
-      continue;
-    }
-    branchChecks++;
-    state.branchChecks = branchChecks;
-    incrementCalls();
-    outcome.branchActivity = await claimantCommittedSinceAsync(deps, repo, outcome.active.identity, branchSinceMs);
-  }
-
   for (let index = 0; index < candidates.length; index++) {
     const issue = candidates[index];
     const outcome = outcomes[index] || { ok: false, code: 'request-failed' };
@@ -3845,22 +3687,17 @@ async function classifyQuietClaims(scan, deps, state, incrementCalls) {
       continue;
     }
     if (!outcome.active) continue;
-    if (!outcome.leaseAge?.valid) {
+    const leaseAge = evaluateLeaseAge({ lastActivityAt: outcome.active.lastActivityAt, nowMs, staleDays: settings.staleClaimDays });
+    if (!leaseAge.valid) {
       failedCandidates.push({ number: issue.number, code: 'invalid-comment-response' });
       continue;
     }
-    if (outcome.leaseAge.stale && outcome.branchActivity === null) {
-      failedCandidates.push({ number: issue.number, code: 'branch-activity-unknown' });
-      continue;
-    }
-    const ageDays = Math.round(outcome.leaseAge.elapsedDays * 10) / 10;
-    if (outcome.leaseAge.stale && outcome.branchActivity === false) {
-      claimedButQuiet.push({ number: issue.number, ageDays, identity: outcome.active.identity, token: outcome.active.token,
-        lastActivityAt: outcome.active.lastActivityAt,
-        branchSinceMs: branchFreshnessSinceMs({ age: outcome.leaseAge, nowMs, staleDays: settings.staleClaimDays }) });
+    if (leaseAge.stale) {
+      claimedButQuiet.push({ number: issue.number, ageDays: Math.round(leaseAge.elapsedDays * 10) / 10,
+        identity: outcome.active.identity, lastActivityAt: outcome.active.lastActivityAt });
     }
   }
-  return { failedCandidates, claimedButQuiet, branchChecks };
+  return { failedCandidates, claimedButQuiet };
 }
 
 async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
@@ -3887,12 +3724,10 @@ async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
     return EXIT_CODES.INCOMPLETE;
   }
   const { repo, settings, nowMs, candidates, outcomes, examined } = scan;
-  let callsUsed = scan.callsUsed;
-  const incrementCalls = () => { callsUsed++; state.callsUsed = callsUsed; };
-
-  const { failedCandidates, claimedButQuiet, branchChecks } = await classifyQuietClaims(scan, deps, state, incrementCalls);
+  const callsUsed = scan.callsUsed;
+  const { failedCandidates, claimedButQuiet } = await classifyQuietClaims(scan);
   state.failedCandidates = failedCandidates;
-  const complete = failedCandidates.length === 0 && callsUsed === 1 + candidates.length + branchChecks && examined === candidates.length;
+  const complete = failedCandidates.length === 0 && callsUsed === 1 + candidates.length && examined === candidates.length;
   const repairableFindings = complete
     ? claimedButQuiet.map((finding) => ({
       kind: 'quiet-claim',
@@ -3915,16 +3750,13 @@ async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
 }
 
 async function cmdReportClaimsOnly(args, flags, deps) {
-  const state = { callsUsed: 0, eligible: null, examined: 0, candidateNumbers: [], outcomes: [], failedCandidates: [], branchChecks: 0 };
+  const state = { callsUsed: 0, eligible: null, examined: 0, candidateNumbers: [], outcomes: [], failedCandidates: [] };
   try {
     return await cmdReportClaimsOnlyCore(args, flags, deps, state);
   } catch {
     const failedCandidates = state.candidateNumbers.length
       ? state.candidateNumbers.map((number, index) => {
         const outcome = state.outcomes[index];
-        if (outcome?.ok && outcome.active && outcome.leaseAge?.stale && outcome.branchActivity === null) {
-          return { number, code: 'branch-activity-unknown' };
-        }
         return outcome?.ok ? null : {
           number,
           code: QUIET_FAILURE_CODES.has(outcome?.code) ? outcome.code : 'request-failed',
@@ -3949,7 +3781,8 @@ async function cmdReportClaimsOnly(args, flags, deps) {
 
 // Read-only list of every active claim. Cost: one search plus one comments call per open issue, and
 // no per-issue state or branch call. Candidates are the same as the quiet-claim audit's: open issues
-// minus the pinned report issue and automation-prefixed ones. State is by age only: live < 6h idle window <= idle < staleClaimDays <= stale.
+// minus the pinned report issue and automation-prefixed ones. State is a read-only label by age: live < 6h <= idle < staleClaimDays <= stale;
+// no label moves a claim.
 async function cmdClaims(args, flags, deps) {
   if (args.length) {
     printUsage(deps, 'claims does not accept positional arguments', 'claims lists every active claim in the repository',
@@ -4075,6 +3908,7 @@ function cmdReady(args, flags, deps) {
   let examined = 0;
   let notEligible = 0;
   let claimed = 0;
+  const quietClaims = [];
   for (const issue of candidates) {
     if (ready.length >= limit) break;
     examined++;
@@ -4085,29 +3919,34 @@ function cmdReady(args, flags, deps) {
     const comments = commentsResult ? readPaginated(commentsResult, `claim comments for #${issue.number}`, isIssueComment) : null;
     if (!comments?.ok) { unknown.push(issue.number); continue; }
     const lease = activeClaimStatus(comments.value);
-    let staleClaim = false;
     if (lease?.token) {
-      const age = evaluateLeaseAge({ lastActivityAt: lease.lastActivityAt, nowMs, staleDays: settings.staleClaimDays, idleMs: IDLE_CLAIM_MS });
+      // Any active claim holds the issue; a quiet one is listed so held work stays visible, not offered.
+      const age = evaluateLeaseAge({ lastActivityAt: lease.lastActivityAt, nowMs, staleDays: settings.staleClaimDays });
       if (!age.valid) { unknown.push(issue.number); continue; }
-      if (!age.stale) { claimed++; continue; }
-      staleClaim = true;
+      claimed++;
+      if (age.stale) quietClaims.push({ number: issue.number, title: issue.title, identity: lease.identity, ageDays: Math.round(age.elapsedDays * 10) / 10 });
+      continue;
     }
-    ready.push({ number: issue.number, title: issue.title, priority: readyPriority(issue), createdAt: issue.created_at, ...(staleClaim ? { staleClaim: true } : {}) });
+    ready.push({ number: issue.number, title: issue.title, priority: readyPriority(issue), createdAt: issue.created_at });
   }
   const complete = unknown.length === 0;
   if (flags.json) {
-    print(deps.stdout, JSON.stringify({ ready, examined, candidates: candidates.length, notEligible, claimed, unknown, complete }));
+    print(deps.stdout, JSON.stringify({ ready, examined, candidates: candidates.length, notEligible, claimed, quietClaims, unknown, complete }));
   } else {
-    for (const item of ready) print(deps.stdout, `#${item.number} ${item.priority || '--'} ${item.title}${item.staleClaim ? ' (stale claim)' : ''}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
-    print(deps.stdout, `Ready: ${ready.length} (examined ${examined} of ${candidates.length}; ${claimed} held by a live claim, ${notEligible} not eligible${unknown.length ? `, unreadable: ${unknown.map((n) => `#${n}`).join(' ')}` : ''})`);
+    for (const item of ready) print(deps.stdout, `#${item.number} ${item.priority || '--'} ${item.title}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
+    print(deps.stdout, `Ready: ${ready.length} (examined ${examined} of ${candidates.length}; ${claimed} held by a claim, ${notEligible} not eligible${unknown.length ? `, unreadable: ${unknown.map((n) => `#${n}`).join(' ')}` : ''})`);
+    if (quietClaims.length) {
+      print(deps.stdout, `Held quiet claims (${settings.staleClaimDays}+ days; they move only by a handoff from the holder or with evidence its session ended): ${quietClaims.map((q) => `#${q.number}(${q.ageDays}d)`).join(' ')}`);
+    }
   }
   return complete ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
 }
 
-// Clears what the queue accumulates by itself: releases stale claims (no comment past staleClaimDays and
-// no recent branch commits) with a handoff under the claim's own token and identity, and lists open parents
-// whose children are all closed with the one command that closes each, but only those the close evidence gate would pass. Write-free by default: only --apply
-// writes. Parent closing is left to `close`, which keeps its evidence checks.
+// Read-only queue review. Lists claims quiet for staleClaimDays as held (quiet is a label: sweep never
+// releases a claim, since age and silence say nothing about whether its session is alive), and lists open
+// parents whose children are all closed with the one command that closes each, but only those the close
+// evidence gate would pass. `--apply` is accepted for compatibility and acts on exactly the dry-run set,
+// which has no claim releases. Parent closing is left to `close`, which keeps its evidence checks.
 async function cmdSweep(args, flags, deps) {
   if (args.length) {
     printUsage(deps, 'sweep does not accept positional arguments', 'sweep works on the whole repository queue',
@@ -4124,41 +3963,15 @@ async function cmdSweep(args, flags, deps) {
   }
   const { repo, settings, candidates, examined } = scan;
   let callsUsed = scan.callsUsed;
-  const { failedCandidates, claimedButQuiet } = await classifyQuietClaims(scan, deps, state, () => { callsUsed++; });
+  const { failedCandidates, claimedButQuiet } = await classifyQuietClaims(scan);
   const dryRun = !flags.apply;
-  const releasedClaims = [];
-  let releaseFailed = false;
   claimedButQuiet.sort((a, b) => a.ageDays - b.ageDays || a.number - b.number); // youngest first: the ones most likely still live
-  for (const claim of claimedButQuiet) {
-    const entry = { number: claim.number, identity: claim.identity, ageDays: claim.ageDays, released: false };
-    if (!dryRun) {
-      // The scan may be minutes old: release only a claim that is still the same, still quiet one more time.
-      callsUsed++;
-      const again = await readQuietCandidate({ number: claim.number }, repo, deps, () => { callsUsed++; });
-      let skip = null;
-      if (!again.ok) skip = 'recheck failed';
-      else if (again.active?.token !== claim.token || again.active.lastActivityAt > claim.lastActivityAt) skip = 'claim changed or active again';
-      else if (claim.branchSinceMs !== null && claimantCommitQuery(repo, claim.identity, claim.branchSinceMs)) {
-        callsUsed++;
-        const branch = await claimantCommittedSinceAsync(deps, repo, claim.identity, claim.branchSinceMs);
-        if (branch === null) skip = 'branch recheck failed';
-        else if (branch) skip = 'branch has a new commit';
-      }
-      if (skip) {
-        entry.skipped = skip;
-        if (skip.endsWith('failed')) { entry.code = 'recheck-failed'; releaseFailed = true; }
-        releasedClaims.push(entry);
-        continue;
-      }
-      const captured = { ...deps, stdout: { write() {} }, stderr: { write() {} } };
-      const code = await run(['log', String(claim.number), 'handoff',
-        `released by sweep: no activity for ${claim.ageDays} days and no recent branch commits; next: any eligible agent may claim`,
-        '--as', claim.identity, '--claim-token', claim.token, '--repo', repo], captured);
-      entry.released = code === EXIT_CODES.OK;
-      if (!entry.released) { entry.code = code; releaseFailed = true; }
-    }
-    releasedClaims.push(entry);
-  }
+  const heldClaims = claimedButQuiet.map((claim) => ({
+    number: claim.number, identity: claim.identity, ageDays: claim.ageDays,
+    reason: 'held: no evidence that its session has ended (quiet is only a label)',
+    route: claimReleaseRoute(claim.number, claim.identity),
+  }));
+  const releasedClaims = [];
 
   const finishedParents = [];
   const parentsWithOpenItems = [];
@@ -4201,16 +4014,16 @@ async function cmdSweep(args, flags, deps) {
     }
   } catch { parentsKnown = false; }
 
-  const complete = failedCandidates.length === 0 && examined === candidates.length && parentsKnown && !releaseFailed;
-  const data = { dryRun, releasedClaims, finishedParents, parentsWithOpenItems, failedCandidates, coverage: { eligible: candidates.length, examined, callsUsed, complete }, complete };
+  const complete = failedCandidates.length === 0 && examined === candidates.length && parentsKnown;
+  const data = { dryRun, releasedClaims, heldClaims, finishedParents, parentsWithOpenItems, failedCandidates, coverage: { eligible: candidates.length, examined, callsUsed, complete }, complete };
   if (flags.json) {
     print(deps.stdout, JSON.stringify(data, null, 2));
   } else {
-    print(deps.stdout, `${dryRun ? 'Would release' : 'Released'} ${releasedClaims.length} stale claim(s); ${finishedParents.length} parent(s) with every child closed.`);
-    for (const c of releasedClaims) print(deps.stdout, `#${c.number} ${c.identity} (${c.ageDays}d)${c.released ? ' released' : c.skipped ? ` skipped: ${c.skipped}` : c.code ? ` release failed (exit ${c.code})` : ''}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
+    print(deps.stdout, `Sweep never releases claims${dryRun ? '' : ' (--apply has no claim to act on)'}: ${heldClaims.length} quiet claim(s) held (${settings.staleClaimDays}+ days without claim activity); ${finishedParents.length} parent(s) with every child closed.`);
+    for (const c of heldClaims) print(deps.stdout, `#${c.number} ${c.identity} (${c.ageDays}d) ${c.reason}; ${c.route}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
     for (const p of finishedParents) print(deps.stdout, `#${p.number} all ${p.children.length} children closed — ${p.command}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
     for (const p of parentsWithOpenItems) print(deps.stdout, `#${p.number} all ${p.children.length} children closed but ${p.openItems} unticked task-list item(s) in its body — not finished; tick, move to sub-issues or mark dropped`);
-    if (!complete) print(deps.stdout, `Incomplete: ${failedCandidates.length} claim read(s) failed${parentsKnown ? '' : ', parent list unreadable'}${releaseFailed ? ', a release failed' : ''}.`);
+    if (!complete) print(deps.stdout, `Incomplete: ${failedCandidates.length} claim read(s) failed${parentsKnown ? '' : ', parent list unreadable'}.`);
   }
   return complete ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
 }
@@ -4552,17 +4365,8 @@ function cmdReport(args, flags, deps) {
       truncated.add('quiet-claims review');
       continue;
     }
-    if (!age.stale) continue;
-    const branchSinceMs = branchFreshnessSinceMs({ age, nowMs, staleDays: settings.staleClaimDays });
-    const branchActivity = branchSinceMs === null
-      ? null
-      : claimantCommittedSince(deps, repo, active.identity, branchSinceMs, callGh);
-    if (branchActivity === null) {
-      truncated.add('quiet-claims review');
-      continue;
-    }
-    const ageDays = Math.round(age.elapsedDays * 10) / 10;
-    if (!branchActivity) quietClaims.push({ number: issue.number, ageDays });
+    // Quiet is a read-only label; the claim stays held whatever the age.
+    if (age.stale) quietClaims.push({ number: issue.number, ageDays: Math.round(age.elapsedDays * 10) / 10, identity: active.identity });
   }
   const quietCallsUsed = calls - quietCallsStart;
 
@@ -4626,7 +4430,7 @@ function cmdReport(args, flags, deps) {
     doneParents: doneParents.map((i) => i.number),
     closedWithMissingEvidence: acGaps,
     evidenceThatDoesNotBelong: badEvidence,
-    claimedButQuiet: quietClaims,
+    claimedButQuiet: quietClaims.map(({ number, ageDays }) => ({ number, ageDays })),
     activeClaims,
     flow,
     coverage,
@@ -4741,10 +4545,10 @@ function printHelp(deps) {
     '  new <kind> "<title>" [--parent N] [--blocked-by N,M] [--priority P0|P1] [--body-file F] [--reconcile-key K] [--dry-run] [--repo O/R]',
     '  claim <N> [--as "<identity>"] [--owner-file F] [--provider P] [--host H] [--session S] [--orchestrator O] [--dry-run] [--repo O/R]',
     '      (the four fields are optional and informational; they default from TRACK_WORK_PROVIDER/HOST/SESSION/ORCHESTRATOR and never affect ownership)',
-    '  lease <N> --json [--repo O/R] (read-only active claimant identity/token)',
-    '  claims [--json] [--within-hours N] [--repo O/R] (read-only list of every active claim: issue, identity, claimed-at, last activity, age, live/idle/stale; 1 search + 1 comments call per issue with a claim comment; --within-hours N lists only issues updated in the last N hours)',
+    '  lease <N> --json [--repo O/R] (read-only active claimant identity, token and owner record)',
+    '  claims [--json] [--within-hours N] [--repo O/R] (read-only list of every active claim: issue, identity, claimed-at, last activity, age, live/idle/stale label (labels never move a claim); 1 search + 1 comments call per issue with a claim comment; --within-hours N lists only issues updated in the last N hours)',
     '  ready [--limit N] [--json] [--repo O/R] (read-only: issues you can start now, P0 then P1 then oldest; `claim` stays the gate)',
-    '  sweep [--apply] [--json] [--repo O/R] (read-only unless --apply, which releases stale claims with a handoff; lists parents the close gate would pass, with the command)',
+    '  sweep [--apply] [--json] [--repo O/R] (read-only, with or without --apply: never releases a claim; lists quiet claims as held with the handoff route, and parents the close gate would pass, with the command)',
     '  eligible <N> --json [--as "<identity>"] [--owner-file F] [--repo O/R] (read-only issue and lease admission snapshot)',
     '  owner <N> --owner NAME --next ACTION --acknowledged RECEIPT [--dry-run] [--repo O/R] (durable delivery owner)',
     '  log <N> <finding|handoff|verified|blocked> ["<text>"] [--text-file F|-] [--blocker-key K] [--claim-token T] [--dry-run] [--repo O/R]',

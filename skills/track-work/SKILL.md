@@ -61,7 +61,7 @@ references, templates, scripts or evals for every invocation.
 | Prepare/update PR descriptions, map PR scope to issues, record PR disposition or handoff | [Pull requests and issues](references/pull-requests.md) |
 | Ask the owner a question, go through open decisions with them, or record an owner answer | [Owner decisions](references/owner-decisions.md) |
 | Log verified proof, transfer a delayed check, or close an issue | [Evidence and closure](references/evidence-and-closure.md) |
-| Audit backlog/closures, take over a stale claim, confirm ownership, or reconcile exit 7/8 | [Helper audits and reconciliation](references/helper-audits.md) |
+| Audit backlog/closures, release a claim whose session ended, confirm ownership, or reconcile exit 7/8 | [Helper audits and reconciliation](references/helper-audits.md) |
 | Change the skill or its tracking decisions | [Behavioral cases](evals/evals.json) and [evaluation rubric](evals/rubric.md) |
 
 ## Use the helper within scope
@@ -93,7 +93,8 @@ The helper's style warnings are advisory; they do not establish the record is co
 and identity checks fail closed. Treat these signals as stopping/reconciliation conditions:
 
 - Exit 3: fill the draft and rerun the printed command within the same authorization scope.
-- Exit 4: someone else holds the claim; do not implement or automatically reclaim it.
+- Exit 4: someone else holds the claim; do not implement or automatically reclaim it. A claim never
+  expires: it moves only by its holder's handoff or a handoff carrying evidence that its session ended.
 - Exit 6: proof/coverage is incomplete; do not claim completion or a clean audit.
 - Exit 7/8: claim ownership is unproven, or a mutation may have applied; read the recovery
   guide and reconcile before repeating a mutation or continuing unproven ownership.
