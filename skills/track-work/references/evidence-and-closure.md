@@ -23,6 +23,10 @@ A missing "fails before" can usually still be produced after merge: run the new 
 commit just before the fix and link that run.
 
 Post it with `log N verified "AC1 ✔ scenario/result/context <link>"`, one line per atomic criterion.
+Put one criterion on each line: `close` credits one criterion per line (the first `ACn ✔`, or if there
+is none the first `partly`/`✘`), so `AC1 ✔ … AC2 ✔ … <link>` or `AC1, AC2 ✔ … <link>` proves only one of
+them. When one proof covers several criteria, repeat the link on each criterion's line; `log` warns when
+a marked line names more than one criterion.
 For a passing line, include at least two descriptive words for the observed scenario, result or
 context, including an observation or result signal such as `checked`, `passed`, `failed`, `observed`,
 or `rendered`; `AC1 ✔ <link>` is not evidence. It

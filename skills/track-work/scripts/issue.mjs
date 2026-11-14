@@ -672,7 +672,7 @@ function validatePullRequestPointers(repo, issueNumber, text, deps, parentNumber
       print(deps.stdout, msg(
         'closure evidence references a different PR repository or host',
         'the referenced change cannot prove this issue was delivered here',
-        'link a merged PR from this repository, or defer the criterion to Verify'
+        'link a merged PR from this repository, or defer the criterion to Verify; a change delivered in another repository is tracked by an issue there, and this repository tracks only its own part (such as refreshing a copy)'
       ));
       return false;
     }
@@ -1062,20 +1062,36 @@ function lintBody(kind, required, bodyText, flags) {
     }
   }
 
+  // Same parser and rule as `close --done`, so a body it will refuse is named here, while the issue is still
+  // being filed. Advisory: the issue is filed anyway.
+  const closeRefuses = 'close --done will refuse it';
+  const kindDef = KINDS[kind];
+  const { numbers: acNumbers, malformed: acMalformed } = parseAcceptanceCriteria(bodyText);
+  // A missing or placeholder section already has its own gap above when the template requires it.
+  const placeholderGapShown = required.includes('Acceptance criteria') && isEmptyOrPlaceholder(sections['Acceptance criteria']);
+  for (const line of acMalformed) {
+    const duplicate = /^duplicate AC\d+$/.test(line);
+    gaps.push({
+      what: duplicate
+        ? `${line} in the acceptance criteria: ${closeRefuses}`
+        : /AC\d+/.test(line)
+          ? `an acceptance-criteria line is not in the form \`- [ ] AC<n>: <text>\`: "${line}" — ${closeRefuses}`
+          : `an acceptance-criteria line is not numbered: "${line}" — ${closeRefuses}`,
+      fix: duplicate ? 'give each criterion its own number' : 'use the form `- [ ] AC<n>: <text>`',
+      example: '- [ ] AC1: the fix stops the crash on reload',
+    });
+  }
+  if (!placeholderGapShown && !acNumbers.size && !acMalformed.length
+    && expectsAcceptanceCriteria(kindDef.titlePrefix, kindDef.labels, sections)) {
+    gaps.push({
+      what: `no numbered acceptance criteria: ${closeRefuses} (it reads only \`- [ ] ACn:\` checkboxes that start the 'Acceptance criteria' section)`,
+      fix: "under '## Acceptance criteria', start with one `- [ ] AC<n>: <text>` line per criterion, before any prose",
+      example: '## Acceptance criteria\n- [ ] AC1: the fix stops the crash on reload\n- [ ] AC2: a regression test fails before the fix and passes after',
+    });
+  }
+
   if (required.includes('Acceptance criteria') && sections['Acceptance criteria'] !== undefined) {
-    let acCount = 0;
-    for (const rawLine of sections['Acceptance criteria'].split('\n')) {
-      const line = rawLine.trim();
-      if (!line.startsWith('- [')) continue;
-      acCount += 1;
-      if (!/^- \[[ xX]\] AC\d+:/.test(line)) {
-        gaps.push({
-          what: `an acceptance-criteria line is not numbered: "${line}"`,
-          fix: 'use the form `- [ ] AC<n>: <text>`',
-          example: '- [ ] AC1: the fix stops the crash on reload',
-        });
-      }
-    }
+    const acCount = acNumbers.size + acMalformed.filter((line) => !/^duplicate AC\d+$/.test(line)).length;
     if (acCount > 4) {
       gaps.push({
         what: `${acCount} acceptance criteria (> 4) — split into smaller child issues or file as type:epic (advisory; does not block filing)`,
@@ -1166,7 +1182,15 @@ function duplicateQuery(repo, title) {
   return `repo:${repo} is:issue in:title ${words.length ? words.join(' ') : title}`;
 }
 
-// --- Acceptance-criteria / evidence helpers (shared by `close` and `report`) ---
+// --- Acceptance-criteria / evidence helpers (shared by `new`, `close` and `report`) ---
+
+// Whether `close --done` holds this issue to numbered acceptance criteria. `new` asks the same question
+// so it can warn at filing time about a body that close will later refuse.
+function expectsAcceptanceCriteria(title, labelNames, sections) {
+  return !/^(?:Verify|Decide|Investigate):\s+/i.test(title || '')
+    && (sections['Acceptance criteria'] !== undefined
+      || ['type:bug', 'type:change', 'type:task'].some((label) => labelNames.includes(label)));
+}
 
 function parseAcceptanceCriteria(body) {
   const set = new Set();
@@ -2521,6 +2545,15 @@ function lintLogText(event, text) {
     }
   } else if (event === 'verified') {
     for (const line of text.split('\n')) {
+      // extractVerifiedEvidence credits one criterion per line: the first pass marker, else the first gap marker.
+      const counted = (line.match(/AC(\d+)\s*✔/) || line.match(/AC(\d+)\s*(?:partly|✘)/i))?.[1];
+      // Links are left out: a commit SHA such as 9fac12d must not read as a second criterion.
+      const named = new Set([...line.replace(/https?:\/\/\S+/g, ' ').matchAll(/\bAC(\d+)\b/gi)].map((match) => match[1]));
+      if (counted && named.size > 1) {
+        warnings.push(msg(`"${line.trim()}" names ${named.size} criteria on one line; only AC${counted} counts as proof`,
+          'close reads one criterion per line, so the others stay unproven',
+          'put one `ACn ✔ scenario/result/context <url>` per line, repeating the URL if one proof covers several'));
+      }
       if (/AC\d+/.test(line) && !hasDurableEvidenceUrl(line)) {
         warnings.push(msg(`"${line.trim()}" names an AC but has no URL`,
           'verified evidence without a link cannot be checked later',
@@ -2999,10 +3032,7 @@ function cmdClose(args, flags, deps) {
       if (flags.done !== undefined) {
         const { numbers: requiredACs, malformed: malformedACs } = parseAcceptanceCriteria(issue.body || '');
         const sections = parseSections(issue.body || '');
-        const expectsAcceptanceCriteria = !/^(?:Verify|Decide|Investigate):\s+/i.test(issue.title || '')
-          && (sections['Acceptance criteria'] !== undefined
-            || ['type:bug', 'type:change', 'type:task'].some((label) => hasLabel(issue, label)));
-        if (expectsAcceptanceCriteria && !requiredACs.size && !malformedACs.length) {
+        if (expectsAcceptanceCriteria(issue.title, (issue.labels || []).map(labelName), sections) && !requiredACs.size && !malformedACs.length) {
           print(deps.stdout, msg('the issue has no parseable acceptance criteria',
             'an existing closure marker cannot replace its acceptance contract',
             'restore the acceptance criteria before reconciling closure'));
@@ -3080,7 +3110,6 @@ function cmdClose(args, flags, deps) {
   if (flags.done !== undefined) {
     const sections = parseSections(issue.body || '');
     const isVerifyIssue = /^Verify:\s+/i.test(issue.title || '');
-    const isDecisionIssue = /^(?:Decide|Investigate):\s+/i.test(issue.title || '');
     const isEpicIssue = hasLabel(issue, 'type:epic');
     const hasSuccessSection = sections['Success criteria'] !== undefined;
     if (/^Decide:\s+/i.test(issue.title || '')) {
@@ -3107,9 +3136,7 @@ function cmdClose(args, flags, deps) {
       return EXIT_CODES.INCOMPLETE;
     }
     const { numbers: requiredACs, malformed: malformedACs } = parseAcceptanceCriteria(issue.body || '');
-    const expectsAcceptanceCriteria = !isVerifyIssue && !isDecisionIssue
-      && (sections['Acceptance criteria'] !== undefined
-        || ['type:bug', 'type:change', 'type:task'].some((label) => hasLabel(issue, label)));
+    const expectsCriteria = expectsAcceptanceCriteria(issue.title, (issue.labels || []).map(labelName), sections);
 
     if (malformedACs.length) {
       print(deps.stdout, msg(
@@ -3119,7 +3146,7 @@ function cmdClose(args, flags, deps) {
       ));
       return EXIT_CODES.INCOMPLETE;
     }
-    if (expectsAcceptanceCriteria && !requiredACs.size) {
+    if (expectsCriteria && !requiredACs.size) {
       print(deps.stdout, msg(
         'the issue has no parseable acceptance criteria',
         'closing with zero criteria would make the evidence gate vacuously pass',
@@ -4160,9 +4187,7 @@ function cmdReport(args, flags, deps) {
     const isDecisionIssue = /^(?:Decide|Investigate):\s+/i.test(issue.title || '');
     const isEpicIssue = hasLabel(issue, 'type:epic');
     const requiresSuccessCriteria = isEpicIssue || sections['Success criteria'] !== undefined;
-    const expectsAcceptanceCriteria = !isVerifyIssue && !isDecisionIssue
-      && (sections['Acceptance criteria'] !== undefined
-        || ['type:bug', 'type:change', 'type:task'].some((label) => hasLabel(issue, label)));
+    const expectsCriteria = expectsAcceptanceCriteria(issue.title, (issue.labels || []).map(labelName), sections);
     let contractGaps = [];
     let acceptanceDecisions = new Map();
     if (/^Investigate:\s+/i.test(issue.title || '')) {
@@ -4198,7 +4223,7 @@ function cmdReport(args, flags, deps) {
     }
     const criteriaGap = malformedACs.length
       ? ['acceptance criteria format', ...contractGaps]
-      : (expectsAcceptanceCriteria && !requiredACs.size ? ['acceptance criteria', ...contractGaps] : contractGaps);
+      : (expectsCriteria && !requiredACs.size ? ['acceptance criteria', ...contractGaps] : contractGaps);
     const reopen = latestReopenTime(issue, deps, callGh, repo);
     if (!reopen.ok) {
       truncated.add('closed-as-done review');

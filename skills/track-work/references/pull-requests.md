@@ -133,3 +133,7 @@ cross-repository/Enterprise work with canonical links in context or finding/hand
 not put unsupported PR URLs into verified/closure evidence and expect helper acceptance. Obtain
 supported evidence for the criterion, or leave it open/transfer it through the existing `Verify:`
 [proof rules](evidence-and-closure.md). Broader PR-host/repository support requires a separately implemented and tested helper change.
+
+A change to this skill or its helper is tracked by an issue in the skill's source repository (today
+`iliaim/agent-rules`, `skills/track-work/`) and closed there with its merged PR; a repository that keeps
+a copy of the skill tracks only refreshing that copy, closed with its own refresh PR.
