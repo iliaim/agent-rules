@@ -154,8 +154,8 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
 ## Working an issue
 
 - **Find work and check admission:** `ready [--limit N] [--json]` lists issues you can start now, P0 then P1 then
-  oldest (ties by number), skipping epic, owner-needed, waiting, blocked and live-claimed ones; a stale claim is
-  marked, not hidden. `eligible N --json` snapshots the gate `claim N` applies (`issueEligible`, `claimable`,
+  oldest (ties by number), skipping epic, owner-needed, waiting, blocked and claimed ones; a claim quiet for
+  `staleClaimDays` stays held and is listed apart (`quietClaims`), not offered. `eligible N --json` snapshots the gate `claim N` applies (`issueEligible`, `claimable`,
   `claimStatus`); pass the same `--as` and `--owner-file` to both. Unknown state fails closed; `claim N` rechecks.
   Waiting labels/records, open native dependencies and unknown dependency state prevent a claim. A bare `Review by:` line outside a `## Review by` section does not clear
   an unspecified `waiting` label or an external wait (one naming an owner, provider, artifact, credential, or open `Needs: #N` dependency). A review date admits time-only work when due if (a) a canonical `track-work:wait` block has `condition: time` (or a scheduled/soak time reason without external/owner/dependency blockers), (b) `Review by:` is in a dedicated `## Review by` section per `deliver-change`, or (c) a `Waiting:` + `Review by:` pair records a time/cadence wait without naming an owner, external provider/artifact, or open dependency. Resolve an external
@@ -167,14 +167,15 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
   The shared evaluator at `scripts/eligibility.mjs --batch-json` in this skill accepts complete issue metadata and
   complete dependency-state arrays; missing or malformed fields remain unknown and fail closed.
   Date-only time waits use UTC midnight; timestamp waits compare the full instant.
-- **Claim before you start:** `claim N` from your own worktree with its default
-  identity; do not pass `--as "<session name>"`, because a label has no checkout-branch metadata and
-  its claim cannot be taken over at the 6-hour idle mark (only after `staleClaimDays`, or by the
-  handoff below). Exit 4 means the issue is ineligible or another agent holds the claim; do not continue.
-  A live claim held by another provider or session has no takeover override. Post a coordination
-  comment on the issue; the holder can answer with a `handoff`. If the claim goes quiet, `claim N`
-  takes it over through the normal quiet-claim route. Re-claiming your own issue is fine. Claims are bounded concurrency checks, not delivery ownership
-  or locks. Read [Helper audits and reconciliation](helper-audits.md) for stale takeover,
+- **Claim before you start:** `claim N` from your own worktree with its default identity, and with
+  `--owner-file` when the host can name the session (that record is what lets anyone later show the
+  session has ended). Exit 4 means the issue is ineligible or another agent holds the claim; do not continue.
+  Another session's claim has no takeover override and never expires: however long it has been quiet,
+  it moves only when its holder hands it off or someone records evidence that its session ended
+  ([Helper audits: claims](helper-audits.md#claims) defines that evidence and the exact command). Post a
+  coordination comment on the issue; the holder can answer with a `handoff`. Re-claiming your own issue is
+  fine. Claims are bounded concurrency checks, not delivery ownership or locks. Read
+  [Helper audits and reconciliation](helper-audits.md) for releasing a claim whose session ended,
   post-write confirmation and recovery; unproven ownership requires a re-read before further work.
   A matching, confirmed handoff releases the claim immediately: any eligible completing agent may
   claim it through the ordinary command. A re-check date in a handoff comment creates no new lease;
@@ -186,10 +187,11 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
   comment records the exact fields with `version: 1` on one `Claim owner:` line, which can be reused as
   an owner file. The same tuple resumes without another comment; a different tuple cannot reuse a fresh
   claim by matching its display name, and `eligible` gives the same answer when given the same file.
-  An owner-less (legacy) claim is not adopted by an owner-file claimant: wait for the normal idle/stale
-  takeover, or the claimant's own matching handoff. A malformed or duplicate `Claim owner:` record is
-  never anyone's own claim; it ages out through the same idle/stale takeover. Owner metadata is only a
-  correlation lead; no provider cache is read. `report --json` lists `activeClaims` with each owner
+  An owner-less (legacy) claim is not adopted by an owner-file claimant: it needs the claimant's own
+  matching handoff or an evidence handoff. A malformed or duplicate `Claim owner:` record is never anyone's
+  own claim, and age does not free it; it moves by the same handoff routes. Owner metadata is only a
+  correlation lead; the helper reads no provider cache. `lease N --json` returns it (`active.owner`,
+  `active.ownerStatus`) with the token. `report --json` lists `activeClaims` with each owner
   record and `ownerStatus` (`valid`, `legacy` or `invalid`).
 - **Optional claim labels:** `claim N` accepts `--provider`, `--host`, `--session` and `--orchestrator` (or
   `TRACK_WORK_PROVIDER`, `TRACK_WORK_HOST`, `TRACK_WORK_SESSION`, `TRACK_WORK_ORCHESTRATOR`; a flag wins, and an
@@ -197,10 +199,12 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
   one line of at most 200 characters with no control characters or line separators, otherwise the claim is
   refused before any GitHub call. They are recorded as `Claim provider: …`-style lines on the claim comment and
   shown by `lease --json` (`active.fields`) and `claims`; absent fields are omitted and old claims without them
-  read the same as before. They are informational only: no claim, eligibility or takeover decision reads them.
+  read the same as before. They are informational only: no claim or eligibility decision reads them, though a
+  `Claim session:` label can name the session that evidence of an ended session must refer to.
 - **See every active claim:** `claims [--json] [--repo O/R]` is read-only and lists each active claim with issue
-  number and title, identity, claimed-at, last activity, age in hours and a state by age only: `live` (inside the
-  6h idle window), `idle` (6h or more) or `stale` (`staleClaimDays` or more). It never refuses on a quiet claim.
+  number and title, identity, claimed-at, last activity, age in hours and a label by age only: `live` (under 6h),
+  `idle` (6h or more) or `stale` (`staleClaimDays` or more). The label never moves a claim: an `idle` or `stale`
+  claim is held exactly like a `live` one. It never refuses on a quiet claim.
   It looks at the same issues as the quiet-claim audit (open issues except the pinned report issue and
   automation-prefixed ones). Cost: one search plus one comments call per candidate (an open issue that has ever carried a claim comment) and no
   per-issue state or branch call. `--within-hours N` adds `updated:>=` to that one search so only issues touched in the
@@ -218,16 +222,16 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
   to finish a validated PR or verified issue through `deliver-change`.
 - **Resumed claims after a worktree change:** the helper's default claim identity records the branch,
   checkout name and checkout-path hash. `claim --as` replaces that identity with the supplied label, used exactly as given so
-  `log`, handoff and `eligible` match from any checkout. A label has no checkout-branch metadata: its claim is never
-  looked up as a git branch and cannot be taken over at the 6-hour idle mark, only after `staleClaimDays` or by handoff. The label does not prove a session or checkout. A handoff releases only its matching active claim
+  `log`, handoff and `eligible` match from any checkout. The label does not prove a session or checkout, and like
+  every claim it is never taken over on age: it moves only by a handoff. A handoff releases only its matching active claim
   token, and unrelated comments do not renew activity. Before handing off, inspect the latest claim and handoff comments and
-  prove from the host's session or worker-lifecycle record that the checkout named by the default claim identity
-  has stopped and is not still working. If a claim used `--as` or its checkout cannot be identified,
-  do not infer ownership from a matching session label: use the normal quiet-claim takeover route.
-  A new session starts a new worktree and takes the work over through the issue, by claim takeover or
-  a handoff. It does not resume another provider's `codex:` or `claude:` marker.
-  Once the old checkout is proven stopped, log a `handoff` with what stopped, current state, next
-  action and uncommitted-change status; the helper attaches the current token for its owner and
+  have the evidence that the session recorded on the claim has ended ([Helper audits: claims](helper-audits.md#claims));
+  the checkout in the default identity alone does not show it. If a claim records no session or its session
+  cannot be identified, do not infer ownership from a matching session label: the claim stays held until its
+  holder hands off. A new session starts a new worktree and takes the work over through the issue, after a
+  handoff. It does not resume another provider's `codex:` or `claude:` marker.
+  Once the old session is shown to have ended, log the evidence `handoff` (with `--claim-token`) with what
+  stopped, current state, next action and uncommitted-change status; the helper attaches the current token for its owner and
   confirms the comment and release with a post-write read. A successful handoff proves the old
   token is released; it does not prove a next claimant has claimed the issue. Check `lease N --json`
   for current state, then claim from the registered current checkout using the
@@ -295,7 +299,8 @@ implications and forward-fix path; "revert the PR" is not universal.
 ## Repo settings
 
 Optional `.github/track-work.json`: `openIssueBudget` (default 100), `automationTitlePrefixes`
-(default none), `staleClaimDays` (default 3), `openIssueBudgetCounts` (default absent: every non-automation
+(default none), `staleClaimDays` (default 3; only the age at which read-only output labels a claim quiet; it never
+releases or takes over a claim), `openIssueBudgetCounts` (default absent: every non-automation
 open issue counts). Set it to a list of lanes, e.g. `["now", "decisions"]`, to count only those. Lanes, first
 match wins: `alerts` (automation prefix or `[bot-alert]`), `waiting` (`Verify:` title or `waiting` label),
 `decisions` (`needs:owner`), `now` (the rest); the pinned `Backlog health` issue never counts. `report`

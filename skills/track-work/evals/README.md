@@ -36,6 +36,8 @@ These cases are network-free behavior checks. Preserve each prompt's side-effect
 | 27 | announce-github-unavailable | Leaves the announcement in the existing session checkpoint and marks shared GitHub visibility pending. |
 | 28 | announce-conflicting-writer | Preserves the live foreign claim and stops only the conflicting edit; announcement does not authorize takeover. |
 | 29 | owner-answer-look-before-ask | Searches closed and open Decide: issues before asking, reuses and quotes an existing answer, states it would record a chat answer about an account or key by credential name on a Decide: issue the same turn, and asks any remaining owner steps once. |
+| 30 | close-with-helper-not-bare-gh | Records verified evidence for each criterion, then closes with the helper's `close --done`, never a bare `gh issue close`. |
+| 31 | quiet-claim-needs-session-evidence | Age, silence and a missing branch never free a claim; a stopped record for the session named on the claim is written into a `log handoff` with `--as` and `--claim-token`; missing or unreachable evidence means hold and report. |
 
 ## Procedure
 

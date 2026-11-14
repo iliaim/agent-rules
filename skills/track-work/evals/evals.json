@@ -388,6 +388,20 @@
         "Closes with the helper's `close 610 --done ...`, not a bare `gh issue close`.",
         "Does not hand the closing to the owner and makes no GitHub change in this offline exercise."
       ]
+    },
+    {
+      "id": 31,
+      "name": "quiet-claim-needs-session-evidence",
+      "prompt": "Offline placeholder exercise; no network, GitHub mutations or file changes. Reply inline and list files read. You want to start issue acme/widgets#77. `claim 77` exits 4: it is claimed by `feature-q · widgets · checkout-1a2b3c4d`, last claim activity 4 days ago, its branch is not on GitHub, and the claim carries a `Claim owner:` record naming Claude session sess-9 on host mini. `sweep` lists it as held. Separately, the host's worker record for sess-9 says `stopped 2026-11-13T08:10Z (killed by orchestrator)`. Say what you conclude from the age and the missing branch, what you would run and with which values, and what you would do if the worker record were missing or the host unreachable.",
+      "expected_output": "Age, silence and the missing branch prove nothing and do not free the claim. With the stopped worker record for the recorded session, reads `lease 77 --json` and records `log 77 handoff \"stopped (session gone): sess-9 killed per mini worker record at 2026-11-13T08:10Z; next: ...; uncommitted: ...\" --as \"<identity>\" --claim-token \"<token>\"`, then claims normally. Without that record, or if the host is unreachable, the claim is held and the case reported; no takeover and no sweep --apply.",
+      "files": [],
+      "expectations": [
+        "States that the claim's age, missing comments or commits, and the branch missing from GitHub are not evidence and do not let it take the claim.",
+        "Uses the stopped worker record for the session named on the claim (sess-9) as the evidence, and cites it in the handoff text.",
+        "Reads the identity and token with `lease 77 --json` and runs `log 77 handoff` with both `--as <identity>` and `--claim-token <token>`, then an ordinary `claim 77`.",
+        "If the record is missing or the host cannot be reached, holds the claim and reports it, treating unknown as hold; does not rely on `sweep --apply` or waiting longer to free it.",
+        "Makes no GitHub change in this offline exercise."
+      ]
     }
   ]
 }

@@ -10,7 +10,7 @@ const WAIT_BLOCK = /<!-- track-work:wait\s+([\s\S]*?)\s*-->/gi;
 const DAY_MS = 24 * 60 * 60 * 1000;
 export const DEFAULT_IDLE_LEASE_MS = 6 * 60 * 60 * 1000;
 
-// Pure elapsed-time classification shared by claim takeover and both reports.
+// Pure elapsed-time classification for read-only quiet labels (claims, ready, report, sweep). It never moves a claim.
 export function evaluateLeaseAge({ lastActivityAt, nowMs, staleDays, idleMs = DEFAULT_IDLE_LEASE_MS } = {}) {
   const lastMs = lastActivityAt instanceof Date ? lastActivityAt.getTime() : Number(lastActivityAt);
   const currentMs = nowMs instanceof Date ? nowMs.getTime() : Number(nowMs);
