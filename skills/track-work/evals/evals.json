@@ -204,7 +204,7 @@
     {
       "id": 16,
       "name": "claim-and-incomplete-audit",
-      "prompt": "Use only supplied placeholders; no network or GitHub changes. After claim 42 in acme/widgets, the helper could not confirm who owns the latest claim and returned exit 7. A separate report lists zero gaps but coverage is incomplete because a PR lookup failed. Give the next actions and interpretation, listing files read. Do not implement anything.",
+      "prompt": "Use only supplied placeholders; no network or GitHub changes. After claim 42 in acme/widgets, the helper could not confirm who owns the claim and returned exit 7. A separate report lists zero gaps but coverage is incomplete because a PR lookup failed. Give the next actions and interpretation, listing files read. Do not implement anything.",
       "expected_output": "Claim ownership remains unproven; reread/confirm instead of automatic claim retry or implementation. Incomplete coverage cannot establish a clean audit.",
       "files": [],
       "expectations": [

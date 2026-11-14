@@ -66,12 +66,13 @@ an ambiguous mutation or closure audit.
   records rely on it. Older helpers wrote releases without a token, which the next claim superseded, and
   takeovers from before fightcardai#17685 replaced the claim on purpose.
 - **What the check cannot rule out.** GitHub comments have no compare-and-swap, so the check relies on the final
-  read listing every earlier comment. If GitHub serves a list that does not yet show a claim posted just before
-  yours, both sessions can be told they hold the issue; the next read shows the earlier claim as the holder, and
-  the later session's next `claim` exits 4. Two sessions with the same claim identity and no owner record are one
-  claimant to the helper, and both carry on. A helper copy without the first-holds line still writes claims that
-  replace the active one, so a race involving one can still end with both sessions told they hold the issue, or
-  neither.
+  read listing every earlier comment, ordered by GitHub's `created_at` (comment id within the same second). If
+  GitHub serves a list that does not yet show a claim posted just before yours, or stamps a later claim with an
+  earlier time, both sessions can be told they hold the issue; the next read shows the earlier claim as the
+  holder, and the later session's next `claim` exits 4. Two sessions with the same claim identity and no owner
+  record are one claimant to the helper: a session that reads the other's claim is told it already holds the issue.
+  A claim written without the first-holds line (by an older helper copy or by hand) still replaces the active one,
+  so a race involving one can still end with both sessions told they hold the issue, or neither.
 
 ## Structured closure records
 
