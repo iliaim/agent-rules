@@ -2722,6 +2722,11 @@ export function readNextState(body) {
   return match ? parseNextState(match[1]) : null;
 }
 
+// The one writer of the line, shared by `log handoff --state` and `state`; readNextState is its reader.
+function nextStateLine(value) {
+  return `Next state: ${value}`;
+}
+
 function parseNextState(value) {
   if (typeof value !== 'string') return null;
   const match = value.match(/^(?:ready|owner|waiting #[1-9]\d{0,8}|verify #[1-9]\d{0,8}|waiting until (\d{4})-(\d{2})-(\d{2}))$/);
@@ -2772,7 +2777,7 @@ function cmdLog(args, flags, deps) {
     printUsage(deps, 'the blocker key must be a short stable identifier', 'blocker keys deduplicate the same state across reworded comments', 'use a durable key such as provider:video-id');
     return EXIT_CODES.USAGE_ERROR;
   }
-  const keyedText = nextState ? `${text}\nNext state: ${nextState}` : text;
+  const keyedText = nextState ? `${text}\n${nextStateLine(nextState)}` : text;
   const logKey = createHash('sha256').update(flags['blocker-key'] && event === 'blocked'
     ? `${repo}\0${n}\0${event}\0${flags['blocker-key']}`
     : `${repo}\0${n}\0${event}\0${keyedText}`).digest('hex').slice(0, 16);
@@ -2859,7 +2864,7 @@ function cmdLog(args, flags, deps) {
       claimIdentity = identity;
     }
   }
-  const commentBody = `Log · ${event}: ${text}\nLog key: ${logKey}${flags['blocker-key'] && event === 'blocked' ? `\nBlocker key: ${flags['blocker-key']}` : ''}${claimToken ? `\nClaim token: ${claimToken}\nClaim identity: ${claimIdentity}` : ''}${nextState ? `\nNext state: ${nextState}` : ''}`;
+  const commentBody = `Log · ${event}: ${text}\nLog key: ${logKey}${flags['blocker-key'] && event === 'blocked' ? `\nBlocker key: ${flags['blocker-key']}` : ''}${claimToken ? `\nClaim token: ${claimToken}\nClaim identity: ${claimIdentity}` : ''}${nextState ? `\n${nextStateLine(nextState)}` : ''}`;
   const commentArgs = ['issue', 'comment', String(n), '--repo', repo, '--body', commentBody];
 
   if (flags['dry-run']) {
@@ -2910,6 +2915,68 @@ function cmdLog(args, flags, deps) {
     return EXIT_CODES.OK;
   }
   print(deps.stdout, `Logged on #${n}: ${posted.result.stdout.trim()}`);
+  return EXIT_CODES.OK;
+}
+
+// `state <N> "<value>"`: whoever read an open issue nobody holds records its next state, in the same exact form a
+// handoff uses, without taking a claim. The comment carries no claim token or identity, so it cannot start, move
+// or release a claim. On a held issue it changes nothing: the holder records the state with its handoff.
+function cmdState(args, flags, deps) {
+  const n = parseIssueNumber(args[0]);
+  if (n === null) {
+    printUsage(deps, `'${args[0] ?? ''}' is not a valid issue number`, 'state needs a specific issue',
+      'run `issue.mjs state <number> "<value>"`');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  const state = args[1] === undefined ? null : parseNextState(args[1]);
+  if (!state) {
+    printUsage(deps, args[1] === undefined ? 'no next state was given' : `${JSON.stringify(String(args[1]).slice(0, 60))} is not a valid next state`,
+      'the helper records only an exact value and reads no prose', `run \`issue.mjs state ${n} "<value>"\` with one of: ${NEXT_STATE_FORMS}`);
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  const repo = repoOrFail(flags, deps);
+  if (!repo) return EXIT_CODES.GH_FAILURE;
+
+  const issueArgs = ['api', `repos/${repo}/issues/${n}`];
+  const issueResult = execGh(deps, issueArgs);
+  if (!issueResult) return EXIT_CODES.GH_FAILURE;
+  const issue = readIssueFor(repo, n, issueResult, 'state issue');
+  if (!issue.ok) {
+    print(deps.stderr, msg('state issue lookup returned incomplete data', issue.reason, 'repair the GitHub response and retry'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  if (issue.value.state !== 'open') {
+    printUsage(deps, `#${n} is closed`, 'a closed issue waits for nothing', 'record a next state only on an open issue');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  const commentsResult = execGh(deps, ['api', `repos/${repo}/issues/${n}/comments`, '--paginate']);
+  if (!commentsResult) return EXIT_CODES.GH_FAILURE;
+  const comments = readPaginated(commentsResult, 'state comments', isIssueComment);
+  if (!comments.ok) {
+    print(deps.stderr, msg('state comments returned incomplete data', comments.reason, 'repair the GitHub response and retry'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  const active = activeClaimStatus(comments.value);
+  if (active) {
+    print(deps.stderr, msg(`#${n} is claimed by ${active.identity}, so nothing was recorded`,
+      'the holder records the next state; a claim is never taken or moved by this command',
+      `ask the holder to run \`${shJoin(['log', n, 'handoff', 'stopped; next: ...; uncommitted: ...', '--state', '<value>'])}\``));
+    return EXIT_CODES.CLAIM_LOST;
+  }
+  const latest = comments.value.at(-1);
+  if (latest && readNextState(latest.body || '') === state) {
+    print(deps.stdout, `#${n} already records next state "${state}" as its latest comment; nothing posted.`);
+    return EXIT_CODES.OK;
+  }
+  const commentArgs = ['issue', 'comment', String(n), '--repo', repo, '--body',
+    `Log · state: recorded by a reader; no claim held\n${nextStateLine(state)}`];
+  if (flags['dry-run']) {
+    printDryRun(deps, [commentArgs]);
+    return EXIT_CODES.OK;
+  }
+  const posted = execMutation(deps, commentArgs);
+  if (!posted.ok) return posted.code;
+  print(deps.stdout, `Recorded next state "${state}" on #${n}: ${posted.result.stdout.trim()}`);
   return EXIT_CODES.OK;
 }
 
@@ -4656,6 +4723,7 @@ function printHelp(deps) {
     '  eligible <N> --json [--as "<identity>"] [--owner-file F] [--repo O/R] (read-only issue and lease admission snapshot)',
     '  owner <N> --owner NAME --next ACTION --acknowledged RECEIPT [--dry-run] [--repo O/R] (durable delivery owner)',
     '  log <N> <finding|handoff|verified|blocked> ["<text>"] [--text-file F|-] [--blocker-key K] [--claim-token T] [--state ready|waiting #N|waiting until YYYY-MM-DD|owner|verify #N (handoff)] [--dry-run] [--repo O/R]',
+    '  state <N> "<value>" [--dry-run] [--repo O/R] (records the next state of an open issue nobody holds, in the form `log --state` takes; changes nothing if the issue is claimed)',
     '  close <N> --done "<text>" [--text-file F|-] [--success "<text>"] [--deferred-to M] [--dry-run] [--repo O/R]',
     '  close <N> --not-planned --why "<text>" [--text-file F|-] [--dry-run] [--repo O/R]',
     '  close <N> --duplicate-of M [--dry-run] [--repo O/R]',
@@ -4687,7 +4755,7 @@ function printHelp(deps) {
 // C0/C1 controls (includes CR, LF, NEL, DEL) plus the Unicode line and paragraph separators.
 const CLAIM_IDENTITY_FORBIDDEN = /\p{Cc}|\p{Zl}|\p{Zp}/u;
 
-const COMMANDS = { new: cmdNew, claim: cmdClaim, lease: cmdLease, claims: cmdClaims, ready: cmdReady, sweep: cmdSweep, eligible: cmdEligible, owner: cmdOwner, log: cmdLog, close: cmdClose, answer: cmdAnswer, link: cmdLink, report: cmdReport, setup: cmdSetup };
+const COMMANDS = { new: cmdNew, claim: cmdClaim, lease: cmdLease, claims: cmdClaims, ready: cmdReady, sweep: cmdSweep, eligible: cmdEligible, owner: cmdOwner, log: cmdLog, state: cmdState, close: cmdClose, answer: cmdAnswer, link: cmdLink, report: cmdReport, setup: cmdSetup };
 
 export async function run(argv, deps) {
   if (argv.includes('--claims-only') && argv[0] !== 'report') {

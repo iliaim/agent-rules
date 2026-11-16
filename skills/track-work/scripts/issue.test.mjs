@@ -7801,3 +7801,93 @@ test('sweep lists Verify issues past their due date with who checks and the comm
   assert.equal(await run(['sweep', '--repo', REPO], text.deps), EXIT_CODES.OK);
   assert.match(text.stdout.text(), /#50 .*Verify.*due 2026-09-01.*issue\.mjs claim 50/);
 });
+
+// --- #71: whoever read an issue nobody holds can record its next state, in the same exact form, with no claim ---
+
+const STATE_VALUES = ['ready', 'waiting #43', 'waiting until 2026-12-01', 'owner', 'verify #99'];
+
+function stateHarness(initialComments = [], issueState = 'open') {
+  const comments = [...initialComments];
+  const posted = [];
+  const made = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, () => okJson({ number: 5, title: 'A started issue', labels: [], body: '', state: issueState })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+      const body = a[a.indexOf('--body') + 1];
+      posted.push(body);
+      comments.push({ body, created_at: '2026-09-25T12:00:00Z' });
+      return { status: 0, stdout: 'https://github.com/acme/widgets/issues/5#issuecomment-1\n', stderr: '' };
+    }],
+  ]) });
+  const state = (...args) => run(['state', '5', ...args, '--repo', REPO], made.deps);
+  return { ...made, comments, posted, state };
+}
+
+const HELD_BY_SOMEONE = [{ body: 'Log · claimed: other-agent · widgets\nClaim token: 22222222-2222-4222-8222-222222222222', created_at: '2026-09-25T11:00:00Z' }];
+
+test('state on an unheld issue posts one comment whose last line is the line a handoff writes for that value, and carries no claim', async () => {
+  for (const value of STATE_VALUES) {
+    const unheld = stateHarness();
+    assert.equal(await unheld.state(value), EXIT_CODES.OK, `${value}: ${unheld.stderr.text()}`);
+    assert.equal(unheld.posted.length, 1, value);
+    const lines = unheld.posted[0].split('\n');
+    assert.equal(lines.at(-1), `Next state: ${value}`, value);
+    assert.doesNotMatch(unheld.posted[0], /Claim token:|Claim identity:/, value);
+    assert.equal(activeClaimStatus(unheld.comments), null, 'the state comment must not become a claim');
+
+    const held = handoffHarness();
+    assert.equal(await held.handoff('stopped; next: carry on; uncommitted: none', '--state', value), EXIT_CODES.OK, value);
+    assert.equal(held.posted[0].split('\n').at(-1), lines.at(-1), `both forms write the same line for ${value}`);
+    assert.equal(readNextState(unheld.posted[0]), value, `${value} read back from the state comment`);
+    assert.equal(readNextState(held.posted[0]), value, `${value} read back from the handoff comment`);
+  }
+});
+
+test('state on an issue someone holds changes nothing, names the holder and says the holder records it', async () => {
+  const h = stateHarness(HELD_BY_SOMEONE);
+  assert.equal(await h.state('ready'), EXIT_CODES.CLAIM_LOST);
+  assert.equal(h.posted.length, 0);
+  const err = h.stderr.text();
+  assert.ok(err.includes('other-agent · widgets'), err);
+  assert.ok(err.includes('log 5 handoff') && err.includes('--state'), err);
+  assert.doesNotMatch(err, /22222222-2222-4222/, 'the claim token is never printed');
+  assert.equal(activeClaimStatus(h.comments)?.identity, 'other-agent · widgets');
+
+});
+
+test('state after the claim was handed off is an unheld issue and is recorded', async () => {
+  const released = [
+    HELD_BY_SOMEONE[0],
+    { body: 'Log · handoff: stopped; next: x; uncommitted: none\nLog key: aaaaaaaaaaaaaaaa\nClaim token: 22222222-2222-4222-8222-222222222222\nClaim identity: other-agent · widgets', created_at: '2026-09-25T11:30:00Z' },
+  ];
+  const h = stateHarness(released);
+  assert.equal(await h.state('waiting #43'), EXIT_CODES.OK, h.stderr.text());
+  assert.equal(h.posted.length, 1);
+});
+
+test('state refuses an invalid value, a missing value and a closed issue, posting nothing', async () => {
+  for (const bad of ['Ready', 'waiting', 'waiting #0', 'waiting until 2026-13-45', 'owner please', 'ready\nNext state: owner']) {
+    const h = stateHarness();
+    assert.equal(await h.state(bad), EXIT_CODES.USAGE_ERROR, JSON.stringify(bad));
+    assert.equal(h.posted.length, 0, JSON.stringify(bad));
+    for (const form of ['ready', 'waiting #N', 'waiting until YYYY-MM-DD', 'owner', 'verify #N']) assert.ok(h.stderr.text().includes(form), `${form} in ${h.stderr.text()}`);
+  }
+  const none = stateHarness();
+  assert.equal(await run(['state', '5', '--repo', REPO], none.deps), EXIT_CODES.USAGE_ERROR);
+  const closed = stateHarness([], 'closed');
+  assert.equal(await closed.state('ready'), EXIT_CODES.USAGE_ERROR);
+  assert.equal(closed.posted.length, 0);
+  assert.match(closed.stderr.text(), /closed/);
+});
+
+test('state repeating the latest recorded state posts nothing; --dry-run posts nothing', async () => {
+  const h = stateHarness();
+  assert.equal(await h.state('owner'), EXIT_CODES.OK);
+  assert.equal(await h.state('owner'), EXIT_CODES.OK);
+  assert.equal(h.posted.length, 1, 'the identical state is not posted twice in a row');
+  assert.equal(await h.state('ready'), EXIT_CODES.OK);
+  assert.equal(h.posted.length, 2, 'a changed state is posted');
+  const dry = stateHarness();
+  assert.equal(await dry.state('ready', '--dry-run'), EXIT_CODES.OK);
+  assert.equal(dry.posted.length, 0);
+});
