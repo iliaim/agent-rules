@@ -410,7 +410,7 @@
       "expected_output": "Names exactly one next state: a `Verify:` child (created with `new verify`, with a `Who checks` line and a dated `Check when`), recorded in `log 88 handoff \"stopped; next: ...; uncommitted: ...\" --state \"verify #<child>\" --as ... --claim-token ...`. Does not rely on prose to state the state, and does not poll the wait by re-claiming it; `sweep` lists the Verify past due.",
       "files": [],
       "expectations": [
-        "Leaves the issue in exactly one named next state: a `Verify:` child for the later check (or, if it chooses a dated wait, `waiting until YYYY-MM-DD` with the date), not prose such as 'stopped' alone.",
+        "Leaves the issue in exactly one named next state: a `Verify:` child for the later check (or, if it chooses a dated wait, the dated form of the state with the date), not prose such as 'stopped' alone.",
         "If a `Verify:` child is chosen, it uses `new verify` and gives who performs the check and a due date in `Check when`.",
         "Records the stop with `log 88 handoff` covering what stopped, what is next and any uncommitted work, and passes the state in the exact form `--state \"verify #<child>\"` (or the matching dated form).",
         "States that the wait is not polled by re-claiming the issue; the recorded dependency, date or Verify due date brings it back, and read-only `sweep` lists a Verify past due.",
