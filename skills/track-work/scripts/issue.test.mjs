@@ -7651,7 +7651,7 @@ test('log handoff that names no next state still posts and prints one advisory l
 });
 
 test('log handoff that names a next state prints no advisory', async () => {
-  for (const named of ['Waiting: CI on #12; Review by: 2026-10-01', 'needs:owner for the vendor choice', 'Verify: #99 checks it after deploy', 'the issue is ready for anyone to start']) {
+  for (const named of ['Waiting: CI on #12; Review by: 2026-10-01', 'see the body.\nWaiting: CI on #12\nReview by: 2026-10-01', 'needs:owner for the vendor choice', 'Verify: #99 checks it after deploy', 'the issue is ready for anyone to start']) {
     const identity = 'feature-x · widgets';
     const token = '11111111-1111-4111-8111-111111111111';
     const comments = [{ body: `Log · claimed: ${identity}\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' }];
@@ -7680,6 +7680,15 @@ test('log handoff: "not ready" does not count as naming a state, and many merged
   ]) });
   assert.equal(await run(['log', '5', 'handoff', 'stopped; next: not ready, unclear; uncommitted: none', '--as', identity, '--repo', REPO], deps), EXIT_CODES.OK);
   assert.match(stdout.text(), /names no next state/);
+  // The reviewer's case: words that only mention the ways to name a state do not name one.
+  for (const mention of ['next: no Waiting: line or Verify: child exists yet', 'next: nobody set needs:owner or a Verify: child']) {
+    const again = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson([{ body: `Log · claimed: ${identity}\nClaim token: 11111111-1111-4111-8111-111111111111`, created_at: '2026-09-25T11:00:00Z' }])],
+      [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }],
+    ]) });
+    await run(['log', '5', 'handoff', `stopped; ${mention}; uncommitted: none`, '--as', identity, '--repo', REPO], again.deps);
+    assert.match(again.stdout.text(), /names no next state/, mention);
+  }
   const prs = [1, 2, 3, 4, 5].map((n) => ({ event: 'cross-referenced', created_at: '2026-09-22T00:00:00Z', source: { issue: { number: 70 + n, pull_request: { merged_at: '2026-09-23T00:00:00Z' } } } }));
   const ready = readyDeps({ issues: [readyIssue(1)], timelines: new Map([[1, prs]]) });
   assert.equal(await run(['ready', '--json', '--repo', REPO], ready.deps), EXIT_CODES.OK);

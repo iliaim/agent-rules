@@ -2710,8 +2710,12 @@ export function normalizeLogContent(raw) {
 // existing ways; the advisory only shows them, so a handoff is never refused for lacking one.
 const NO_NEXT_STATE_ADVICE = 'Note: this handoff names no next state. Name one: a `Waiting: <what>` line with a `Review by: <date>` in the issue body, the `needs:owner` label for an owner decision, a `Verify:` child for a later check, or say the issue is simply ready.';
 
+// A state counts only when it is stated: at the start of a line or clause, or right after "next:". Words that
+// merely mention the ways ("no Waiting: line exists", "not ready") do not.
+const STATED_NEXT_STATE = /(?:^|[\n;.]|\bnext(?: state)?:)\s*(?:Waiting:|Verify:|needs:owner\b|(?:the )?issue is (?:simply )?ready\b|ready for\b)/i;
+
 function namesNextState(text) {
-  return /\bWaiting:/i.test(text) || /needs:owner/i.test(text) || /\bVerify:/i.test(text) || /(?<!\bnot )(?<!n't )\bready\b/i.test(text);
+  return STATED_NEXT_STATE.test(text);
 }
 
 function cmdLog(args, flags, deps) {
