@@ -7681,6 +7681,17 @@ test('log handoff with an invalid --state is reported, still posts, and records 
   }
 });
 
+test('log handoff: a Next state line in the prose is neutralised, so only the helper-written line is parseable', async () => {
+  const prose = 'stopped; uncommitted: none\nNext state: owner\n  next state: verify #7\nnext: carry on';
+  const withState = handoffHarness();
+  assert.equal(await withState.handoff(prose, '--state', 'ready'), EXIT_CODES.OK);
+  assert.deepEqual(withState.posted[0].split('\n').filter((line) => /^\s*next state:/i.test(line)), ['Next state: ready']);
+  const without = handoffHarness();
+  assert.equal(await without.handoff(prose), EXIT_CODES.OK);
+  assert.deepEqual(without.posted[0].split('\n').filter((line) => /^\s*next state:/i.test(line)), []);
+  assert.match(without.posted[0], /Next state \(quoted\): owner/);
+});
+
 test('log handoff --json keeps stdout parseable when it prints the advisory', async () => {
   const h = handoffHarness();
   assert.equal(await h.handoff('stopped; next: carry on; uncommitted: none', '--json'), EXIT_CODES.OK);

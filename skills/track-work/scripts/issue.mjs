@@ -2750,6 +2750,8 @@ function cmdLog(args, flags, deps) {
   if (event === 'handoff') {
     const notes = flags.json ? deps.stderr : deps.stdout;
     const state = flags.state === undefined ? null : parseNextState(flags.state);
+    // Only the helper writes a `Next state:` line; one in the prose is quoted so a reader parses a single line.
+    text = text.replace(/^([ \t]*)next state:/gim, '$1Next state (quoted):');
     if (state) text = `${text}\nNext state: ${state}`;
     else if (flags.state === undefined) print(notes, NO_NEXT_STATE_ADVICE);
     else print(notes, `Note: ${JSON.stringify(String(flags.state).slice(0, 60))} is not a valid next state (${NEXT_STATE_FORMS}); the handoff is posted without one.`);
