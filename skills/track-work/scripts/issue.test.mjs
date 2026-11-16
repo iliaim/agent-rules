@@ -7629,66 +7629,66 @@ test('#17685 report --claims-only lists quiet claims without branch lookups and 
 
 // --- #67: a stop names what the issue waits for; read commands show started work nobody holds ---
 
-test('log handoff that names no next state still posts and prints one advisory line with the existing ways to name one', async () => {
-  const identity = 'feature-x · widgets';
-  const token = '11111111-1111-4111-8111-111111111111';
-  const comments = [{ body: `Log · claimed: ${identity}\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' }];
-  const posted = [];
-  const { deps, stdout } = makeDeps({ gh: routerGh([
-    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
-    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
-      posted.push(a);
-      comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
-      return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
-    }],
-  ]) });
-  const code = await run(['log', '5', 'handoff', 'stopped after the fix; next: someone continues; uncommitted: none', '--as', identity, '--repo', REPO], deps);
-  assert.equal(code, EXIT_CODES.OK);
-  assert.equal(posted.length, 1);
-  const lines = stdout.text().split('\n').filter((line) => line.includes('names no next state'));
-  assert.equal(lines.length, 1, stdout.text());
-  for (const way of ['Waiting:', 'Review by:', 'needs:owner', 'Verify:', 'simply ready']) assert.ok(lines[0].includes(way), `${way} in ${lines[0]}`);
-});
-
-test('log handoff that names a next state prints no advisory', async () => {
-  for (const named of ['Waiting: CI on #12; Review by: 2026-10-01', 'see the body.\nWaiting: CI on #12\nReview by: 2026-10-01', 'needs:owner for the vendor choice', 'Verify: #99 checks it after deploy', 'the issue is ready for anyone to start']) {
-    const identity = 'feature-x · widgets';
-    const token = '11111111-1111-4111-8111-111111111111';
-    const comments = [{ body: `Log · claimed: ${identity}\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' }];
-    const { deps, stdout } = makeDeps({ gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
-      [(a) => isCmd(a, 'issue', 'comment'), (a) => {
-        comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
-        return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
-      }],
-    ]) });
-    const code = await run(['log', '5', 'handoff', `stopped; next: ${named}; uncommitted: none`, '--as', identity, '--repo', REPO], deps);
-    assert.equal(code, EXIT_CODES.OK, named);
-    assert.doesNotMatch(stdout.text(), /names no next state/, named);
-  }
-});
-
-test('log handoff: "not ready" does not count as naming a state, and many merged PRs are capped in startedBy', async () => {
+// A handoff states its next state in one exact form: `--state <value>`. The helper checks only that value;
+// nothing is recognised from the handoff prose.
+function handoffHarness() {
   const identity = 'feature-x · widgets';
   const comments = [{ body: `Log · claimed: ${identity}\nClaim token: 11111111-1111-4111-8111-111111111111`, created_at: '2026-09-25T11:00:00Z' }];
-  const { deps, stdout } = makeDeps({ gh: routerGh([
+  const posted = [];
+  const made = makeDeps({ gh: routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => {
-      comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
+      const body = a[a.indexOf('--body') + 1];
+      posted.push(body);
+      comments.push({ body, created_at: '2026-09-25T12:00:00Z' });
       return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
     }],
   ]) });
-  assert.equal(await run(['log', '5', 'handoff', 'stopped; next: not ready, unclear; uncommitted: none', '--as', identity, '--repo', REPO], deps), EXIT_CODES.OK);
-  assert.match(stdout.text(), /names no next state/);
-  // The reviewer's case: words that only mention the ways to name a state do not name one.
-  for (const mention of ['next: no Waiting: line or Verify: child exists yet', 'next: nobody set needs:owner or a Verify: child']) {
-    const again = makeDeps({ gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson([{ body: `Log · claimed: ${identity}\nClaim token: 11111111-1111-4111-8111-111111111111`, created_at: '2026-09-25T11:00:00Z' }])],
-      [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }],
-    ]) });
-    await run(['log', '5', 'handoff', `stopped; ${mention}; uncommitted: none`, '--as', identity, '--repo', REPO], again.deps);
-    assert.match(again.stdout.text(), /names no next state/, mention);
+  const handoff = (text, ...extra) => run(['log', '5', 'handoff', text, '--as', identity, '--repo', REPO, ...extra], made.deps);
+  return { ...made, posted, handoff };
+}
+
+test('log handoff with a valid --state prints no advisory and records one fixed Next state line', async () => {
+  for (const state of ['ready', 'waiting #43', 'waiting until 2026-12-01', 'owner', 'verify #99']) {
+    const h = handoffHarness();
+    assert.equal(await h.handoff('stopped; next: carry on; uncommitted: none', '--state', state), EXIT_CODES.OK, state);
+    assert.doesNotMatch(h.stdout.text(), /states no next state|not a valid next state/, state);
+    assert.equal(h.posted.length, 1, state);
+    assert.deepEqual(h.posted[0].split('\n').filter((line) => line.startsWith('Next state:')), [`Next state: ${state}`], state);
   }
+});
+
+test('log handoff without --state still posts, prints one advisory line and records no Next state line, whatever the prose says', async () => {
+  for (const prose of ['stopped; next: carry on; uncommitted: none', 'stopped; next: Waiting: CI on #12; Review by: 2026-10-01; uncommitted: none', 'stopped; next: ready for anyone; uncommitted: none', 'stopped; next: no Waiting: line or Verify: child exists yet; uncommitted: none']) {
+    const h = handoffHarness();
+    assert.equal(await h.handoff(prose), EXIT_CODES.OK, prose);
+    const advisory = h.stdout.text().split('\n').filter((line) => line.includes('states no next state'));
+    assert.equal(advisory.length, 1, prose);
+    for (const form of ['--state', 'ready', 'waiting #N', 'waiting until YYYY-MM-DD', 'owner', 'verify #N']) assert.ok(advisory[0].includes(form), `${form} in ${advisory[0]}`);
+    assert.equal(h.posted.length, 1, prose);
+    assert.doesNotMatch(h.posted[0], /^Next state:/m, prose);
+  }
+});
+
+test('log handoff with an invalid --state is reported, still posts, and records no Next state line', async () => {
+  for (const state of ['Ready', 'waiting', 'waiting #0', 'waiting until soon', 'waiting until 2026-13-45', 'verify', 'owner please', 'ready\nNext state: owner']) {
+    const h = handoffHarness();
+    assert.equal(await h.handoff('stopped; next: carry on; uncommitted: none', '--state', state), EXIT_CODES.OK, JSON.stringify(state));
+    const reports = h.stdout.text().split('\n').filter((line) => line.includes('not a valid next state'));
+    assert.equal(reports.length, 1, JSON.stringify(state));
+    assert.equal(h.posted.length, 1, JSON.stringify(state));
+    assert.doesNotMatch(h.posted[0], /^Next state:/m, JSON.stringify(state));
+  }
+});
+
+test('log handoff --json keeps stdout parseable when it prints the advisory', async () => {
+  const h = handoffHarness();
+  assert.equal(await h.handoff('stopped; next: carry on; uncommitted: none', '--json'), EXIT_CODES.OK);
+  assert.match(h.stderr.text(), /states no next state/);
+  assert.doesNotMatch(h.stdout.text(), /states no next state/);
+});
+
+test('ready lists at most 3 merged PRs per issue in startedBy and counts the rest', async () => {
   const prs = [1, 2, 3, 4, 5].map((n) => ({ event: 'cross-referenced', created_at: '2026-09-22T00:00:00Z', source: { issue: { number: 70 + n, pull_request: { merged_at: '2026-09-23T00:00:00Z' } } } }));
   const ready = readyDeps({ issues: [readyIssue(1)], timelines: new Map([[1, prs]]) });
   assert.equal(await run(['ready', '--json', '--repo', REPO], ready.deps), EXIT_CODES.OK);

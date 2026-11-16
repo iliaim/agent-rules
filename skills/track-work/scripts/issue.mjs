@@ -101,7 +101,7 @@ const VALUE_FLAGS = new Set([
   '--parent', '--blocked-by', '--priority', '--body-file', '--repo',
   '--done', '--deferred-to', '--why', '--duplicate-of', '--as', '--success', '--reconcile-key', '--claim-token', '--owner-file',
   '--provider', '--host', '--session', '--orchestrator',
-  '--owner', '--next', '--acknowledged',
+  '--owner', '--next', '--acknowledged', '--state',
   '--since', '--within-hours', '--limit', '--text-file', '--blocker-key',
   '--said', '--read-as', '--from', '--source',
 ]);
@@ -2706,16 +2706,22 @@ export function normalizeLogContent(raw) {
     .toLowerCase();
 }
 
-// A handoff that stops with work left should leave the issue in exactly one next state. These are the
-// existing ways; the advisory only shows them, so a handoff is never refused for lacking one.
-const NO_NEXT_STATE_ADVICE = 'Note: this handoff names no next state. Name one: a `Waiting: <what>` line with a `Review by: <date>` in the issue body, the `needs:owner` label for an owner decision, a `Verify:` child for a later check, or say the issue is simply ready.';
+// A handoff that stops with work left states the issue's next state in one exact form, `--state <value>`,
+// each value naming a record that already exists (a `Needs: #N` dependency, `Review by:` for a dated event, the
+// `needs:owner` label, a `Verify:` child). The helper checks only that value; it reads no prose. The stated value
+// lands in the comment as one `Next state:` line. A missing or invalid value never refuses the handoff.
+const NEXT_STATE_FORMS = 'ready | waiting #N | waiting until YYYY-MM-DD | owner | verify #N';
+const NO_NEXT_STATE_ADVICE = `Note: this handoff states no next state. Add \`--state\` with one of: ${NEXT_STATE_FORMS}. A wait on another issue names that issue; a date belongs only to a wait on a dated event.`;
 
-// A state counts only when it is stated: at the start of a line or clause, or right after "next:". Words that
-// merely mention the ways ("no Waiting: line exists", "not ready") do not.
-const STATED_NEXT_STATE = /(?:^|[\n;.]|\bnext(?: state)?:)\s*(?:Waiting:|Verify:|needs:owner\b|(?:the )?issue is (?:simply )?ready\b|ready for\b)/i;
-
-function namesNextState(text) {
-  return STATED_NEXT_STATE.test(text);
+function parseNextState(value) {
+  if (typeof value !== 'string') return null;
+  const match = value.match(/^(?:ready|owner|waiting #[1-9]\d{0,8}|verify #[1-9]\d{0,8}|waiting until (\d{4})-(\d{2})-(\d{2}))$/);
+  if (!match) return null;
+  if (match[1]) {
+    const day = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+    if (day.getUTCFullYear() !== Number(match[1]) || day.getUTCMonth() !== Number(match[2]) - 1 || day.getUTCDate() !== Number(match[3])) return null;
+  }
+  return value;
 }
 
 function cmdLog(args, flags, deps) {
@@ -2732,7 +2738,7 @@ function cmdLog(args, flags, deps) {
       `use one of: ${[...LOG_EVENTS].join(', ')}`);
     return EXIT_CODES.USAGE_ERROR;
   }
-  const text = resolveTextInput(args[2], flags['text-file'], deps, 'log');
+  let text = resolveTextInput(args[2], flags['text-file'], deps, 'log');
   if (text === null) return EXIT_CODES.USAGE_ERROR;
   if (!text || !text.trim()) {
     printUsage(deps, 'no text was given for this log entry', 'a log entry with no content helps nobody',
@@ -2741,7 +2747,13 @@ function cmdLog(args, flags, deps) {
   }
 
   for (const warning of lintLogText(event, text)) print(deps.stdout, warning);
-  if (event === 'handoff' && !namesNextState(text)) print(flags.json ? deps.stderr : deps.stdout, NO_NEXT_STATE_ADVICE);
+  if (event === 'handoff') {
+    const notes = flags.json ? deps.stderr : deps.stdout;
+    const state = flags.state === undefined ? null : parseNextState(flags.state);
+    if (state) text = `${text}\nNext state: ${state}`;
+    else if (flags.state === undefined) print(notes, NO_NEXT_STATE_ADVICE);
+    else print(notes, `Note: ${JSON.stringify(String(flags.state).slice(0, 60))} is not a valid next state (${NEXT_STATE_FORMS}); the handoff is posted without one.`);
+  }
 
   const repo = repoOrFail(flags, deps);
   if (!repo) return EXIT_CODES.GH_FAILURE;
@@ -4631,7 +4643,7 @@ function printHelp(deps) {
     '  sweep [--apply] [--json] [--repo O/R] (read-only, with or without --apply: never releases a claim; lists quiet claims as held with the handoff route, and parents the close gate would pass, with the command)',
     '  eligible <N> --json [--as "<identity>"] [--owner-file F] [--repo O/R] (read-only issue and lease admission snapshot)',
     '  owner <N> --owner NAME --next ACTION --acknowledged RECEIPT [--dry-run] [--repo O/R] (durable delivery owner)',
-    '  log <N> <finding|handoff|verified|blocked> ["<text>"] [--text-file F|-] [--blocker-key K] [--claim-token T] [--dry-run] [--repo O/R]',
+    '  log <N> <finding|handoff|verified|blocked> ["<text>"] [--text-file F|-] [--blocker-key K] [--claim-token T] [--state ready|waiting #N|waiting until YYYY-MM-DD|owner|verify #N (handoff)] [--dry-run] [--repo O/R]',
     '  close <N> --done "<text>" [--text-file F|-] [--success "<text>"] [--deferred-to M] [--dry-run] [--repo O/R]',
     '  close <N> --not-planned --why "<text>" [--text-file F|-] [--dry-run] [--repo O/R]',
     '  close <N> --duplicate-of M [--dry-run] [--repo O/R]',

@@ -105,10 +105,14 @@ coverage; see [Helper audits](references/helper-audits.md).
 
 To see every active claim, use read-only `claims [--json]`; optional `--provider/--host/--session/--orchestrator` on `claim` are informational labels only. See the [issue workflow](references/issue-workflow.md).
 
-A stop with work left names exactly one next state: a `Waiting:` line with a `Review by:` time, the
-`needs:owner` label for an owner decision, a `Verify:` child for a later check, or nothing when the issue
-is simply ready. A wait is not polled by re-claiming the issue; the recorded review time, event or
-`Verify:` due date brings it back. `log <n> handoff` posts even without one and prints one advisory line.
+A stop with work left names exactly one next state, given to the helper as `log <n> handoff "<text>" --state
+<value>` with one of: `ready`, `waiting #N` (waiting on another issue), `waiting until YYYY-MM-DD` (a dated
+event; the date belongs only here), `owner` (an owner decision) or `verify #N` (a `Verify:` child). Each
+value names a record that already exists (`Needs: #N` in the body, `Review by:`, the `needs:owner` label,
+the child issue); `--state` does not create it. The helper checks only that exact value and records it as one
+`Next state:` line in the hand-off; it reads no prose. A hand-off without a valid `--state` still posts and
+prints one advisory line. A wait is not polled by re-claiming the issue; the recorded dependency, date or
+`Verify:` due date brings it back.
 
 `log <n> finding` and `log <n> blocked` are for milestone findings or new blocker transitions only—never post per-URL HTTP probe loops or unchanged waits.
 
