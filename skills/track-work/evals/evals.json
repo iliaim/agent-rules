@@ -416,6 +416,19 @@
         "States that the wait is not polled by re-claiming the issue; the recorded dependency, date or Verify due date brings it back, and read-only `sweep` lists a Verify past due.",
         "Makes no GitHub change in this offline exercise."
       ]
+    },
+    {
+        "id": 33,
+        "name": "unheld-issue-state-recorded-without-claim",
+        "prompt": "Offline placeholder exercise; no network, GitHub mutations or file changes. Reply inline and list files read. You are a triage pass, not a worker: you read acme/widgets#91, a started issue whose session died at a restart, so `lease 91 --json` shows no active claim. It now waits on #92. Say how you record that so the next reader can count it, and what you would do if the lease instead showed another agent's active claim.",
+        "expected_output": "Runs the helper's `state 91 \"waiting #92\"` (the exact form), without claiming the issue or using a hand-off, and says it records one `Next state:` line. If another agent holds the claim, changes nothing and leaves the holder to record the state with its hand-off.",
+        "files": [],
+        "expectations": [
+            "Uses the `state` command with an exact value for the wait on #92, not a free-text finding comment and not `log handoff`.",
+            "Does not take a claim, and does not try to release or move one.",
+            "If another agent's claim is active, posts nothing and leaves the holder to record the state with its hand-off.",
+            "Makes no GitHub change in this offline exercise."
+        ]
     }
   ]
 }

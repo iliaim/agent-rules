@@ -114,6 +114,10 @@ the child issue); `--state` does not create it. The helper checks only that exac
 prints one advisory line. A wait is not polled by re-claiming the issue; the recorded dependency, date or
 `Verify:` due date brings it back.
 
+Anyone who reads an open issue nobody holds can record its state without a claim: `state <n> "<value>"`
+takes the same exact values and writes the same last `Next state:` line. On an issue someone holds it posts
+nothing and names the holder, who records the state with the hand-off. It takes and releases no claim.
+
 `log <n> finding` and `log <n> blocked` are for milestone findings or new blocker transitions only—never post per-URL HTTP probe loops or unchanged waits.
 
 Owner metadata supplied through `claim --owner-file` is a correlation lead, not current native

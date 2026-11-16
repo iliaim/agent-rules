@@ -257,6 +257,7 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
   - `finding` — something that changes the understanding (and update the description to match);
   - `handoff` — you are stopping: where you stopped, what's next, any uncommitted changes; a next state
     can be recorded with `--state` (form and values: [SKILL.md](../SKILL.md#use-the-helper-within-scope));
+    for an issue nobody holds, `state N "<value>"` records it without a claim (same section);
   - `verified` — one line per criterion: `AC1 ✔ scenario/result/context <link>`;
   - `blocked` — only for blockers outside GitHub (a third party, an owner action). When the same
     blocker is rechecked or reworded, pass the same `--blocker-key` so the helper deduplicates its
