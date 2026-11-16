@@ -2991,7 +2991,11 @@ function cmdState(args, flags, deps) {
   const posted = execMutation(deps, commentArgs);
   if (!posted.ok) return posted.code;
   const after = readComments();
-  const claimedMeanwhile = after.comments ? activeClaimStatus(after.comments) : null;
+  if (!after.comments) {
+    print(deps.stdout, `Next state "${state}" was posted on #${n}, but the check for a claim that landed meanwhile could not be completed; re-read the issue before relying on it.`);
+    return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
+  }
+  const claimedMeanwhile = activeClaimStatus(after.comments);
   if (claimedMeanwhile) {
     print(deps.stdout, `Recorded next state "${state}" on #${n}, but ${claimedMeanwhile.identity} claimed the issue at the same moment; the comment does not change that claim. The holder records its own state with its handoff.`);
     return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
