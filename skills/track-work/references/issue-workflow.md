@@ -96,7 +96,7 @@ checked. Time-sensitive claims need an `as of` timestamp, version, event or vali
 check depends materially on production data/configuration, migrations, external services, traffic,
 performance or monitoring, preserve its exact obligation and trigger on the existing issue unless it
 needs its own owner or independently managed check; follow repository delivery rules for `Verify:` children. A `Verify:`
-task's "Check when" is a date or an event anyone can recognise, never "TBD"; define the target version,
+task's "Who checks" names who performs the check and its "Check when" is a date or an event anyone can recognise, never "TBD" (`sweep` lists the dated ones past due); define the target version,
 observation window, expected signal, minimum sample when material, and what counts as fail or
 inconclusive. Name the check owner or canonical assignment. When an event may not occur or a check
 may be inconclusive, carry a concrete next check/review trigger and action; add a deadline or escalation
@@ -161,7 +161,9 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
 
 - **Find work and check admission:** `ready [--limit N] [--json]` lists issues you can start now, P0 then P1 then
   oldest (ties by number), skipping epic, owner-needed, waiting, blocked and claimed ones; a claim quiet for
-  `staleClaimDays` stays held and is listed apart (`quietClaims`), not offered. `eligible N --json` snapshots the gate `claim N` applies (`issueEligible`, `claimable`,
+  `staleClaimDays` stays held and is listed apart (`quietClaims`), not offered. Each listed issue says whether it
+  was started before (`startedBefore`, with `startedBy`: an earlier `claim` and/or `merged PR #N` that references it;
+  `null` when the pull-request read failed and no claim shows it), so started work can be taken first. `eligible N --json` snapshots the gate `claim N` applies (`issueEligible`, `claimable`,
   `claimStatus`); pass the same `--as` and `--owner-file` to both. Unknown state fails closed; `claim N` rechecks.
   Waiting labels/records, open native dependencies and unknown dependency state prevent a claim. A bare `Review by:` line outside a `## Review by` section does not clear
   an unspecified `waiting` label or an external wait (one naming an owner, provider, artifact, credential, or open `Needs: #N` dependency). A review date admits time-only work when due if (a) a canonical `track-work:wait` block has `condition: time` (or a scheduled/soak time reason without external/owner/dependency blockers), (b) `Review by:` is in a dedicated `## Review by` section per `deliver-change`, or (c) a `Waiting:` + `Review by:` pair records a time/cadence wait without naming an owner, external provider/artifact, or open dependency. Resolve an external
@@ -253,7 +255,9 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
   explicitly pass it to migrate/release that lease. A stale/foreign token never releases a newer claim.
 - **Log milestones only** with `log N <event> "<text>"`:
   - `finding` — something that changes the understanding (and update the description to match);
-  - `handoff` — you are stopping: where you stopped, what's next, any uncommitted changes;
+  - `handoff` — you are stopping: where you stopped, what's next, any uncommitted changes; add
+    `--state ready|waiting #N|waiting until YYYY-MM-DD|owner|verify #N` to record the one next state as a
+    `Next state:` line (checked as an exact value, never read from prose; omitting it only prints an advisory);
   - `verified` — one line per criterion: `AC1 ✔ scenario/result/context <link>`;
   - `blocked` — only for blockers outside GitHub (a third party, an owner action). When the same
     blocker is rechecked or reworded, pass the same `--blocker-key` so the helper deduplicates its

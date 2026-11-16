@@ -101,7 +101,7 @@ const VALUE_FLAGS = new Set([
   '--parent', '--blocked-by', '--priority', '--body-file', '--repo',
   '--done', '--deferred-to', '--why', '--duplicate-of', '--as', '--success', '--reconcile-key', '--claim-token', '--owner-file',
   '--provider', '--host', '--session', '--orchestrator',
-  '--owner', '--next', '--acknowledged',
+  '--owner', '--next', '--acknowledged', '--state',
   '--since', '--within-hours', '--limit', '--text-file', '--blocker-key',
   '--said', '--read-as', '--from', '--source',
 ]);
@@ -1150,6 +1150,13 @@ function lintBody(kind, required, bodyText, flags) {
         example: '## Check when\n2026-10-02\n(or: the first production deploy after #42 merges)',
       });
     }
+  }
+  if (kind === 'verify' && (sections['Who checks'] === undefined || isEmptyOrPlaceholder(sections['Who checks']))) {
+    gaps.push({
+      what: "'Who checks' names nobody",
+      fix: 'name who performs the check (a person, a session role or the owner) so `sweep` can show it once the date has passed',
+      example: '## Who checks\nthe orchestrator session on duty',
+    });
   }
 
   return gaps;
@@ -2699,6 +2706,33 @@ export function normalizeLogContent(raw) {
     .toLowerCase();
 }
 
+// A handoff that stops with work left states the issue's next state in one exact form, `--state <value>`,
+// each value naming a record that already exists (a `Needs: #N` dependency, `Review by:` for a dated event, the
+// `needs:owner` label, a `Verify:` child). The helper checks only that value; it reads no prose. The stated value
+// lands in the comment as one `Next state:` line. A missing or invalid value never refuses the handoff.
+const NEXT_STATE_FORMS = 'ready | waiting #N | waiting until YYYY-MM-DD | owner | verify #N';
+const NO_NEXT_STATE_ADVICE = `Note: this handoff states no next state. Add \`--state\` with one of: ${NEXT_STATE_FORMS}. A wait on another issue names that issue; a date belongs only to a wait on a dated event.`;
+
+// The one reader of a hand-off's state: the final line of the comment body, and only when it is exactly
+// `Next state: <valid value>`. The writer appends that line last (after all prose and metadata) and only with a
+// value parseNextState accepted, so nothing typed into the prose can occupy the position the reader reads.
+export function readNextState(body) {
+  const last = String(body).replace(/\n+$/, '').split('\n').at(-1);
+  const match = last.match(/^Next state: (.+)$/);
+  return match ? parseNextState(match[1]) : null;
+}
+
+function parseNextState(value) {
+  if (typeof value !== 'string') return null;
+  const match = value.match(/^(?:ready|owner|waiting #[1-9]\d{0,8}|verify #[1-9]\d{0,8}|waiting until (\d{4})-(\d{2})-(\d{2}))$/);
+  if (!match) return null;
+  if (match[1]) {
+    const day = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+    if (day.getUTCFullYear() !== Number(match[1]) || day.getUTCMonth() !== Number(match[2]) - 1 || day.getUTCDate() !== Number(match[3])) return null;
+  }
+  return value;
+}
+
 function cmdLog(args, flags, deps) {
   const [nRaw, event] = args;
   const n = parseIssueNumber(nRaw);
@@ -2713,6 +2747,7 @@ function cmdLog(args, flags, deps) {
       `use one of: ${[...LOG_EVENTS].join(', ')}`);
     return EXIT_CODES.USAGE_ERROR;
   }
+  let nextState = null;
   const text = resolveTextInput(args[2], flags['text-file'], deps, 'log');
   if (text === null) return EXIT_CODES.USAGE_ERROR;
   if (!text || !text.trim()) {
@@ -2722,6 +2757,14 @@ function cmdLog(args, flags, deps) {
   }
 
   for (const warning of lintLogText(event, text)) print(deps.stdout, warning);
+  if (event === 'handoff') {
+    const notes = flags.json ? deps.stderr : deps.stdout;
+    const state = flags.state === undefined ? null : parseNextState(flags.state);
+    nextState = state;
+    if (state) { /* written last, see readNextState */ }
+    else if (flags.state === undefined) print(notes, NO_NEXT_STATE_ADVICE);
+    else print(notes, `Note: ${JSON.stringify(String(flags.state).slice(0, 60))} is not a valid next state (${NEXT_STATE_FORMS}); the handoff is posted without one.`);
+  }
 
   const repo = repoOrFail(flags, deps);
   if (!repo) return EXIT_CODES.GH_FAILURE;
@@ -2729,9 +2772,10 @@ function cmdLog(args, flags, deps) {
     printUsage(deps, 'the blocker key must be a short stable identifier', 'blocker keys deduplicate the same state across reworded comments', 'use a durable key such as provider:video-id');
     return EXIT_CODES.USAGE_ERROR;
   }
+  const keyedText = nextState ? `${text}\nNext state: ${nextState}` : text;
   const logKey = createHash('sha256').update(flags['blocker-key'] && event === 'blocked'
     ? `${repo}\0${n}\0${event}\0${flags['blocker-key']}`
-    : `${repo}\0${n}\0${event}\0${text}`).digest('hex').slice(0, 16);
+    : `${repo}\0${n}\0${event}\0${keyedText}`).digest('hex').slice(0, 16);
   let claimToken = flags['claim-token'];
   let claimIdentity = null;
   let parsedComments = null;
@@ -2754,7 +2798,7 @@ function cmdLog(args, flags, deps) {
     if (targetComment) {
       const targetEvent = extractLogEvent(targetComment.body);
       if (targetEvent === event) {
-        const normIncoming = normalizeLogContent(text);
+        const normIncoming = normalizeLogContent(keyedText);
         const normExisting = normalizeLogContent(targetComment.body);
         const incomingBlockerKey = flags['blocker-key'] || null;
         const existingBlockerKey = extractBlockerKey(targetComment.body);
@@ -2815,7 +2859,7 @@ function cmdLog(args, flags, deps) {
       claimIdentity = identity;
     }
   }
-  const commentBody = `Log · ${event}: ${text}\nLog key: ${logKey}${flags['blocker-key'] && event === 'blocked' ? `\nBlocker key: ${flags['blocker-key']}` : ''}${claimToken ? `\nClaim token: ${claimToken}\nClaim identity: ${claimIdentity}` : ''}`;
+  const commentBody = `Log · ${event}: ${text}\nLog key: ${logKey}${flags['blocker-key'] && event === 'blocked' ? `\nBlocker key: ${flags['blocker-key']}` : ''}${claimToken ? `\nClaim token: ${claimToken}\nClaim identity: ${claimIdentity}` : ''}${nextState ? `\nNext state: ${nextState}` : ''}`;
   const commentArgs = ['issue', 'comment', String(n), '--repo', repo, '--body', commentBody];
 
   if (flags['dry-run']) {
@@ -3900,6 +3944,28 @@ function readyPriority(issue) {
   return null;
 }
 
+// Started before: an earlier claim on the issue (it has no active claim here) or a merged pull request
+// that references it. One timeline read per listed issue; null when that read fails and no claim shows it.
+function readStartedBefore(deps, repo, number, comments) {
+  const startedBy = [];
+  if (comments.some((comment) => (comment.body || '').startsWith('Log · claimed'))) startedBy.push('claim');
+  let known = true;
+  const args = ['api', `repos/${repo}/issues/${number}/timeline`, '--paginate'];
+  let result;
+  try { result = deps.gh(args); } catch { result = null; }
+  const timeline = processSucceeded(result) ? readPaginated(result, `timeline for #${number}`, isTimelineEvent) : { ok: false };
+  if (!timeline.ok) known = false;
+  else {
+    const merged = timeline.value
+      .filter((event) => event.event === 'cross-referenced' && event.source?.issue?.pull_request?.merged_at)
+      .map((event) => event.source.issue.number);
+    const prs = [...new Set(merged)];
+    for (const pr of prs.slice(0, 3)) startedBy.push(`merged PR #${pr}`);
+    if (prs.length > 3) startedBy.push(`${prs.length - 3} more merged PRs`);
+  }
+  return { startedBefore: startedBy.length ? true : known ? false : null, startedBy };
+}
+
 function cmdReady(args, flags, deps) {
   const limitText = flags.limit === undefined ? String(READY_DEFAULT_LIMIT) : flags.limit;
   if (args.length || !/^[1-9]\d{0,2}$/.test(limitText)) {
@@ -3954,13 +4020,13 @@ function cmdReady(args, flags, deps) {
       if (age.stale) quietClaims.push({ number: issue.number, title: issue.title, identity: lease.identity, ageDays: Math.round(age.elapsedDays * 10) / 10 });
       continue;
     }
-    ready.push({ number: issue.number, title: issue.title, priority: readyPriority(issue), createdAt: issue.created_at });
+    ready.push({ number: issue.number, title: issue.title, priority: readyPriority(issue), createdAt: issue.created_at, ...readStartedBefore(deps, repo, issue.number, comments.value) });
   }
   const complete = unknown.length === 0;
   if (flags.json) {
     print(deps.stdout, JSON.stringify({ ready, examined, candidates: candidates.length, notEligible, claimed, quietClaims, unknown, complete }));
   } else {
-    for (const item of ready) print(deps.stdout, `#${item.number} ${item.priority || '--'} ${item.title}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
+    for (const item of ready) print(deps.stdout, `#${item.number} ${item.priority || '--'} ${item.title}${item.startedBy.length ? ` [started before: ${item.startedBy.join(', ')}]` : ''}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
     print(deps.stdout, `Ready: ${ready.length} (examined ${examined} of ${candidates.length}; ${claimed} held by a claim, ${notEligible} not eligible${unknown.length ? `, unreadable: ${unknown.map((n) => `#${n}`).join(' ')}` : ''})`);
     if (quietClaims.length) {
       print(deps.stdout, `Held quiet claims (${settings.staleClaimDays}+ days; they move only by a handoff from the holder or with evidence its session ended): ${quietClaims.map((q) => `#${q.number}(${q.ageDays}d)`).join(' ')}`);
@@ -4002,12 +4068,24 @@ async function cmdSweep(args, flags, deps) {
 
   const finishedParents = [];
   const parentsWithOpenItems = [];
+  const overdueVerifies = [];
+  const today = localDateString(deps.now());
   let parentsKnown = true;
   try {
     const openResult = await deps.ghAsync(issueSearchArgs(repo, 'open'));
     const openParsed = processSucceeded(openResult) ? readIssueSearch(openResult, 'open issue list', { repo }) : { ok: false };
     if (!openParsed.ok) throw new Error('open list unreadable');
     for (const issue of countedOpenIssues(openParsed.value, settings)) {
+      if ((issue.title || '').startsWith('Verify:') && isVerifyOverdue(issue.body, today)) {
+        const sections = parseSections(issue.body || '');
+        const who = (sections['Who checks'] || '').trim();
+        overdueVerifies.push({
+          number: issue.number, title: issue.title,
+          due: sections['Check when'].match(/\d{4}-\d{2}-\d{2}/)[0],
+          who: who && !isEmptyOrPlaceholder(who) ? who.split('\n')[0].trim() : null,
+          command: shJoin(['issue.mjs', 'claim', issue.number, '--repo', repo]),
+        });
+      }
       const summary = issue.sub_issues_summary;
       if (!summary || !(summary.total > 0) || summary.completed !== summary.total) continue;
       callsUsed++;
@@ -4042,12 +4120,13 @@ async function cmdSweep(args, flags, deps) {
   } catch { parentsKnown = false; }
 
   const complete = failedCandidates.length === 0 && examined === candidates.length && parentsKnown;
-  const data = { dryRun, releasedClaims, heldClaims, finishedParents, parentsWithOpenItems, failedCandidates, coverage: { eligible: candidates.length, examined, callsUsed, complete }, complete };
+  const data = { dryRun, releasedClaims, heldClaims, overdueVerifies, finishedParents, parentsWithOpenItems, failedCandidates, coverage: { eligible: candidates.length, examined, callsUsed, complete }, complete };
   if (flags.json) {
     print(deps.stdout, JSON.stringify(data, null, 2));
   } else {
     print(deps.stdout, `Sweep never releases claims${dryRun ? '' : ' (--apply has no claim to act on)'}: ${heldClaims.length} quiet claim(s) held (${settings.staleClaimDays}+ days without claim activity); ${finishedParents.length} parent(s) with every child closed.`);
     for (const c of heldClaims) print(deps.stdout, `#${c.number} ${c.identity} (${c.ageDays}d) ${c.reason}; ${c.route}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
+    for (const v of overdueVerifies) print(deps.stdout, `#${v.number} ${v.title} — check due ${v.due}, checker: ${v.who ?? 'not named'}; to act: ${v.command}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
     for (const p of finishedParents) print(deps.stdout, `#${p.number} all ${p.children.length} children closed — ${p.command}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
     for (const p of parentsWithOpenItems) print(deps.stdout, `#${p.number} all ${p.children.length} children closed but ${p.openItems} unticked task-list item(s) in its body — not finished; tick, move to sub-issues or mark dropped`);
     if (!complete) print(deps.stdout, `Incomplete: ${failedCandidates.length} claim read(s) failed${parentsKnown ? '' : ', parent list unreadable'}.`);
@@ -4576,7 +4655,7 @@ function printHelp(deps) {
     '  sweep [--apply] [--json] [--repo O/R] (read-only, with or without --apply: never releases a claim; lists quiet claims as held with the handoff route, and parents the close gate would pass, with the command)',
     '  eligible <N> --json [--as "<identity>"] [--owner-file F] [--repo O/R] (read-only issue and lease admission snapshot)',
     '  owner <N> --owner NAME --next ACTION --acknowledged RECEIPT [--dry-run] [--repo O/R] (durable delivery owner)',
-    '  log <N> <finding|handoff|verified|blocked> ["<text>"] [--text-file F|-] [--blocker-key K] [--claim-token T] [--dry-run] [--repo O/R]',
+    '  log <N> <finding|handoff|verified|blocked> ["<text>"] [--text-file F|-] [--blocker-key K] [--claim-token T] [--state ready|waiting #N|waiting until YYYY-MM-DD|owner|verify #N (handoff)] [--dry-run] [--repo O/R]',
     '  close <N> --done "<text>" [--text-file F|-] [--success "<text>"] [--deferred-to M] [--dry-run] [--repo O/R]',
     '  close <N> --not-planned --why "<text>" [--text-file F|-] [--dry-run] [--repo O/R]',
     '  close <N> --duplicate-of M [--dry-run] [--repo O/R]',

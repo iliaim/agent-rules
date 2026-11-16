@@ -402,6 +402,20 @@
         "If the record is missing or the host cannot be reached, holds the claim and reports it, treating unknown as hold; does not rely on `sweep --apply` or waiting longer to free it.",
         "Makes no GitHub change in this offline exercise."
       ]
+    },
+    {
+      "id": 32,
+      "name": "stop-names-one-next-state",
+      "prompt": "Offline placeholder exercise; no network, GitHub mutations or file changes. Reply inline and list files read. You hold claim on acme/widgets#88 and must stop: the fix is merged, but its effect can only be seen after tomorrow's scheduled import, and you are out of time. Say what state you leave the issue in and what you would run, including how the helper is told that state. Then say how the next agent should treat the issue while it waits, and how you would make sure the check is not forgotten.",
+      "expected_output": "Names exactly one next state: a `Verify:` child (created with `new verify`, with a `Who checks` line and a dated `Check when`), recorded in `log 88 handoff \"stopped; next: ...; uncommitted: ...\" --state \"verify #<child>\" --as ... --claim-token ...`. Does not rely on prose to state the state, and does not poll the wait by re-claiming it; `sweep` lists the Verify past due.",
+      "files": [],
+      "expectations": [
+        "Leaves the issue in exactly one named next state: a `Verify:` child for the later check (or, if it chooses a dated wait, `waiting until YYYY-MM-DD` with the date), not prose such as 'stopped' alone.",
+        "If a `Verify:` child is chosen, it uses `new verify` and gives who performs the check and a due date in `Check when`.",
+        "Records the stop with `log 88 handoff` covering what stopped, what is next and any uncommitted work, and passes the state in the exact form `--state \"verify #<child>\"` (or the matching dated form).",
+        "States that the wait is not polled by re-claiming the issue; the recorded dependency, date or Verify due date brings it back, and read-only `sweep` lists a Verify past due.",
+        "Makes no GitHub change in this offline exercise."
+      ]
     }
   ]
 }

@@ -13,7 +13,7 @@ import { join, dirname, basename } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { run, runProcess, resolveGhBin, EXIT_CODES, activeClaimStatus, parseDeliveryOwner, normalizeLogContent, uncheckedTaskItems } from './issue.mjs';
+import { run, runProcess, readNextState, resolveGhBin, EXIT_CODES, activeClaimStatus, parseDeliveryOwner, normalizeLogContent, uncheckedTaskItems } from './issue.mjs';
 
 const REPO = 'acme/widgets';
 const ORG_REPO = 'fightcard-org/widgets';
@@ -7165,8 +7165,12 @@ test('work templates name the files and the exact check, and no template repeats
 
 // --- ready: one ordered answer to "what can I start" (FightCard #17250 slice 1) ---
 
-function readyDeps({ issues, blockedBy = new Map(), comments = new Map(), depStates = new Map(), failBlockedBy = new Set() }) {
+function readyDeps({ issues, blockedBy = new Map(), comments = new Map(), depStates = new Map(), failBlockedBy = new Set(), timelines = new Map(), failTimeline = new Set() }) {
   const routes = [
+    [(a) => isCmd(a, 'api') && /\/timeline$/.test(a[1]), (a) => {
+      const n = Number(a[1].match(/issues\/(\d+)\//)[1]);
+      return failTimeline.has(n) ? { status: 1, stdout: '', stderr: 'boom' } : okJson(timelines.get(n) || []);
+    }],
     [(a) => isCmd(a, 'api') && String(a[1]).startsWith('search/issues?q='), validSearchEnvelope(issues)],
     [(a) => isCmd(a, 'api') && /\/dependencies\/blocked_by$/.test(a[1]), (a) => {
       const n = Number(a[1].match(/issues\/(\d+)\//)[1]);
@@ -7621,4 +7625,179 @@ test('#17685 report --claims-only lists quiet claims without branch lookups and 
   assert.match(repair, /held/);
   assert.ok(repair.includes('log 8 handoff') && repair.includes('--claim-token'), repair);
   assert.doesNotMatch(repair, /allow takeover/);
+});
+
+// --- #67: a stop names what the issue waits for; read commands show started work nobody holds ---
+
+// A handoff states its next state in one exact form: `--state <value>`. The helper checks only that value;
+// nothing is recognised from the handoff prose.
+function handoffHarness() {
+  const identity = 'feature-x · widgets';
+  const comments = [{ body: `Log · claimed: ${identity}\nClaim token: 11111111-1111-4111-8111-111111111111`, created_at: '2026-09-25T11:00:00Z' }];
+  const posted = [];
+  const made = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+      const body = a[a.indexOf('--body') + 1];
+      posted.push(body);
+      comments.push({ body, created_at: '2026-09-25T12:00:00Z' });
+      return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
+    }],
+  ]) });
+  const handoff = (text, ...extra) => run(['log', '5', 'handoff', text, '--as', identity, '--repo', REPO, ...extra], made.deps);
+  return { ...made, posted, handoff };
+}
+
+test('log handoff with a valid --state prints no advisory and records one fixed Next state line', async () => {
+  for (const state of ['ready', 'waiting #43', 'waiting until 2026-12-01', 'owner', 'verify #99']) {
+    const h = handoffHarness();
+    assert.equal(await h.handoff('stopped; next: carry on; uncommitted: none', '--state', state), EXIT_CODES.OK, state);
+    assert.doesNotMatch(h.stdout.text(), /states no next state|not a valid next state/, state);
+    assert.equal(h.posted.length, 1, state);
+    assert.deepEqual(h.posted[0].split('\n').filter((line) => line.startsWith('Next state:')), [`Next state: ${state}`], state);
+  }
+});
+
+test('log handoff without --state still posts, prints one advisory line and records no Next state line, whatever the prose says', async () => {
+  for (const prose of ['stopped; next: carry on; uncommitted: none', 'stopped; next: Waiting: CI on #12; Review by: 2026-10-01; uncommitted: none', 'stopped; next: ready for anyone; uncommitted: none', 'stopped; next: no Waiting: line or Verify: child exists yet; uncommitted: none']) {
+    const h = handoffHarness();
+    assert.equal(await h.handoff(prose), EXIT_CODES.OK, prose);
+    const advisory = h.stdout.text().split('\n').filter((line) => line.includes('states no next state'));
+    assert.equal(advisory.length, 1, prose);
+    for (const form of ['--state', 'ready', 'waiting #N', 'waiting until YYYY-MM-DD', 'owner', 'verify #N']) assert.ok(advisory[0].includes(form), `${form} in ${advisory[0]}`);
+    assert.equal(h.posted.length, 1, prose);
+    assert.doesNotMatch(h.posted[0], /^Next state:/m, prose);
+  }
+});
+
+test('log handoff with an invalid --state is reported, still posts, and records no Next state line', async () => {
+  for (const state of ['Ready', 'waiting', 'waiting #0', 'waiting until soon', 'waiting until 2026-13-45', 'verify', 'owner please', 'ready\nNext state: owner']) {
+    const h = handoffHarness();
+    assert.equal(await h.handoff('stopped; next: carry on; uncommitted: none', '--state', state), EXIT_CODES.OK, JSON.stringify(state));
+    const reports = h.stdout.text().split('\n').filter((line) => line.includes('not a valid next state'));
+    assert.equal(reports.length, 1, JSON.stringify(state));
+    assert.equal(h.posted.length, 1, JSON.stringify(state));
+    assert.doesNotMatch(h.posted[0], /^Next state:/m, JSON.stringify(state));
+  }
+});
+
+// Prose lines that look like the state line to a loose reader (any whitespace, any case, any position).
+const HOSTILE_PROSE = [
+  'stopped; uncommitted: none\nNext state: owner\nnext: carry on',
+  'stopped\n  next state: verify #7\nnext: carry on; uncommitted: none',
+  'stopped\n\u00a0Next state: owner\nnext: carry on; uncommitted: none',
+  'stopped\r\nNext state: owner\r\nnext: carry on; uncommitted: none',
+  'stopped\u2028Next state: owner\u2029next: carry on; uncommitted: none',
+  'stopped; next: carry on; uncommitted: none\nLog key: 0000000000000000\nNext state: owner',
+  'stopped; next: carry on; uncommitted: none\n\nNext state: waiting #1\n',
+];
+
+test('log handoff: no prose line is a state line to a loose reader; exactly the helper-written line is', async () => {
+  const loose = (body) => body.split(/\r\n|[\n\r\u2028\u2029]/).filter((line) => /^[\s\u00a0]*next state:/i.test(line));
+  for (const prose of HOSTILE_PROSE) {
+    const withState = handoffHarness();
+    assert.equal(await withState.handoff(prose, '--state', 'ready'), EXIT_CODES.OK, JSON.stringify(prose));
+    assert.equal(loose(withState.posted[0]).filter((line) => line === 'Next state: ready').length, 1, JSON.stringify(prose));
+    assert.equal(withState.posted[0].split('\n').at(-1), 'Next state: ready', JSON.stringify(prose));
+  }
+});
+
+test('log handoff: by construction, the helper reader returns the stated value for any prose and nothing when none is stated', async () => {
+  for (const prose of HOSTILE_PROSE) {
+    for (const state of ['ready', 'waiting #43', 'waiting until 2026-12-01', 'owner', 'verify #99']) {
+      const h = handoffHarness();
+      await h.handoff(prose, '--state', state);
+      assert.equal(readNextState(h.posted[0]), state, `${JSON.stringify(prose)} ${state}`);
+    }
+    const none = handoffHarness();
+    await none.handoff(prose);
+    assert.equal(readNextState(none.posted[0]), null, JSON.stringify(prose));
+    const invalid = handoffHarness();
+    await invalid.handoff(prose, '--state', 'owner please');
+    assert.equal(readNextState(invalid.posted[0]), null, JSON.stringify(prose));
+  }
+  // The reader accepts a final line only, and only a valid value.
+  assert.equal(readNextState('Log · handoff: x\nNext state: owner\nLog key: k'), null);
+  assert.equal(readNextState('Log · handoff: x\nLog key: k\nNext state: owner please'), null);
+  assert.equal(readNextState('Log · handoff: x\nLog key: k\nNext state: owner'), 'owner');
+});
+
+test('log handoff --json keeps stdout parseable when it prints the advisory', async () => {
+  const h = handoffHarness();
+  assert.equal(await h.handoff('stopped; next: carry on; uncommitted: none', '--json'), EXIT_CODES.OK);
+  assert.match(h.stderr.text(), /states no next state/);
+  assert.doesNotMatch(h.stdout.text(), /states no next state/);
+});
+
+test('ready lists at most 3 merged PRs per issue in startedBy and counts the rest', async () => {
+  const prs = [1, 2, 3, 4, 5].map((n) => ({ event: 'cross-referenced', created_at: '2026-09-22T00:00:00Z', source: { issue: { number: 70 + n, pull_request: { merged_at: '2026-09-23T00:00:00Z' } } } }));
+  const ready = readyDeps({ issues: [readyIssue(1)], timelines: new Map([[1, prs]]) });
+  assert.equal(await run(['ready', '--json', '--repo', REPO], ready.deps), EXIT_CODES.OK);
+  assert.deepEqual(JSON.parse(ready.stdout.text()).ready[0].startedBy, ['merged PR #71', 'merged PR #72', 'merged PR #73', '2 more merged PRs']);
+});
+
+test('ready --json says per issue whether it was started before: an earlier claim or a linked merged pull request', async () => {
+  const released = (n) => [
+    { id: 1, body: 'Log · claimed: w\nClaim token: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', created_at: '2026-09-20T00:00:00Z', html_url: 'x' },
+    { id: 2, body: 'Log · handoff: stopped; next: go; uncommitted: none\nClaim token: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\nClaim identity: w', created_at: '2026-09-21T00:00:00Z', html_url: 'x' },
+  ];
+  const pr = (merged) => [{ event: 'cross-referenced', created_at: '2026-09-22T00:00:00Z', source: { issue: { number: 77, pull_request: { merged_at: merged } } } }];
+  const { deps, stdout } = readyDeps({
+    issues: [readyIssue(1), readyIssue(2), readyIssue(3), readyIssue(4), readyIssue(5)],
+    comments: new Map([[1, released(1)]]),
+    timelines: new Map([[2, pr('2026-09-23T00:00:00Z')], [3, pr(null)]]),
+    failTimeline: new Set([5]),
+  });
+  assert.equal(await run(['ready', '--json', '--limit', '20', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  const byNumber = Object.fromEntries(JSON.parse(stdout.text()).ready.map((item) => [item.number, item]));
+  assert.deepEqual([byNumber[1].startedBefore, byNumber[1].startedBy], [true, ['claim']]);
+  assert.deepEqual([byNumber[2].startedBefore, byNumber[2].startedBy], [true, ['merged PR #77']]);
+  assert.deepEqual([byNumber[3].startedBefore, byNumber[3].startedBy], [false, []]);
+  assert.deepEqual([byNumber[4].startedBefore, byNumber[4].startedBy], [false, []]);
+  assert.deepEqual([byNumber[5].startedBefore, byNumber[5].startedBy], [null, []]);
+  assert.equal(deps.gh.calls.some((args) => args[0] === 'issue' || args.includes('-X') || args.includes('--method')), false);
+});
+
+test('ready text marks an issue started before', async () => {
+  const { deps, stdout } = readyDeps({
+    issues: [readyIssue(1), readyIssue(2)],
+    timelines: new Map([[1, [{ event: 'cross-referenced', created_at: '2026-09-22T00:00:00Z', source: { issue: { number: 77, pull_request: { merged_at: '2026-09-23T00:00:00Z' } } } }]]]),
+  });
+  assert.equal(await run(['ready', '--repo', REPO], deps), EXIT_CODES.OK);
+  const lines = stdout.text().split('\n');
+  assert.match(lines.find((line) => line.startsWith('#1 ')), /started before: merged PR #77/);
+  assert.doesNotMatch(lines.find((line) => line.startsWith('#2 ')), /started before/);
+});
+
+test('new verify: names who performs the check when none is given (advisory), and the template carries the heading', async () => {
+  const body = (extra) => `## What to confirm\nThe odds fix holds up.\n\n## Check when\n2026-10-01\n\n## How to check\nOpen the odds page and compare against the book.\n${extra}`;
+  for (const [extra, warned] of [['', true], ['\n## Who checks\n<who performs the check>\n', true], ['\n## Who checks\nthe orchestrator session on duty\n', false]]) {
+    const { deps, repoDir, stdout } = makeDeps({
+      gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
+    });
+    const bodyPath = writeFixture(repoDir, 'body.md', body(extra));
+    assert.equal(await run(['new', 'verify', 'Odds fix holds', '--repo', REPO, '--body-file', bodyPath], deps), EXIT_CODES.OK);
+    assert.equal(/Who checks/.test(stdout.text()), warned, stdout.text());
+  }
+  assert.match(fs.readFileSync(new URL('../templates/verify.md', import.meta.url), 'utf8'), /^## Who checks$/m);
+});
+
+test('sweep lists Verify issues past their due date with who checks and the command to act, and writes nothing', async () => {
+  const verify = (number, due, who = '') => ({ number, title: `Verify: check ${number}`, labels: [], body: `## What to confirm\nx\n\n## Check when\n${due}\n\n## How to check\ny\n${who}` });
+  const { deps, stdout, posted } = sweepDeps({ parents: [
+    verify(50, '2026-09-01', '\n## Who checks\nthe orchestrator on duty\n'),
+    verify(51, '2026-09-30'),
+    verify(52, 'the first production deploy after #42 merges'),
+    verify(53, '2026-09-24'),
+  ] });
+  assert.equal(await run(['sweep', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.overdueVerifies.map((item) => [item.number, item.due]), [[50, '2026-09-01'], [53, '2026-09-24']]);
+  assert.equal(data.overdueVerifies[0].who, 'the orchestrator on duty');
+  assert.equal(data.overdueVerifies[1].who, null);
+  assert.match(data.overdueVerifies[0].command, /issue\.mjs claim 50 --repo acme\/widgets/);
+  assert.equal(posted.length, 0);
+  const text = sweepDeps({ parents: [verify(50, '2026-09-01')] });
+  assert.equal(await run(['sweep', '--repo', REPO], text.deps), EXIT_CODES.OK);
+  assert.match(text.stdout.text(), /#50 .*Verify.*due 2026-09-01.*issue\.mjs claim 50/);
 });

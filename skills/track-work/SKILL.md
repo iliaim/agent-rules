@@ -105,6 +105,15 @@ coverage; see [Helper audits](references/helper-audits.md).
 
 To see every active claim, use read-only `claims [--json]`; optional `--provider/--host/--session/--orchestrator` on `claim` are informational labels only. See the [issue workflow](references/issue-workflow.md).
 
+A stop with work left names exactly one next state, given to the helper as `log <n> handoff "<text>" --state
+"<value>"` (quote it) with one of: `ready`, `waiting #N` (waiting on another issue), `waiting until YYYY-MM-DD` (a dated
+event; the date belongs only here), `owner` (an owner decision) or `verify #N` (a `Verify:` child). Each
+value names a record that already exists (`Needs: #N` in the body, `Review by:`, the `needs:owner` label,
+the child issue); `--state` does not create it. The helper checks only that exact value and records it as one
+`Next state:` line, the last line of the hand-off comment; it reads no prose. A hand-off without a valid `--state` still posts and
+prints one advisory line. A wait is not polled by re-claiming the issue; the recorded dependency, date or
+`Verify:` due date brings it back.
+
 `log <n> finding` and `log <n> blocked` are for milestone findings or new blocker transitions only—never post per-URL HTTP probe loops or unchanged waits.
 
 Owner metadata supplied through `claim --owner-file` is a correlation lead, not current native

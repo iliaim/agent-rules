@@ -52,7 +52,9 @@ an ambiguous mutation or closure audit.
 - `sweep` never releases a claim, with or without `--apply`: it lists quiet claims as held (`heldClaims`, youngest
   first, each with the reason and the handoff route; `releasedClaims` stays empty), and lists each open parent
   whose children are all closed and which `close` would pass, with its command; a parent whose own body still
-  has unticked `- [ ]` items is reported apart with their count, not as finished. It never closes anything.
+  has unticked `- [ ]` items is reported apart with their count, not as finished. It never closes anything. It also
+  lists each open `Verify:` issue whose `Check when` date has passed (`overdueVerifies`: due date, `Who checks`
+  line or none, and the `claim` command to start the check); event-only and future dates are not listed.
 - A claim comment the helper cannot parse (for example `Log · claimed` with no identity) cannot be handed off
   by `--as`. Last resort: a maintainer edits or deletes that comment on GitHub and records why on the issue.
 - **The first unreleased claim holds.** Every claim the helper writes carries the line `Claim rule: first-holds`,
