@@ -255,9 +255,8 @@ Why: file-based trackers and parallel status fields drift apart — IDs collide,
   explicitly pass it to migrate/release that lease. A stale/foreign token never releases a newer claim.
 - **Log milestones only** with `log N <event> "<text>"`:
   - `finding` — something that changes the understanding (and update the description to match);
-  - `handoff` — you are stopping: where you stopped, what's next, any uncommitted changes; add
-    `--state ready|waiting #N|waiting until YYYY-MM-DD|owner|verify #N` to record the one next state as a
-    `Next state:` line (checked as an exact value, never read from prose; omitting it only prints an advisory);
+  - `handoff` — you are stopping: where you stopped, what's next, any uncommitted changes; a next state
+    can be recorded with `--state` (form and values: [SKILL.md](../SKILL.md#use-the-helper-within-scope));
   - `verified` — one line per criterion: `AC1 ✔ scenario/result/context <link>`;
   - `blocked` — only for blockers outside GitHub (a third party, an owner action). When the same
     blocker is rechecked or reworded, pass the same `--blocker-key` so the helper deduplicates its
