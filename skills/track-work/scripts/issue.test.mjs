@@ -7165,8 +7165,12 @@ test('work templates name the files and the exact check, and no template repeats
 
 // --- ready: one ordered answer to "what can I start" (FightCard #17250 slice 1) ---
 
-function readyDeps({ issues, blockedBy = new Map(), comments = new Map(), depStates = new Map(), failBlockedBy = new Set() }) {
+function readyDeps({ issues, blockedBy = new Map(), comments = new Map(), depStates = new Map(), failBlockedBy = new Set(), timelines = new Map(), failTimeline = new Set() }) {
   const routes = [
+    [(a) => isCmd(a, 'api') && /\/timeline$/.test(a[1]), (a) => {
+      const n = Number(a[1].match(/issues\/(\d+)\//)[1]);
+      return failTimeline.has(n) ? { status: 1, stdout: '', stderr: 'boom' } : okJson(timelines.get(n) || []);
+    }],
     [(a) => isCmd(a, 'api') && String(a[1]).startsWith('search/issues?q='), validSearchEnvelope(issues)],
     [(a) => isCmd(a, 'api') && /\/dependencies\/blocked_by$/.test(a[1]), (a) => {
       const n = Number(a[1].match(/issues\/(\d+)\//)[1]);
@@ -7621,4 +7625,129 @@ test('#17685 report --claims-only lists quiet claims without branch lookups and 
   assert.match(repair, /held/);
   assert.ok(repair.includes('log 8 handoff') && repair.includes('--claim-token'), repair);
   assert.doesNotMatch(repair, /allow takeover/);
+});
+
+// --- #67: a stop names what the issue waits for; read commands show started work nobody holds ---
+
+test('log handoff that names no next state still posts and prints one advisory line with the existing ways to name one', async () => {
+  const identity = 'feature-x · widgets';
+  const token = '11111111-1111-4111-8111-111111111111';
+  const comments = [{ body: `Log · claimed: ${identity}\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' }];
+  const posted = [];
+  const { deps, stdout } = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+      posted.push(a);
+      comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
+      return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
+    }],
+  ]) });
+  const code = await run(['log', '5', 'handoff', 'stopped after the fix; next: someone continues; uncommitted: none', '--as', identity, '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.equal(posted.length, 1);
+  const lines = stdout.text().split('\n').filter((line) => line.includes('names no next state'));
+  assert.equal(lines.length, 1, stdout.text());
+  for (const way of ['Waiting:', 'Review by:', 'needs:owner', 'Verify:', 'simply ready']) assert.ok(lines[0].includes(way), `${way} in ${lines[0]}`);
+});
+
+test('log handoff that names a next state prints no advisory', async () => {
+  for (const named of ['Waiting: CI on #12; Review by: 2026-10-01', 'needs:owner for the vendor choice', 'Verify: #99 checks it after deploy', 'the issue is ready for anyone to start']) {
+    const identity = 'feature-x · widgets';
+    const token = '11111111-1111-4111-8111-111111111111';
+    const comments = [{ body: `Log · claimed: ${identity}\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' }];
+    const { deps, stdout } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+      [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+        comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
+        return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
+      }],
+    ]) });
+    const code = await run(['log', '5', 'handoff', `stopped; next: ${named}; uncommitted: none`, '--as', identity, '--repo', REPO], deps);
+    assert.equal(code, EXIT_CODES.OK, named);
+    assert.doesNotMatch(stdout.text(), /names no next state/, named);
+  }
+});
+
+test('log handoff: "not ready" does not count as naming a state, and many merged PRs are capped in startedBy', async () => {
+  const identity = 'feature-x · widgets';
+  const comments = [{ body: `Log · claimed: ${identity}\nClaim token: 11111111-1111-4111-8111-111111111111`, created_at: '2026-09-25T11:00:00Z' }];
+  const { deps, stdout } = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => {
+      comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
+      return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
+    }],
+  ]) });
+  assert.equal(await run(['log', '5', 'handoff', 'stopped; next: not ready, unclear; uncommitted: none', '--as', identity, '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(stdout.text(), /names no next state/);
+  const prs = [1, 2, 3, 4, 5].map((n) => ({ event: 'cross-referenced', created_at: '2026-09-22T00:00:00Z', source: { issue: { number: 70 + n, pull_request: { merged_at: '2026-09-23T00:00:00Z' } } } }));
+  const ready = readyDeps({ issues: [readyIssue(1)], timelines: new Map([[1, prs]]) });
+  assert.equal(await run(['ready', '--json', '--repo', REPO], ready.deps), EXIT_CODES.OK);
+  assert.deepEqual(JSON.parse(ready.stdout.text()).ready[0].startedBy, ['merged PR #71', 'merged PR #72', 'merged PR #73', '2 more merged PRs']);
+});
+
+test('ready --json says per issue whether it was started before: an earlier claim or a linked merged pull request', async () => {
+  const released = (n) => [
+    { id: 1, body: 'Log · claimed: w\nClaim token: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', created_at: '2026-09-20T00:00:00Z', html_url: 'x' },
+    { id: 2, body: 'Log · handoff: stopped; next: go; uncommitted: none\nClaim token: aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa\nClaim identity: w', created_at: '2026-09-21T00:00:00Z', html_url: 'x' },
+  ];
+  const pr = (merged) => [{ event: 'cross-referenced', created_at: '2026-09-22T00:00:00Z', source: { issue: { number: 77, pull_request: { merged_at: merged } } } }];
+  const { deps, stdout } = readyDeps({
+    issues: [readyIssue(1), readyIssue(2), readyIssue(3), readyIssue(4), readyIssue(5)],
+    comments: new Map([[1, released(1)]]),
+    timelines: new Map([[2, pr('2026-09-23T00:00:00Z')], [3, pr(null)]]),
+    failTimeline: new Set([5]),
+  });
+  assert.equal(await run(['ready', '--json', '--limit', '20', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  const byNumber = Object.fromEntries(JSON.parse(stdout.text()).ready.map((item) => [item.number, item]));
+  assert.deepEqual([byNumber[1].startedBefore, byNumber[1].startedBy], [true, ['claim']]);
+  assert.deepEqual([byNumber[2].startedBefore, byNumber[2].startedBy], [true, ['merged PR #77']]);
+  assert.deepEqual([byNumber[3].startedBefore, byNumber[3].startedBy], [false, []]);
+  assert.deepEqual([byNumber[4].startedBefore, byNumber[4].startedBy], [false, []]);
+  assert.deepEqual([byNumber[5].startedBefore, byNumber[5].startedBy], [null, []]);
+  assert.equal(deps.gh.calls.some((args) => args[0] === 'issue' || args.includes('-X') || args.includes('--method')), false);
+});
+
+test('ready text marks an issue started before', async () => {
+  const { deps, stdout } = readyDeps({
+    issues: [readyIssue(1), readyIssue(2)],
+    timelines: new Map([[1, [{ event: 'cross-referenced', created_at: '2026-09-22T00:00:00Z', source: { issue: { number: 77, pull_request: { merged_at: '2026-09-23T00:00:00Z' } } } }]]]),
+  });
+  assert.equal(await run(['ready', '--repo', REPO], deps), EXIT_CODES.OK);
+  const lines = stdout.text().split('\n');
+  assert.match(lines.find((line) => line.startsWith('#1 ')), /started before: merged PR #77/);
+  assert.doesNotMatch(lines.find((line) => line.startsWith('#2 ')), /started before/);
+});
+
+test('new verify: names who performs the check when none is given (advisory), and the template carries the heading', async () => {
+  const body = (extra) => `## What to confirm\nThe odds fix holds up.\n\n## Check when\n2026-10-01\n\n## How to check\nOpen the odds page and compare against the book.\n${extra}`;
+  for (const [extra, warned] of [['', true], ['\n## Who checks\n<who performs the check>\n', true], ['\n## Who checks\nthe orchestrator session on duty\n', false]]) {
+    const { deps, repoDir, stdout } = makeDeps({
+      gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
+    });
+    const bodyPath = writeFixture(repoDir, 'body.md', body(extra));
+    assert.equal(await run(['new', 'verify', 'Odds fix holds', '--repo', REPO, '--body-file', bodyPath], deps), EXIT_CODES.OK);
+    assert.equal(/Who checks/.test(stdout.text()), warned, stdout.text());
+  }
+  assert.match(fs.readFileSync(new URL('../templates/verify.md', import.meta.url), 'utf8'), /^## Who checks$/m);
+});
+
+test('sweep lists Verify issues past their due date with who checks and the command to act, and writes nothing', async () => {
+  const verify = (number, due, who = '') => ({ number, title: `Verify: check ${number}`, labels: [], body: `## What to confirm\nx\n\n## Check when\n${due}\n\n## How to check\ny\n${who}` });
+  const { deps, stdout, posted } = sweepDeps({ parents: [
+    verify(50, '2026-09-01', '\n## Who checks\nthe orchestrator on duty\n'),
+    verify(51, '2026-09-30'),
+    verify(52, 'the first production deploy after #42 merges'),
+    verify(53, '2026-09-24'),
+  ] });
+  assert.equal(await run(['sweep', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.overdueVerifies.map((item) => [item.number, item.due]), [[50, '2026-09-01'], [53, '2026-09-24']]);
+  assert.equal(data.overdueVerifies[0].who, 'the orchestrator on duty');
+  assert.equal(data.overdueVerifies[1].who, null);
+  assert.match(data.overdueVerifies[0].command, /issue\.mjs claim 50 --repo acme\/widgets/);
+  assert.equal(posted.length, 0);
+  const text = sweepDeps({ parents: [verify(50, '2026-09-01')] });
+  assert.equal(await run(['sweep', '--repo', REPO], text.deps), EXIT_CODES.OK);
+  assert.match(text.stdout.text(), /#50 .*Verify.*due 2026-09-01.*issue\.mjs claim 50/);
 });

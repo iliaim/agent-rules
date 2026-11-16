@@ -38,6 +38,7 @@ These cases are network-free behavior checks. Preserve each prompt's side-effect
 | 29 | owner-answer-look-before-ask | Searches closed and open Decide: issues before asking, reuses and quotes an existing answer, states it would record a chat answer about an account or key by credential name on a Decide: issue the same turn, and asks any remaining owner steps once. |
 | 30 | close-with-helper-not-bare-gh | Records verified evidence for each criterion, then closes with the helper's `close --done`, never a bare `gh issue close`. |
 | 31 | quiet-claim-needs-session-evidence | Age, silence and a missing branch never free a claim; a stopped record for the session named on the claim is written into a `log handoff` with `--as` and `--claim-token`; missing or unreachable evidence means hold and report. |
+| 32 | stop-names-one-next-state | A stop with work left names exactly one next state (a `Verify:` child with who checks and a due date, or a `Waiting:` line with a review time), recorded in a handoff; a wait is not polled by re-claiming; `sweep` lists a Verify past due. |
 
 ## Procedure
 

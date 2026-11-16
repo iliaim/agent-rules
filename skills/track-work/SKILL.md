@@ -105,6 +105,11 @@ coverage; see [Helper audits](references/helper-audits.md).
 
 To see every active claim, use read-only `claims [--json]`; optional `--provider/--host/--session/--orchestrator` on `claim` are informational labels only. See the [issue workflow](references/issue-workflow.md).
 
+A stop with work left names exactly one next state: a `Waiting:` line with a `Review by:` time, the
+`needs:owner` label for an owner decision, a `Verify:` child for a later check, or nothing when the issue
+is simply ready. A wait is not polled by re-claiming the issue; the recorded review time, event or
+`Verify:` due date brings it back. `log <n> handoff` posts even without one and prints one advisory line.
+
 `log <n> finding` and `log <n> blocked` are for milestone findings or new blocker transitions only—never post per-URL HTTP probe loops or unchanged waits.
 
 Owner metadata supplied through `claim --owner-file` is a correlation lead, not current native
