@@ -7891,3 +7891,31 @@ test('state repeating the latest recorded state posts nothing; --dry-run posts n
   assert.equal(await dry.state('ready', '--dry-run'), EXIT_CODES.OK);
   assert.equal(dry.posted.length, 0);
 });
+
+// A claim can land while `state` runs; GitHub has no conditional comment, so the helper checks again right before
+// the post and once after it.
+function racingStateHarness(claimAppearsOnRead) {
+  const claim = HELD_BY_SOMEONE[0];
+  const posted = [];
+  let reads = 0;
+  const made = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, () => okJson({ number: 5, title: 'A started issue', labels: [], body: '', state: 'open' })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => { reads += 1; return okJson(reads >= claimAppearsOnRead ? [claim, ...posted.map((body) => ({ body, created_at: '2026-09-25T12:00:00Z' }))] : posted.map((body) => ({ body, created_at: '2026-09-25T12:00:00Z' }))); }],
+    [(a) => isCmd(a, 'issue', 'comment'), (a) => { posted.push(a[a.indexOf('--body') + 1]); return { status: 0, stdout: 'https://github.com/acme/widgets/issues/5#issuecomment-1\n', stderr: '' }; }],
+  ]) });
+  return { ...made, posted, run: () => run(['state', '5', 'ready', '--repo', REPO], made.deps) };
+}
+
+test('state: a claim that lands after the first read but before the post stops the post', async () => {
+  const h = racingStateHarness(2);
+  assert.equal(await h.run(), EXIT_CODES.CLAIM_LOST, h.stderr.text());
+  assert.equal(h.posted.length, 0);
+});
+
+test('state: a claim that lands at the moment of the post is reported, and the comment cannot be read as that claim', async () => {
+  const h = racingStateHarness(3);
+  assert.equal(await h.run(), EXIT_CODES.MUTATION_AUDIT_INCOMPLETE, h.stderr.text());
+  assert.equal(h.posted.length, 1);
+  assert.match(h.stdout.text(), /claimed the issue at the same moment/);
+  assert.equal(activeClaimStatus([HELD_BY_SOMEONE[0], { body: h.posted[0], created_at: '2026-09-25T12:00:00Z' }])?.identity, 'other-agent · widgets');
+});

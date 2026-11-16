@@ -2949,21 +2949,31 @@ function cmdState(args, flags, deps) {
     printUsage(deps, `#${n} is closed`, 'a closed issue waits for nothing', 'record a next state only on an open issue');
     return EXIT_CODES.USAGE_ERROR;
   }
-  const commentsResult = execGh(deps, ['api', `repos/${repo}/issues/${n}/comments`, '--paginate']);
-  if (!commentsResult) return EXIT_CODES.GH_FAILURE;
-  const comments = readPaginated(commentsResult, 'state comments', isIssueComment);
-  if (!comments.ok) {
-    print(deps.stderr, msg('state comments returned incomplete data', comments.reason, 'repair the GitHub response and retry'));
-    return EXIT_CODES.INCOMPLETE;
-  }
-  const active = activeClaimStatus(comments.value);
-  if (active) {
+  // GitHub has no conditional comment, so the claim check is made twice: on first read, and again right
+  // before the post, which leaves only the gap between that last read and the write itself.
+  const readComments = () => {
+    const result = execGh(deps, ['api', `repos/${repo}/issues/${n}/comments`, '--paginate']);
+    if (!result) return { code: EXIT_CODES.GH_FAILURE };
+    const parsed = readPaginated(result, 'state comments', isIssueComment);
+    if (!parsed.ok) {
+      print(deps.stderr, msg('state comments returned incomplete data', parsed.reason, 'repair the GitHub response and retry'));
+      return { code: EXIT_CODES.INCOMPLETE };
+    }
+    return { comments: parsed.value };
+  };
+  const refuseIfHeld = (comments) => {
+    const active = activeClaimStatus(comments);
+    if (!active) return null;
     print(deps.stderr, msg(`#${n} is claimed by ${active.identity}, so nothing was recorded`,
       'the holder records the next state; a claim is never taken or moved by this command',
       `ask the holder to run \`${shJoin(['log', n, 'handoff', 'stopped; next: ...; uncommitted: ...', '--state', '<value>'])}\``));
     return EXIT_CODES.CLAIM_LOST;
-  }
-  const latest = comments.value.at(-1);
+  };
+  const first = readComments();
+  if (!first.comments) return first.code;
+  const heldCode = refuseIfHeld(first.comments);
+  if (heldCode !== null) return heldCode;
+  const latest = first.comments.at(-1);
   if (latest && readNextState(latest.body || '') === state) {
     print(deps.stdout, `#${n} already records next state "${state}" as its latest comment; nothing posted.`);
     return EXIT_CODES.OK;
@@ -2974,8 +2984,18 @@ function cmdState(args, flags, deps) {
     printDryRun(deps, [commentArgs]);
     return EXIT_CODES.OK;
   }
+  const recheck = readComments();
+  if (!recheck.comments) return recheck.code;
+  const lateHeldCode = refuseIfHeld(recheck.comments);
+  if (lateHeldCode !== null) return lateHeldCode;
   const posted = execMutation(deps, commentArgs);
   if (!posted.ok) return posted.code;
+  const after = readComments();
+  const claimedMeanwhile = after.comments ? activeClaimStatus(after.comments) : null;
+  if (claimedMeanwhile) {
+    print(deps.stdout, `Recorded next state "${state}" on #${n}, but ${claimedMeanwhile.identity} claimed the issue at the same moment; the comment does not change that claim. The holder records its own state with its handoff.`);
+    return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
+  }
   print(deps.stdout, `Recorded next state "${state}" on #${n}: ${posted.result.stdout.trim()}`);
   return EXIT_CODES.OK;
 }
