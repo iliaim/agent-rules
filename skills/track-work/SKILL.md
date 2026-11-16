@@ -110,7 +110,7 @@ A stop with work left names exactly one next state, given to the helper as `log 
 event; the date belongs only here), `owner` (an owner decision) or `verify #N` (a `Verify:` child). Each
 value names a record that already exists (`Needs: #N` in the body, `Review by:`, the `needs:owner` label,
 the child issue); `--state` does not create it. The helper checks only that exact value and records it as one
-`Next state:` line in the hand-off; it reads no prose. A hand-off without a valid `--state` still posts and
+`Next state:` line, the last line of the hand-off comment; it reads no prose. A hand-off without a valid `--state` still posts and
 prints one advisory line. A wait is not polled by re-claiming the issue; the recorded dependency, date or
 `Verify:` due date brings it back.
 

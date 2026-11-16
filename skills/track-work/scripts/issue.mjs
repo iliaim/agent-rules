@@ -2713,6 +2713,15 @@ export function normalizeLogContent(raw) {
 const NEXT_STATE_FORMS = 'ready | waiting #N | waiting until YYYY-MM-DD | owner | verify #N';
 const NO_NEXT_STATE_ADVICE = `Note: this handoff states no next state. Add \`--state\` with one of: ${NEXT_STATE_FORMS}. A wait on another issue names that issue; a date belongs only to a wait on a dated event.`;
 
+// The one reader of a hand-off's state: the final line of the comment body, and only when it is exactly
+// `Next state: <valid value>`. The writer appends that line last (after all prose and metadata) and only with a
+// value parseNextState accepted, so nothing typed into the prose can occupy the position the reader reads.
+export function readNextState(body) {
+  const last = String(body).replace(/\n+$/, '').split('\n').at(-1);
+  const match = last.match(/^Next state: (.+)$/);
+  return match ? parseNextState(match[1]) : null;
+}
+
 function parseNextState(value) {
   if (typeof value !== 'string') return null;
   const match = value.match(/^(?:ready|owner|waiting #[1-9]\d{0,8}|verify #[1-9]\d{0,8}|waiting until (\d{4})-(\d{2})-(\d{2}))$/);
@@ -2738,7 +2747,8 @@ function cmdLog(args, flags, deps) {
       `use one of: ${[...LOG_EVENTS].join(', ')}`);
     return EXIT_CODES.USAGE_ERROR;
   }
-  let text = resolveTextInput(args[2], flags['text-file'], deps, 'log');
+  let nextState = null;
+  const text = resolveTextInput(args[2], flags['text-file'], deps, 'log');
   if (text === null) return EXIT_CODES.USAGE_ERROR;
   if (!text || !text.trim()) {
     printUsage(deps, 'no text was given for this log entry', 'a log entry with no content helps nobody',
@@ -2750,9 +2760,8 @@ function cmdLog(args, flags, deps) {
   if (event === 'handoff') {
     const notes = flags.json ? deps.stderr : deps.stdout;
     const state = flags.state === undefined ? null : parseNextState(flags.state);
-    // Only the helper writes a `Next state:` line; one in the prose is quoted so a reader parses a single line.
-    text = text.replace(/^([ \t]*)next state:/gim, '$1Next state (quoted):');
-    if (state) text = `${text}\nNext state: ${state}`;
+    nextState = state;
+    if (state) { /* written last, see readNextState */ }
     else if (flags.state === undefined) print(notes, NO_NEXT_STATE_ADVICE);
     else print(notes, `Note: ${JSON.stringify(String(flags.state).slice(0, 60))} is not a valid next state (${NEXT_STATE_FORMS}); the handoff is posted without one.`);
   }
@@ -2763,9 +2772,10 @@ function cmdLog(args, flags, deps) {
     printUsage(deps, 'the blocker key must be a short stable identifier', 'blocker keys deduplicate the same state across reworded comments', 'use a durable key such as provider:video-id');
     return EXIT_CODES.USAGE_ERROR;
   }
+  const keyedText = nextState ? `${text}\nNext state: ${nextState}` : text;
   const logKey = createHash('sha256').update(flags['blocker-key'] && event === 'blocked'
     ? `${repo}\0${n}\0${event}\0${flags['blocker-key']}`
-    : `${repo}\0${n}\0${event}\0${text}`).digest('hex').slice(0, 16);
+    : `${repo}\0${n}\0${event}\0${keyedText}`).digest('hex').slice(0, 16);
   let claimToken = flags['claim-token'];
   let claimIdentity = null;
   let parsedComments = null;
@@ -2788,7 +2798,7 @@ function cmdLog(args, flags, deps) {
     if (targetComment) {
       const targetEvent = extractLogEvent(targetComment.body);
       if (targetEvent === event) {
-        const normIncoming = normalizeLogContent(text);
+        const normIncoming = normalizeLogContent(keyedText);
         const normExisting = normalizeLogContent(targetComment.body);
         const incomingBlockerKey = flags['blocker-key'] || null;
         const existingBlockerKey = extractBlockerKey(targetComment.body);
@@ -2849,7 +2859,7 @@ function cmdLog(args, flags, deps) {
       claimIdentity = identity;
     }
   }
-  const commentBody = `Log · ${event}: ${text}\nLog key: ${logKey}${flags['blocker-key'] && event === 'blocked' ? `\nBlocker key: ${flags['blocker-key']}` : ''}${claimToken ? `\nClaim token: ${claimToken}\nClaim identity: ${claimIdentity}` : ''}`;
+  const commentBody = `Log · ${event}: ${text}\nLog key: ${logKey}${flags['blocker-key'] && event === 'blocked' ? `\nBlocker key: ${flags['blocker-key']}` : ''}${claimToken ? `\nClaim token: ${claimToken}\nClaim identity: ${claimIdentity}` : ''}${nextState ? `\nNext state: ${nextState}` : ''}`;
   const commentArgs = ['issue', 'comment', String(n), '--repo', repo, '--body', commentBody];
 
   if (flags['dry-run']) {

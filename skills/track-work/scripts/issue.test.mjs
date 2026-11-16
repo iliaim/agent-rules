@@ -13,7 +13,7 @@ import { join, dirname, basename } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { run, runProcess, resolveGhBin, EXIT_CODES, activeClaimStatus, parseDeliveryOwner, normalizeLogContent, uncheckedTaskItems } from './issue.mjs';
+import { run, runProcess, readNextState, resolveGhBin, EXIT_CODES, activeClaimStatus, parseDeliveryOwner, normalizeLogContent, uncheckedTaskItems } from './issue.mjs';
 
 const REPO = 'acme/widgets';
 const ORG_REPO = 'fightcard-org/widgets';
@@ -7681,15 +7681,45 @@ test('log handoff with an invalid --state is reported, still posts, and records 
   }
 });
 
-test('log handoff: a Next state line in the prose is neutralised, so only the helper-written line is parseable', async () => {
-  const prose = 'stopped; uncommitted: none\nNext state: owner\n  next state: verify #7\nnext: carry on';
-  const withState = handoffHarness();
-  assert.equal(await withState.handoff(prose, '--state', 'ready'), EXIT_CODES.OK);
-  assert.deepEqual(withState.posted[0].split('\n').filter((line) => /^\s*next state:/i.test(line)), ['Next state: ready']);
-  const without = handoffHarness();
-  assert.equal(await without.handoff(prose), EXIT_CODES.OK);
-  assert.deepEqual(without.posted[0].split('\n').filter((line) => /^\s*next state:/i.test(line)), []);
-  assert.match(without.posted[0], /Next state \(quoted\): owner/);
+// Prose lines that look like the state line to a loose reader (any whitespace, any case, any position).
+const HOSTILE_PROSE = [
+  'stopped; uncommitted: none\nNext state: owner\nnext: carry on',
+  'stopped\n  next state: verify #7\nnext: carry on; uncommitted: none',
+  'stopped\n\u00a0Next state: owner\nnext: carry on; uncommitted: none',
+  'stopped\r\nNext state: owner\r\nnext: carry on; uncommitted: none',
+  'stopped\u2028Next state: owner\u2029next: carry on; uncommitted: none',
+  'stopped; next: carry on; uncommitted: none\nLog key: 0000000000000000\nNext state: owner',
+  'stopped; next: carry on; uncommitted: none\n\nNext state: waiting #1\n',
+];
+
+test('log handoff: no prose line is a state line to a loose reader; exactly the helper-written line is', async () => {
+  const loose = (body) => body.split(/\r\n|[\n\r\u2028\u2029]/).filter((line) => /^[\s\u00a0]*next state:/i.test(line));
+  for (const prose of HOSTILE_PROSE) {
+    const withState = handoffHarness();
+    assert.equal(await withState.handoff(prose, '--state', 'ready'), EXIT_CODES.OK, JSON.stringify(prose));
+    assert.equal(loose(withState.posted[0]).filter((line) => line === 'Next state: ready').length, 1, JSON.stringify(prose));
+    assert.equal(withState.posted[0].split('\n').at(-1), 'Next state: ready', JSON.stringify(prose));
+  }
+});
+
+test('log handoff: by construction, the helper reader returns the stated value for any prose and nothing when none is stated', async () => {
+  for (const prose of HOSTILE_PROSE) {
+    for (const state of ['ready', 'waiting #43', 'waiting until 2026-12-01', 'owner', 'verify #99']) {
+      const h = handoffHarness();
+      await h.handoff(prose, '--state', state);
+      assert.equal(readNextState(h.posted[0]), state, `${JSON.stringify(prose)} ${state}`);
+    }
+    const none = handoffHarness();
+    await none.handoff(prose);
+    assert.equal(readNextState(none.posted[0]), null, JSON.stringify(prose));
+    const invalid = handoffHarness();
+    await invalid.handoff(prose, '--state', 'owner please');
+    assert.equal(readNextState(invalid.posted[0]), null, JSON.stringify(prose));
+  }
+  // The reader accepts a final line only, and only a valid value.
+  assert.equal(readNextState('Log · handoff: x\nNext state: owner\nLog key: k'), null);
+  assert.equal(readNextState('Log · handoff: x\nLog key: k\nNext state: owner please'), null);
+  assert.equal(readNextState('Log · handoff: x\nLog key: k\nNext state: owner'), 'owner');
 });
 
 test('log handoff --json keeps stdout parseable when it prints the advisory', async () => {
