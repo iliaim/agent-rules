@@ -4,6 +4,11 @@ Use this pack for changes to discovery, authority boundaries or the tracking/que
 The existing skill rubrics own evaluation and grading; this file only explains how to run the pack.
 It is maintenance material, not another reference loaded by normal skill users.
 
+For behavior or route-loading changes to `ask-smart-questions`, use its
+[cases](../skills/ask-smart-questions/evals/cases.json) and
+[rubric](../skills/ask-smart-questions/evals/rubric.md). Keep evaluation procedures
+here or in that rubric, outside the runtime skill.
+
 ```sh
 node scripts/prepare-evals.mjs /tmp/agent-rules-eval-$(date +%Y%m%d-%H%M%S)
 ```
