@@ -79,7 +79,6 @@ import {
   budgetBasis,
   budgetCountedIssues,
   countedOpenIssues,
-  fetchOpenBacklogCount,
   hasLabel,
   isAutomationIssue,
   labelName,
@@ -436,24 +435,26 @@ function localGitHubRepo(deps) {
   return githubRepoFromRemote(result.stdout);
 }
 
-function loadSettingsForRepo(flags, repo, deps, diagnosticStream = deps.stdout) {
-  const repoRoot = findRepoRoot(deps);
-  if (flags.repo) {
-    const localRepo = localGitHubRepo(deps);
-    if (localRepo && localRepo !== repo.toLowerCase()) {
-      print(diagnosticStream, msg(
-        'explicit --repo does not match the current checkout',
-        `local policy belongs to ${localRepo}, not ${repo}`,
-        'run the helper from the target checkout or remove --repo'
-      ));
-      return { ...DEFAULT_SETTINGS, invalid: true };
-    }
-    // An explicit --repo is also the supported way to run outside a checkout. In that case the
-    // current directory cannot authorise its local settings for the target repository, so use only
-    // deterministic built-ins instead of silently applying another repository's budget or filters.
-    if (!localRepo) return { ...DEFAULT_SETTINGS, invalid: false };
+function explicitRepoBinding(flags, repo, deps, diagnosticStream = deps.stdout) {
+  if (!flags.repo) return { ok: true, localRepo: null };
+  const localRepo = localGitHubRepo(deps);
+  if (localRepo && localRepo !== repo.toLowerCase()) {
+    print(diagnosticStream, msg(
+      'explicit --repo does not match the current checkout',
+      `local policy belongs to ${localRepo}, not ${repo}`,
+      'run the helper from the target checkout or remove --repo'
+    ));
+    return { ok: false, localRepo };
   }
-  return loadRepoSettings(deps, repoRoot, diagnosticStream);
+  return { ok: true, localRepo };
+}
+
+function loadSettingsForRepo(flags, repo, deps, diagnosticStream = deps.stdout) {
+  const binding = explicitRepoBinding(flags, repo, deps, diagnosticStream);
+  if (!binding.ok) return { ...DEFAULT_SETTINGS, invalid: true };
+  // An explicit --repo can also run outside a checkout. Its settings cannot come from there.
+  if (flags.repo && !binding.localRepo) return { ...DEFAULT_SETTINGS, invalid: false };
+  return loadRepoSettings(deps, findRepoRoot(deps), diagnosticStream);
 }
 
 function loadRepoSettings(deps, repoRoot, diagnosticStream = deps.stdout) {
@@ -848,34 +849,6 @@ function isValidDeferredClosureTarget(issue, repo, parentNumber, parentIssue, mi
   return new RegExp(`(?:#${parentNumber}(?:\\D|$)|/issues/${parentNumber}(?:\\D|$))`).test(issue.body || '');
 }
 
-// Fetches the exact same open-issue count `report` computes. Preserve a safe parser reason so a
-// successful mutation can report why its informational recount was withheld without exposing data.
-function printBacklogLine(deps, repo, settings) {
-  const result = fetchOpenBacklogCount(deps, repo, settings);
-  if (!result.ok) {
-    print(deps.stdout, msg('the backlog line could not be computed', 'the open-issue count could not be fetched', 'run `issue.mjs report` to retry'));
-    print(deps.stdout, `Backlog recount refusal: ${result.reason}`);
-    return false;
-  }
-  const { status } = backlogStatusLine(result.count, settings.openIssueBudget);
-  print(deps.stdout, `Backlog: ${result.count} open · budget ${settings.openIssueBudget} (${status})`);
-  return true;
-}
-
-// The backlog count after a mutation is informational. A mutation that applied returns OK even
-// when the count cannot be read; only `report` enforces the strict audit.
-function mutationAuditResult(deps, repo, settings) {
-  const result = fetchOpenBacklogCount(deps, repo, settings);
-  if (!result.ok) {
-    print(deps.stdout, 'Warning: backlog count unavailable; the mutation succeeded, do not retry it. Run `issue.mjs report` for the audited count.');
-    print(deps.stdout, `Backlog recount refusal: ${result.reason}`);
-    return EXIT_CODES.OK;
-  }
-  const { status } = backlogStatusLine(result.count, settings.openIssueBudget);
-  print(deps.stdout, `Backlog: ${result.count} open · budget ${settings.openIssueBudget} (${status})`);
-  return EXIT_CODES.OK;
-}
-
 // --- Claim identity (shared by `claim`, `log`, `eligible` and `report`) ---
 
 function computeIdentity(flags, deps) {
@@ -1007,8 +980,7 @@ function cmdNew(args, flags, deps) {
   const repo = repoOrFail(flags, deps);
   if (!repo) return EXIT_CODES.GH_FAILURE;
   const repoRoot = findRepoRoot(deps);
-  const settings = loadSettingsForRepo(flags, repo, deps);
-  if (settings.invalid) return EXIT_CODES.INCOMPLETE;
+  if (!explicitRepoBinding(flags, repo, deps).ok) return EXIT_CODES.INCOMPLETE;
   const kindDef = KINDS[kind];
 
   let finalTitle = title.trim();
@@ -1059,7 +1031,7 @@ function cmdNew(args, flags, deps) {
     if (matching.length) {
       const existing = matching[0];
       print(deps.stdout, `Reconciled existing issue #${existing.number}: ${existing.title}`);
-      return mutationAuditResult(deps, repo, settings);
+      return EXIT_CODES.OK;
     }
     print(deps.stdout, 'No issue matches this reconciliation key; no new issue was filed. Confirm the original issue was not created, then start a fresh new command without --reconcile-key.');
     return EXIT_CODES.INCOMPLETE;
@@ -1153,7 +1125,7 @@ function cmdNew(args, flags, deps) {
   if (flags['dry-run']) {
     printDryRun(deps, [createArgs]);
     print(deps.stdout, `Body file kept: ${createBodyPath}`);
-    return printBacklogLine(deps, repo, settings) ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
+    return EXIT_CODES.OK;
   }
 
   const created = execMutation(deps, createArgs);
@@ -1169,7 +1141,7 @@ function cmdNew(args, flags, deps) {
   }
   try { deps.fs.unlinkSync(createBodyPath); } catch { /* best effort cleanup */ }
   print(deps.stdout, createdIssue.url);
-  return mutationAuditResult(deps, repo, settings);
+  return EXIT_CODES.OK;
 }
 
 function loadClaimEligibility(deps, repo, issueNumber) {
@@ -2020,8 +1992,7 @@ function cmdClose(args, flags, deps) {
 
   const repo = repoOrFail(flags, deps);
   if (!repo) return EXIT_CODES.GH_FAILURE;
-  const settings = loadSettingsForRepo(flags, repo, deps);
-  if (settings.invalid) return EXIT_CODES.INCOMPLETE;
+  if (!explicitRepoBinding(flags, repo, deps).ok) return EXIT_CODES.INCOMPLETE;
   const issueArgs = ['api', `repos/${repo}/issues/${n}`];
   const issueResult = deps.gh(issueArgs);
   if (!processSucceeded(issueResult)) {
@@ -2102,7 +2073,7 @@ function cmdClose(args, flags, deps) {
         }
       }
       print(deps.stdout, 'Reconciled closure for #' + n + '.');
-      return mutationAuditResult(deps, repo, settings);
+      return EXIT_CODES.OK;
     }
     print(deps.stdout, msg('issue is not open', `refusing to append closure evidence to state '${issue.state}'`, 'inspect the existing closure or reopen the issue intentionally before retrying'));
     return EXIT_CODES.INCOMPLETE;
@@ -2186,7 +2157,7 @@ function cmdClose(args, flags, deps) {
 
   if (flags['dry-run']) {
     printDryRun(deps, writeCommands);
-    return printBacklogLine(deps, repo, settings) ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
+    return EXIT_CODES.OK;
   }
 
   for (let index = 0; index < writeCommands.length; index++) {
@@ -2201,7 +2172,7 @@ function cmdClose(args, flags, deps) {
     }
   }
   print(deps.stdout, `Closed #${n}.`);
-  return mutationAuditResult(deps, repo, settings);
+  return EXIT_CODES.OK;
 }
 
 // Records an owner answer on its Decide issue in one step, wherever the owner gave it: posts the
@@ -2719,8 +2690,7 @@ async function cmdSweep(args, flags, deps) {
       const closeIssue = { ...parsedCloseIssue.value, number: issue.number };
       const closeFlags = { done: doneText };
       const quietDeps = { ...deps, stdout: { write() {} }, stderr: { write() {} } };
-      // Sweep needs only the close gate's structured verdict. The dry-run backlog recount is
-      // informational and therefore does not participate in whether the parent is finished.
+      // Sweep needs only the close gate's structured verdict.
       const plan = evaluateDoneClosePlan({
         issue: closeIssue,
         number: issue.number,

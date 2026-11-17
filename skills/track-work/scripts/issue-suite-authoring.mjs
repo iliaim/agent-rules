@@ -3,9 +3,8 @@ import searchFixtures from './issue-test-search-fixtures.mjs';
 import coreFixtures from './issue-test-support.mjs';
 import authoringFixtures from './issue-test-authoring-fixtures.mjs';
 import claimFixtures from './issue-test-claim-fixtures.mjs';
-import reportFixtures from './issue-test-report-fixtures.mjs';
 
-const support = { ...coreFixtures, ...authoringFixtures, ...claimFixtures, ...reportFixtures, ...searchFixtures };
+const support = { ...coreFixtures, ...authoringFixtures, ...claimFixtures, ...searchFixtures };
 
 const {
   assert,
@@ -26,7 +25,6 @@ const {
   zeroBacklog,
   GOOD_BUG_BODY,
   numericCases,
-  LANE_ISSUES,
   malformedFlagCases,
   usageCases,
   isCmd,
@@ -37,10 +35,6 @@ const {
   writeFixture,
   newTaskOutput,
   claimGitMock,
-  reportDeps,
-  searchEnvelope,
-  completeSearchIssue,
-  validSearchEnvelope,
   require_all_labels
 } = support;
 
@@ -603,60 +597,27 @@ for (const { name, argv } of numericCases) {
   });
 }
 
-test('new and close report the same backlog count as report (excluding automation-prefixed titles)', async () => {
-  const openList = [
-    completeSearchIssue({ number: 1, title: 'real work', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' }),
-    completeSearchIssue({ number: 2, title: '[bot-alert] noise', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' }),
-  ];
- const { deps, repoDir, stdout } = makeDeps({
-   git: claimGitMock(),
-   gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, okJson({ state: 'open', title: 'work', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/9/timeline` })],
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/1`, okJson({ state: 'open', title: 'canonical issue', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/1/timeline` })],
-      [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
-      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
-      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope(openList)],
-      [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/duplicate\n', stderr: '' }],
-      [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
-    ]),
-  });
-  fs.mkdirSync(join(repoDir, '.github'), { recursive: true });
-  fs.writeFileSync(join(repoDir, '.github', 'track-work.json'), JSON.stringify({ automationTitlePrefixes: ['[bot-alert]'] }));
-  const code = await run(['close', '9', '--duplicate-of', '1', '--repo', REPO], deps);
-  assert.equal(code, EXIT_CODES.OK);
-  assert.match(stdout.text(), /Backlog: 1 open/);
-});
-
-test('new and close succeed with a warning when the post-mutation backlog recount is partial', async () => {
-  const invalidIssue = completeSearchIssue({ number: 1, title: 'partial' });
-  delete invalidIssue.state;
-  const { deps, stdout } = makeDeps({
-    gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, okJson({ state: 'open', title: 'work', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/9/timeline` })],
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/1`, okJson({ state: 'open', title: 'canonical issue', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/1/timeline` })],
+test('close dry-run and mutation do not request the open backlog', async t => {
+  for (const dryRun of [true, false]) await t.test(dryRun ? 'dry run' : 'close', async () => {
+    const { deps, stdout } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, okJson({ state: 'open',
+        title: 'work', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/9/timeline` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/1`, okJson({ state: 'open',
+        title: 'canonical issue', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/1/timeline` })],
       [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
       [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/duplicate\n', stderr: '' }],
       [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
-      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), searchEnvelope([{ incomplete_results: false, total_count: 1, items: [invalidIssue] }])],
-    ]),
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'),
+        { status: 1, stdout: '', stderr: 'inconsistent backlog' }],
+    ]) });
+    const argv = ['close', '9', '--duplicate-of', '1', '--repo', REPO];
+    if (dryRun) argv.push('--dry-run');
+    assert.equal(await run(argv, deps), EXIT_CODES.OK);
+    assert.ok(!deps.gh.calls.some(a => a[1]?.includes('search/issues?q=') && a[1].includes('state%3Aopen')));
+    assert.equal(deps.gh.calls.filter(a => isCmd(a, 'issue', 'close')).length, dryRun ? 0 : 1);
+    if (!dryRun) assert.match(stdout.text(), /Closed #9/);
   });
-  const code = await run(['close', '9', '--duplicate-of', '1', '--repo', REPO], deps);
-  assert.equal(code, EXIT_CODES.OK);
-  assert.match(stdout.text(), /Warning: backlog count unavailable; the mutation succeeded, do not retry it/);
-  assert.match(stdout.text(), /open backlog: malformed issue-only item/);
-  assert.doesNotMatch(stdout.text(), /index \d+/);
-  assert.doesNotMatch(stdout.text(), /Backlog: \d+ open/);
-  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
-});
-
-test('new/close backlog line uses the same lane count as report', async () => {
-  const { deps, stdout } = reportDeps({ open: LANE_ISSUES, settingsJson: { openIssueBudgetCounts: ['decisions'] } });
-  const base = deps.gh;
-  deps.gh = routerGh([noDuplicates, [() => true, (a, o) => base(a, o)]]);
-  const bodyPath = writeFixture(deps.cwd(), 'body.md', GOOD_BUG_BODY);
-  assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--dry-run'], deps), EXIT_CODES.OK, stdout.text());
-  assert.match(stdout.text(), /Backlog: 2 open · budget 100/);
 });
 
 test('new warns on malformed advisory search and setup rejects malformed label envelopes', async (t) => {
@@ -900,18 +861,24 @@ test('new: accepts one canonical positive issue URL from a successful create', a
   assert.match(stdout.text(), /^https:\/\/github\.com\/acme\/widgets\/issues\/42$/m);
 });
 
-test('new --dry-run keeps the backlog-line fallback generic when its count fails', async () => {
-  const { deps, repoDir, stdout, stderr } = makeDeps({ gh: routerGh([
-    noDuplicates,
-    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'),
-      { status: 0, stdout: '{"secret":"SECRET malformed payload', stderr: 'SECRET stderr' }],
-  ]) });
-  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
-  assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--dry-run'], deps), EXIT_CODES.INCOMPLETE);
-  assert.match(stdout.text(), /the backlog line could not be computed/);
-  assert.doesNotMatch(stdout.text(), /malformed-json|SECRET/);
-  assert.doesNotMatch(stderr.text(), /SECRET/);
-  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
+test('new dry-run and create do not request the open backlog', async t => {
+  for (const dryRun of [true, false]) await t.test(dryRun ? 'dry run' : 'create', async () => {
+    const { deps, repoDir, stdout } = makeDeps({ gh: routerGh([
+      noDuplicates,
+      [(a) => isCmd(a, 'issue', 'create'), { status: 0,
+        stdout: 'https://github.com/acme/widgets/issues/42\n', stderr: '' }],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'),
+        { status: 1, stdout: '', stderr: 'inconsistent backlog' }],
+    ]) });
+    const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+    const argv = ['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath];
+    if (dryRun) argv.push('--dry-run');
+    const code = await run(argv, deps);
+    assert.ok(!deps.gh.calls.some(a => a[1]?.includes('search/issues?q=') && a[1].includes('state%3Aopen')));
+    assert.equal(code, EXIT_CODES.OK);
+    assert.equal(deps.gh.calls.filter(a => isCmd(a, 'issue', 'create')).length, dryRun ? 0 : 1);
+    if (!dryRun) assert.match(stdout.text(), /issues\/42$/m);
+  });
 });
 
 test('new verify: names who performs the check when none is given (advisory), and the template carries the heading', async () => {

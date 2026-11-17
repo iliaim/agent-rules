@@ -1,6 +1,3 @@
-import { ISSUE_SEARCH_FAILURE_CODES, readIssueSearch } from './github-response.mjs';
-import { issueSearchArgs } from './issue-search.mjs';
-
 // Issue selection and open-backlog budget policy shared across commands.
 
 export const BUDGET_LANES = ['now', 'waiting', 'decisions', 'alerts'];
@@ -54,28 +51,4 @@ export function backlogStatusLine(count, budget) {
   const diff = count - budget;
   const status = diff > 0 ? `over by ${diff}` : diff < 0 ? `under by ${-diff}` : 'at budget';
   return { diff, status };
-}
-
-function safeBacklogRefusalReason(parsed) {
-  const messages = {
-    [ISSUE_SEARCH_FAILURE_CODES.MALFORMED_INCOMPLETE_RESULTS_FLAG]: 'open backlog: malformed incomplete-results flag',
-    [ISSUE_SEARCH_FAILURE_CODES.INCOMPLETE_RESULTS]: 'open backlog: GitHub search marked the result incomplete',
-    [ISSUE_SEARCH_FAILURE_CODES.MALFORMED_SEARCH_ENVELOPE]: 'open backlog: malformed search envelope',
-    [ISSUE_SEARCH_FAILURE_CODES.PAGE_TOTALS_DISAGREE]: 'open backlog: search page totals disagree',
-    [ISSUE_SEARCH_FAILURE_CODES.OVER_CEILING]: "open backlog: search result exceeds GitHub's 1000-result ceiling",
-    [ISSUE_SEARCH_FAILURE_CODES.TRUNCATED_RESULTS]: 'open backlog: truncated search results',
-    [ISSUE_SEARCH_FAILURE_CODES.MALFORMED_ISSUE_ITEM]: 'open backlog: malformed issue-only item',
-    [ISSUE_SEARCH_FAILURE_CODES.DUPLICATE_ISSUE_NUMBER]: 'open backlog: duplicate issue number',
-    [ISSUE_SEARCH_FAILURE_CODES.INVALID_JSON]: 'open backlog: malformed JSON response',
-  };
-  return messages[parsed.code] || 'open backlog: search request failed or returned unsupported data';
-}
-
-// Fetch the same budget count as report. Map parser codes to bounded caller diagnostics.
-export function fetchOpenBacklogCount(deps, repo, settings) {
-  const args = issueSearchArgs(repo, 'open');
-  const result = deps.gh(args);
-  const parsed = readIssueSearch(result, 'open backlog', { repo });
-  if (!parsed.ok) return { ok: false, reason: safeBacklogRefusalReason(parsed) };
-  return { ok: true, count: budgetCountedIssues(parsed.value, settings).length };
 }

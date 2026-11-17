@@ -285,39 +285,6 @@ test('link --dry-run: prints the would-be command and never calls gh', async () 
   assert.equal(called, false);
 });
 
-test('post-mutation recount diagnostics do not echo malformed response bodies', async () => {
-  const privateResponse = 'PRIVATE-GH-DETAIL';
-  const closeWithSearchResponse = async (searchResponse) => {
-    const { deps, stdout } = makeDeps({
-      gh: routerGh([
-        [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, okJson({ state: 'open', title: 'work', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/9/timeline` })],
-        [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/1`, okJson({ state: 'open', title: 'canonical issue', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/1/timeline` })],
-        [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
-        [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
-        [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/duplicate\n', stderr: '' }],
-        [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
-        [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), searchResponse],
-      ]),
-    });
-    const code = await run(['close', '9', '--duplicate-of', '1', '--repo', REPO], deps);
-    assert.equal(code, EXIT_CODES.OK);
-    assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
-    return stdout.text();
-  };
-
-  const malformedOutput = await closeWithSearchResponse({ status: 0, stdout: privateResponse, stderr: '' });
-  assert.match(malformedOutput, /Backlog recount refusal: open backlog: malformed JSON response/);
-  assert.doesNotMatch(malformedOutput, /PRIVATE-GH-DETAIL/);
-
-  const truncatedOutput = await closeWithSearchResponse(searchEnvelope([{
-    incomplete_results: false,
-    total_count: 2,
-    items: [completeSearchIssue({ number: 1, title: 'valid issue' })],
-  }]));
-  assert.match(truncatedOutput, /Backlog recount refusal: open backlog: truncated search results/);
-  assert.doesNotMatch(truncatedOutput, /1 of 2 items|Backlog: \d+ open/);
-});
-
 test('issue search failures expose stable codes separately from diagnostic text', () => {
   const result = readIssueSearch(searchEnvelope([{
     incomplete_results: true,
