@@ -1,6 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activeClaimStatus } from './lease.mjs';
+import { activeClaimStatus, DEFAULT_IDLE_LEASE_MS, evaluateLeaseAge } from './lease.mjs';
+
+test('lease age evaluator uses exact millisecond boundaries and fractional stale days', () => {
+  const lastActivityAt = Date.parse('2026-10-20T00:00:00Z');
+  const beforeIdle = evaluateLeaseAge({ lastActivityAt, nowMs: lastActivityAt + DEFAULT_IDLE_LEASE_MS - 1000, staleDays: 0.25 });
+  const atIdle = evaluateLeaseAge({ lastActivityAt, nowMs: lastActivityAt + DEFAULT_IDLE_LEASE_MS, staleDays: 0.25 });
+  assert.equal(beforeIdle.idle, false);
+  assert.equal(beforeIdle.stale, false);
+  assert.equal(atIdle.idle, true);
+  assert.equal(atIdle.stale, true);
+  assert.equal(evaluateLeaseAge({ lastActivityAt: 'invalid', nowMs: lastActivityAt, staleDays: 1 }).valid, false);
+});
 
 test('a matching handoff releases the lease regardless of a comment re-check date', () => {
   const token = '11111111-1111-4111-8111-111111111111';

@@ -9,6 +9,13 @@ import { evaluateIssueEligibility, evaluateLeaseAge, parseWaitRecord, requiredDe
 
 const openIssue = (extra = {}) => ({ number: 7, state: 'open', labels: [], body: '', ...extra });
 
+test('eligibility module preserves its lease-age exports for existing callers', () => {
+  const lastActivityAt = Date.parse('2026-10-20T00:00:00Z');
+  const result = evaluateLeaseAge({ lastActivityAt, nowMs: lastActivityAt, staleDays: 1 });
+  assert.equal(result.valid, true);
+  assert.equal(result.elapsedMs, 0);
+});
+
 test('the CLI runs through a symlink and reports a blocked issue instead of silently succeeding', () => {
   const dir = mkdtempSync(join(tmpdir(), 'fc-eligibility-cli-'));
   try {
@@ -167,17 +174,6 @@ test('dependency batch CLI parses named wait prerequisites once for selection ca
     { number: 13, dependencyNumbers: [] },
     { number: 14, dependencyNumbers: null },
   ]);
-});
-
-test('lease age evaluator uses exact millisecond boundaries and fractional stale days', () => {
-  const lastActivityAt = Date.parse('2026-10-20T00:00:00Z');
-  const beforeIdle = evaluateLeaseAge({ lastActivityAt, nowMs: lastActivityAt + 6 * 60 * 60 * 1000 - 1000, staleDays: 0.25 });
-  const atIdle = evaluateLeaseAge({ lastActivityAt, nowMs: lastActivityAt + 6 * 60 * 60 * 1000, staleDays: 0.25 });
-  assert.equal(beforeIdle.idle, false);
-  assert.equal(beforeIdle.stale, false);
-  assert.equal(atIdle.idle, true);
-  assert.equal(atIdle.stale, true);
-  assert.equal(evaluateLeaseAge({ lastActivityAt: 'invalid', nowMs: lastActivityAt, staleDays: 1 }).valid, false);
 });
 
 test('F003: multiple Waiting: lines do not fail closed when structured line exists in Review by or takes last', () => {

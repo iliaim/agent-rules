@@ -45,5 +45,5 @@ client orchestration framework. Inspect failures before changing guidance or add
 Helper behavior remains independently checked with:
 
 ```sh
-node --test skills/track-work/scripts/issue.test.mjs
+node --test skills/track-work/scripts/*.test.mjs
 ```

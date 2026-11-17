@@ -57,10 +57,12 @@ references, templates, scripts or evals for every invocation.
 
 | Current task | Read |
 |---|---|
-| File/edit requirements, split/link work, claim/log an issue, configure setup or filing automation | [Issue workflow](references/issue-workflow.md) |
+| Choose an issue type, draft/edit requirements, split or link work | [Issue authoring](references/issue-authoring.md) |
+| Find eligible work, claim it, record ownership/progress, or hand it off | [Issue operations](references/issue-operations.md) |
+| Set up a repository, configure settings, or design issue-filing automation | [Repository setup and filing automation](references/repository-setup.md) |
 | Prepare/update PR descriptions, map PR scope to issues, record PR disposition or handoff | [Pull requests and issues](references/pull-requests.md) |
 | Ask the owner a question, go through open decisions with them, or record an owner answer | [Owner decisions](references/owner-decisions.md) |
-| Log verified proof, transfer a delayed check, or close an issue | [Evidence and closure](references/evidence-and-closure.md) |
+| Record criterion proof, transfer a delayed check, or close an issue | [Evidence and closure](references/evidence-and-closure.md); for `log verified`, also read [Issue operations](references/issue-operations.md) |
 | Audit backlog/closures, release a claim whose session ended, confirm ownership, or reconcile exit 7/8 | [Helper audits and reconciliation](references/helper-audits.md) |
 | Change the skill or its tracking decisions | [Behavioral cases](evals/evals.json) and [evaluation rubric](evals/rubric.md) |
 
@@ -103,7 +105,7 @@ For a quiet-claim-only audit when the full report cannot complete, use `report -
 It reports only validated quiet-claim coverage and does not represent whole-backlog or closure-audit
 coverage; see [Helper audits](references/helper-audits.md).
 
-To see every active claim, use read-only `claims [--json]`; optional `--provider/--host/--session/--orchestrator` on `claim` are informational labels only. See the [issue workflow](references/issue-workflow.md).
+To see every active claim, use read-only `claims [--json]`; optional `--provider/--host/--session/--orchestrator` on `claim` are informational labels only. See [issue operations](references/issue-operations.md).
 
 A stop with work left names exactly one next state, given to the helper as `log <n> handoff "<text>" --state
 "<value>"` (quote it) with one of: `ready`, `waiting #N` (waiting on another issue), `waiting until YYYY-MM-DD` (a dated

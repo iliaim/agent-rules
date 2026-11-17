@@ -1,0 +1,278 @@
+import {
+  hasCanonicalIssueCommentIdentity,
+  isHttpUrl,
+  processSucceeded,
+  readIssueFor,
+} from './github-response.mjs';
+
+// Evidence text rules shared across authoring, logs, closure, and reports.
+
+const EVIDENCE_STOPWORDS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'for', 'is', 'are',
+  'with', 'this', 'that', 'it', 'be', 'as', 'at', 'by', 'from',
+]);
+const EVIDENCE_SIGNAL_WORDS = new Set([
+  'pass', 'passed', 'passes', 'fail', 'failed', 'fails', 'check', 'checked', 'checks',
+  'observe', 'observed', 'confirm', 'confirmed', 'reproduce', 'reproduced', 'render',
+  'renders', 'rendered', 'load', 'loads', 'loaded', 'show', 'shows', 'showed', 'return',
+  'returns', 'returned', 'match', 'matches', 'matched', 'run', 'ran', 'measure', 'measured',
+  'find', 'found', 'missing', 'blocked', 'inconclusive',
+]);
+const EVIDENCE_PLACEHOLDER_WORDS = new Set(['tbd', 'todo', 'unknown', 'placeholder', 'pending', 'n/a', 'na']);
+
+function evidenceContextWords(line) {
+  return String(line)
+    .replace(/^.*?AC\d+\s*✔/i, ' ')
+    .replace(/https?:\/\/\S+/gi, ' ')
+    .replace(/[^A-Za-z0-9_-]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter((word) => word.length > 1 && !EVIDENCE_STOPWORDS.has(word.toLowerCase()));
+}
+
+export function evidenceContextProblem(line) {
+  const words = evidenceContextWords(line).filter((word) => !EVIDENCE_PLACEHOLDER_WORDS.has(word.toLowerCase()));
+  if (words.length < 2) return 'fewer than two descriptive context words';
+  if (!words.some((word) => EVIDENCE_SIGNAL_WORDS.has(word.toLowerCase()))) return 'no recognized observation or result word; use observed, checked or passed';
+  return null;
+}
+
+export function hasEvidenceContext(line) {
+  return evidenceContextProblem(line) === null;
+}
+
+export function positiveEvidenceProblem(line) {
+  // Test subjects and separately stated scope limits are not failed observations.
+  // Keep proof gaps fatal even alongside a pass or inside an evidence-limit sentence.
+  const text = String(line).replace(/https?:\/\/\S+/gi, ' ');
+  const proofGap = text.match(/\b(?:required|acceptance)\b[^.;]*\b(?:missing|unobserved|unverified|no|not|without)\b|\b(?:no|not|without)\b[^.;]*\b(?:required|acceptance)\s+(?:proof|evidence)\b/i);
+  if (proofGap) return `required proof gap matched "${proofGap[0]}"`;
+  const incomplete = /\b(?:fail(?:ed|ure|ing|s)?|inconclusive|missing|error|broken|blocked|unobserved|unverified|unconfirmed|unchecked|pending|unknown)\b/i;
+  const negatedObservation = /\b(?:no|not|without)\s+(?:(?!(?:and|but|with)\b)[\w/-]+\s+)*(?:pass(?:ed|es)?|checked|observed|verified|confirmed|loaded|rendered|matched|proof|evidence|verification|success|data|samples|traffic|results?)\b/i;
+  const scoped = text
+    .split(/[.;]\s+/)
+    .filter((clause) => !(/^\s*(?:No claim\b|Evidence limits?:)/i.test(clause)
+      && !hasEvidenceContext(clause)
+      && !/\b(?:required|acceptance|AC\d+)\b/i.test(clause)
+      && !incomplete.test(clause) && !negatedObservation.test(clause)))
+    .join('; ');
+  const modality = unsupportedResultModalityMatch(scoped);
+  if (modality) return `conditional or future wording matched "${modality[0]}"`;
+  const result = scoped
+    // Explicit successful recovery/refusal subjects and before/after pairs
+    // describe a passing check, rather than a failed candidate observation.
+    .replace(/\b(?:missing|blocked|broken|error)(?:-[\w]+)+\s+(?:recovery|refusals?)\s+(?:passed|(?:was|were)\s+(?:independently\s+)?checked)\b/gi, 'refusal check passed')
+    .replace(/\b(?:the\s+)?baseline\s+failed\s+and\s+(?:the\s+)?candidate\s+passed\b/gi, 'before-after regression passed')
+    // A negative scenario before a passing test result describes the test's subject.
+    .replace(/\b(?:missing|blocked|broken|error|failure)[\w\s,/-]*?\b(?:tests?|fixtures?|cases|suite)\b\s+(?:passed|checked)\b/gi, 'refusal tests passed')
+    .replace(/\bfailure(?=[-/]state\b|\/symlink\b)/gi, 'scenario')
+    .replace(/\b(?:actual|historical|earlier)\s+failures\s+(?:retained|recorded)\b/gi, 'historical observations retained');
+  const contextProblem = evidenceContextProblem(result);
+  if (contextProblem) return contextProblem;
+  const negative = result.match(/\b(?:didn't|doesn't|don't|isn't|aren't|wasn't|weren't|couldn't|shouldn't|hasn't|haven't|cannot|can't|unable)\b/i)
+    || result.match(incomplete) || result.match(negatedObservation);
+  return negative ? `unfinished or negative wording matched "${negative[0]}"` : null;
+}
+
+export function hasPositiveEvidenceContext(line) {
+  return positiveEvidenceProblem(line) === null;
+}
+
+export function deferredTargetText(text) {
+  const value = String(text || '');
+  return value.replace(/[.;\n]\s*Close only after\b[^.;\n]*/gi, (instruction) => {
+    const condition = instruction.replace(/^[.;\n]\s*Close only after\b/i, '');
+    // A separate instruction cannot supply AC coverage or a success target.
+    // Keep unknown ACs and additional target conditions visible to the validators.
+    return !/\bAC\d+\b/i.test(instruction) && !hasUnsupportedResultModality(condition) ? '.' : instruction;
+  });
+}
+
+export function unsupportedResultModalityMatch(text) {
+  return /\b(?:if|when|unless|should|shall|will|would|could|may|might|maybe|possibly|expect(?:ed)?|hopefully|later|eventually|conditional(?:ly)?|caveat(?:ed)?|assuming)\b/i.exec(String(text))
+    || /\b(?:provided(?:\s+that)?|subject\s+to|except\s+for|with\s+(?:a\s+)?caveat|as\s+long\s+as|dependent\s+on|depending\s+on)\b/i.exec(String(text))
+    || /\bonly\s+(?:if|when|after|once|with|under|unless)\b/i.exec(String(text));
+}
+
+export function hasUnsupportedResultModality(text) {
+  return !!unsupportedResultModalityMatch(text);
+}
+
+export function positiveSuccessProblem(text) {
+  const value = String(text);
+  const modality = unsupportedResultModalityMatch(value);
+  if (modality) return `conditional or future wording matched "${modality[0]}"`;
+  // These zero counts describe an empty planner result, and a zero count of observed
+  // records is an observation, not a missing one. "failure records" names a record
+  // type, not a failed result. Keep every other zero-result or bare failure description negative.
+  const withoutObservedCounts = value
+    .replace(/\bzero\s+(?:unmatched\s+)?candidates?\b/gi, '')
+    .replace(/\bzero\s+unmatched\s+pairs?\b/gi, '')
+    .replace(/\bzero\s+(?:(?:new|further|additional|other)\s+)*(?:records?|rows?|items?|entries)\b/gi, '')
+    .replace(/\bfailure\s+records?\b/gi, '')
+    // Explicit absence of errors is a positive observation; other negative and zero states stay disqualifying.
+    .replace(/\b(?:zero|no|without)\s+errors\b/gi, 'clean outcome');
+  const negative = /\b(?:no|not|never|without|pending|tbd|todo|unknown|unverified|unconfirmed|unchecked|unvalidated|impossible|unattainable|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|blocked|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.exec(withoutObservedCounts);
+  if (negative) return `negative or unfinished wording matched "${negative[0]}"`;
+  return /\b(?:pass(?:ed|es)?|success(?:ful(?:ly)?)?|succeed(?:ed|s)?|verified|observed|rendered|matched|confirmed|shows?|returns?)\b/i.test(value) ? null : 'no explicit positive result word; state passed, observed or confirmed';
+}
+
+export function hasPositiveSuccessResult(text) {
+  return positiveSuccessProblem(text) === null;
+}
+
+export function hasDurableEvidenceUrl(line) {
+  return (line.match(/https?:\/\/\S+/gi) || []).some(isHttpUrl);
+}
+
+export function hasDurablePointer(text) {
+  return /#\d+\b/.test(text) || hasDurableEvidenceUrl(text);
+}
+
+export function issueUrlReferences(text) {
+  const refs = [];
+  const value = String(text);
+  const browser = /https?:\/\/(?:www\.)?github\.com\/([^/\s]+\/[^/\s]+)\/issues\/(\d+)\b/gi;
+  const api = /https?:\/\/api\.github\.com\/repos\/([^/\s]+\/[^/\s]+)\/issues\/(\d+)\b/gi;
+  let match;
+  while ((match = browser.exec(value))) refs.push({ host: 'github.com', repo: match[1].toLowerCase(), number: Number(match[2]) });
+  while ((match = api.exec(value))) refs.push({ host: 'github.com', repo: match[1].toLowerCase(), number: Number(match[2]) });
+  return refs;
+}
+
+export function issueNumberReferences(text, typedPRRefs = []) {
+  const matches = [...String(text).matchAll(/#(\d+)\b/g)];
+  return [...new Set(matches
+    .filter((match) => !typedPRRefs.some((ref) => match.index >= ref.start && match.index < ref.end))
+    .map((match) => Number(match[1])))];
+}
+
+export function hasExternalDurablePointer(text, issueNumber, repo = null) {
+  if (!hasDurablePointer(text) || new RegExp(`#${issueNumber}\\b`).test(String(text))) return false;
+  return !issueUrlReferences(text).some((ref) => ref.number === issueNumber
+    && ref.host === 'github.com'
+    && (!repo || ref.repo === repo.toLowerCase()));
+}
+
+export function validateIssuePointers(repo, issueNumber, text, request) {
+  if (!hasExternalDurablePointer(text, issueNumber, repo)) return { ok: false, reason: 'self-reference' };
+  if (issueUrlReferences(text).some((ref) => ref.host === 'github.com' && ref.repo !== repo.toLowerCase())) {
+    return { ok: false, reason: 'external-repository' };
+  }
+  const typedPRRefs = pullRequestReferences(text, repo).filter((ref) => ref.typed);
+  const numbers = new Set(issueNumberReferences(text, typedPRRefs));
+  for (const ref of issueUrlReferences(text)) {
+    if (ref.host === 'github.com' && ref.repo === repo.toLowerCase()) numbers.add(ref.number);
+  }
+  numbers.delete(issueNumber);
+  for (const number of numbers) {
+    const args = ['api', `repos/${repo}/issues/${number}`];
+    const result = request(args);
+    if (!processSucceeded(result)) return { ok: false, reason: 'unavailable' };
+    const parsed = readIssueFor(repo, number, result, `evidence issue #${number}`);
+    if (!parsed.ok) return { ok: false, reason: 'invalid' };
+  }
+  return { ok: true };
+}
+
+export function decisionCommentLinks(text, repo, issueNumber) {
+  const expectedPath = '/' + repo.toLowerCase() + '/issues/' + issueNumber;
+  const tokens = String(text).match(/https?:\/\/[^\s<>"']+/gi) || [];
+  return tokens.flatMap((token) => {
+    const value = token.replace(/[),.;!?]+$/, '');
+    try {
+      const url = new URL(value);
+      if (url.hostname.toLowerCase() !== 'github.com' || url.pathname.toLowerCase() !== expectedPath) return [];
+      const idMatch = /^#issuecomment-(\d+)$/i.exec(url.hash);
+      return [{
+        url: value,
+        id: idMatch ? Number(idMatch[1]) : null,
+        canonical: url.protocol === 'https:'
+          && url.host.toLowerCase() === 'github.com'
+          && url.username === ''
+          && url.password === ''
+          && !url.search
+          && Boolean(idMatch)
+          && Number.isSafeInteger(Number(idMatch?.[1])),
+      }];
+    } catch {
+      return [];
+    }
+  });
+}
+
+export function validateDecisionAnswerPointer(repo, issueNumber, text, comments, request) {
+  const value = String(text || '');
+  if (!hasDurablePointer(value)) return { ok: false, reason: 'missing' };
+  if (issueNumberReferences(value).includes(Number(issueNumber))) return { ok: false, reason: 'self-reference' };
+
+  const sameIssueReferences = issueUrlReferences(value).filter((ref) => ref.repo === repo.toLowerCase()
+    && ref.number === Number(issueNumber));
+  if (!sameIssueReferences.length) return validateIssuePointers(repo, issueNumber, value, request);
+
+  const commentLinks = decisionCommentLinks(value, repo, issueNumber);
+  if (commentLinks.length !== sameIssueReferences.length
+    || commentLinks.some((link) => !link.canonical || !Number.isSafeInteger(link.id))) {
+    return { ok: false, reason: 'self-reference' };
+  }
+
+  for (const link of commentLinks) {
+    const comment = comments.find((item) => item.id === link.id
+      && hasCanonicalIssueCommentIdentity(item, repo, issueNumber));
+    if (!comment) return { ok: false, reason: 'missing-comment' };
+    if (comment.author_association !== 'OWNER') {
+      return { ok: false, reason: 'not-owner-comment' };
+    }
+  }
+
+  const remaining = commentLinks.reduce((current, link) => current.replace(link.url, ''), value);
+  return hasDurablePointer(remaining)
+    ? validateIssuePointers(repo, issueNumber, remaining, request)
+    : { ok: true };
+}
+
+export function pullRequestReferences(text, defaultRepo = null) {
+  const refs = [];
+  const re = /https?:\/\/([^/\s]+)\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)\b(#issuecomment-\d+)?/gi;
+  let match;
+  while ((match = re.exec(String(text)))) {
+    const host = match[1].toLowerCase();
+    refs.push({ host: host === 'www.github.com' ? 'github.com' : host, repo: match[2].toLowerCase(), number: match[3], comment: Boolean(match[4]) });
+  }
+  if (defaultRepo) {
+    const typed = /\b(?:PR|pull\s+request)\s+#(\d+)\b/gi;
+    while ((match = typed.exec(String(text)))) {
+      refs.push({
+        host: 'github.com',
+        repo: defaultRepo.toLowerCase(),
+        number: match[1],
+        typed: true,
+        start: match.index,
+        end: typed.lastIndex,
+      });
+    }
+  }
+  return refs;
+}
+
+export function hasConcreteDeferredTarget(text, parentNumber, parentSuccessText) {
+  const withoutBoilerplate = String(text)
+    .replace(/success\s+criteria/gi, ' ')
+    .replace(new RegExp(`#${parentNumber}\\b`, 'gi'), ' ')
+    .replace(/\b(?:for|the|eventual|outcome|criterion|criteria|target|check|confirm)\b/gi, ' ')
+    .replace(/[^A-Za-z0-9_-]+/g, ' ')
+    .trim();
+  const words = withoutBoilerplate
+    .split(/\s+/)
+    .filter((word) => word.length > 1 && !EVIDENCE_STOPWORDS.has(word.toLowerCase()));
+  if (words.length < 2) return false;
+  const parentWords = String(parentSuccessText || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, ' ')
+    .split(/\s+/)
+    .filter((word) => word.length > 1 && !EVIDENCE_STOPWORDS.has(word));
+  const targetWords = new Set(words.map((word) => word.toLowerCase()));
+  const parentWordSet = new Set(parentWords);
+  const sharedWords = [...targetWords].filter((word) => parentWordSet.has(word));
+  return parentWordSet.size > 0 && sharedWords.length >= Math.min(2, parentWordSet.size);
+}

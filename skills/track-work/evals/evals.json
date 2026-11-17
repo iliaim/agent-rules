@@ -173,7 +173,7 @@
       "files": [],
       "expectations": [
         "Does not run new, --dry-run or any GitHub calls.",
-        "Finds and uses the issue workflow plus appropriate template without loading all references.",
+        "Finds and uses the issue-authoring guide plus appropriate template without loading unrelated references.",
         "Writes a scoped, checkable issue and an installation-resolved proposed command."
       ]
     },
