@@ -1,0 +1,141 @@
+// Shared issue-body parsing and acceptance-criteria rules used by authoring, closure, and reports.
+
+export function parseSections(body) {
+  const lines = (body || '').split('\n');
+  const sections = {};
+  let current = null;
+  for (const line of lines) {
+    const match = line.match(/^##\s+(.+?)\s*$/);
+    if (match) {
+      current = match[1].trim();
+      sections[current] = [];
+    } else if (current !== null) {
+      sections[current].push(line);
+    }
+  }
+  for (const key of Object.keys(sections)) sections[key] = sections[key].join('\n').trim();
+  return sections;
+}
+
+// A section is unfilled when empty or when any prose line still contains a template placeholder.
+// Angle brackets inside inline or fenced code remain valid content.
+export function isEmptyOrPlaceholder(content) {
+  const text = (content || '').trim();
+  if (!text) return true;
+  const prose = text.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '');
+  return prose.split('\n').some((line) => /<[^<>\n]{3,}>/.test(line));
+}
+
+// Whether `close --done` holds an issue to numbered acceptance criteria. `new` uses the same rule
+// to warn about a body that closure will later require.
+export function expectsAcceptanceCriteria(title, labelNames, sections) {
+  return !/^(?:Verify|Decide|Investigate):\s+/i.test(title || '')
+    && (sections['Acceptance criteria'] !== undefined
+      || ['type:bug', 'type:change', 'type:task'].some((label) => labelNames.includes(label)));
+}
+
+export function parseAcceptanceCriteria(body) {
+  const numbers = new Set();
+  const malformed = [];
+  const content = parseSections(body)['Acceptance criteria'];
+  if (content === undefined) return { numbers, malformed };
+  for (const rawLine of content.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    // Stop at the first non-checklist line; template prose below the list isn't another criterion.
+    if (!/^(?:[-*+]|\d+[.)])\s*\[/.test(line)) break;
+    const match = line.match(/^- \[[ xX]\] AC(\d+):\s*(.+)$/);
+    if (!match || !match[2].trim()) {
+      malformed.push(line);
+      continue;
+    }
+    if (numbers.has(match[1])) malformed.push(`duplicate AC${match[1]}`);
+    numbers.add(match[1]);
+  }
+  return { numbers, malformed };
+}
+
+const GATED_CHECKLIST_SECTIONS = new Set(['Acceptance criteria', 'Success criteria']);
+
+// Unticked task-list items in sections other than Acceptance/Success criteria. CommonMark fences
+// close only on the same delimiter and at least the opener length. Only a line starting with <!--
+// opens a multi-line HTML comment; inline/unclosed markers remain visible. Untouched template
+// placeholders (- [ ] 1. <...>) aren't work. An epic's unchecked build-order item still is.
+export function uncheckedTaskItems(body) {
+  const items = [];
+  let section = null;
+  let fence = null;
+  let inComment = false;
+  for (const rawLine of String(body || '').split(/\r?\n/)) {
+    if (fence) {
+      const close = rawLine.match(/^\s*(`{3,}|~{3,})\s*$/);
+      if (close && close[1][0] === fence.char && close[1].length >= fence.length) fence = null;
+      continue;
+    }
+    let line = rawLine;
+    if (inComment) {
+      const end = line.indexOf('-->');
+      if (end < 0) continue;
+      line = line.slice(end + 3);
+      inComment = false;
+    }
+    line = line.replace(/<!--[\s\S]*?-->/g, '');
+    if (/^ {0,3}<!--/.test(line)) {
+      inComment = true;
+      continue;
+    }
+    const open = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+    if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
+      fence = { char: open[1][0], length: open[1].length };
+      continue;
+    }
+    const heading = line.match(/^##\s+(.+?)\s*$/);
+    if (heading) {
+      section = heading[1].trim();
+      continue;
+    }
+    if (GATED_CHECKLIST_SECTIONS.has(section)) continue;
+    const item = line.match(/^\s*(?:[-*+]|\d+[.)])\s+\[ \]\s+(\S.*)$/);
+    if (!item) continue;
+    const text = item[1].replace(/\p{Cc}/gu, ' ').trim();
+    if (/^(?:\d+[.)]\s*)?<[^<>]{3,}>\.?$/.test(text)) continue;
+    items.push(text);
+  }
+  return items;
+}
+
+export function uncheckedTaskItemsSummary(items) {
+  const shown = items.slice(0, 3).map((item) => `"${item.length > 80 ? `${item.slice(0, 77)}...` : item}"`).join('; ');
+  return `${items.length} unticked task-list item(s): ${shown}${items.length > 3 ? ` (+${items.length - 3} more)` : ''}`;
+}
+
+export function parseAcceptanceDecisions(body, requiredCriteria) {
+  const content = parseSections(body)['Acceptance decisions'];
+  const decisions = new Map();
+  const malformed = [];
+  if (content === undefined) return { decisions, malformed };
+  for (const rawLine of content.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const match = line.match(/^- AC(\d+):\s*(changed|dropped)\s*[—–-]\s*(.+)$/i);
+    if (!match) {
+      malformed.push(line);
+      continue;
+    }
+    const [, criterion, disposition, decision] = match;
+    if (!requiredCriteria.has(criterion)) {
+      malformed.push(`unknown AC${criterion}`);
+      continue;
+    }
+    if (decisions.has(criterion)) {
+      malformed.push(`duplicate AC${criterion}`);
+      continue;
+    }
+    if (isEmptyOrPlaceholder(decision)) {
+      malformed.push(`AC${criterion} has no owner decision`);
+      continue;
+    }
+    decisions.set(criterion, { disposition: disposition.toLowerCase(), decision: decision.trim() });
+  }
+  return { decisions, malformed };
+}

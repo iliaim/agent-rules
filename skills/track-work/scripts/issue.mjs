@@ -32,15 +32,108 @@
 // Exports `run(argv, deps)` so tests inject a fake `gh`/`git`/`fs`/clock/cwd/tmpdir/scriptPath — no
 // network access and no real `gh` or `git` calls happen in tests.
 
-import { spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import * as nodeFs from 'node:fs';
 import * as os from 'node:os';
 import { join, dirname, basename, parse as parsePath } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_IDLE_LEASE_MS, evaluateIssueEligibility, evaluateLeaseAge, parseWaitRecord } from './eligibility.mjs';
-import { activeClaimStatus, CLAIM_FIELD_NAMES, FIRST_HOLDS_CLAIM_LINE, isOwnClaim, validClaimOwner } from './lease.mjs';
-export { activeClaimStatus, claimFieldsFromBody, claimOwnerFromBody, isOwnClaim, sameClaimOwner, validClaimOwner } from './lease.mjs';
+import {
+  canonicalCreatedIssueUrl,
+  hasCanonicalIssueIdentity,
+  hasOwn,
+  isCloseComment,
+  isDuplicateSearch,
+  isIssueComment,
+  isRecord,
+  isTimelineEvent,
+  processFailureReason,
+  processSucceeded,
+  readIssueFor,
+  readIssueSearch,
+  readObject,
+  readPaginated,
+  readPullRequestFor,
+} from './github-response.mjs';
+import {
+  decisionCommentLinks,
+  deferredTargetText,
+  evidenceContextProblem,
+  hasConcreteDeferredTarget,
+  hasDurableEvidenceUrl,
+  hasDurablePointer,
+  hasEvidenceContext,
+  hasUnsupportedResultModality,
+  pullRequestReferences,
+  validateDecisionAnswerPointer,
+  validateIssuePointers,
+} from './issue-text.mjs';
+import {
+  duplicateQuery,
+  issueSearchArgs,
+  quietClaimSearchArgs,
+  readClosedPopulation,
+} from './issue-search.mjs';
+import {
+  BUDGET_LANES,
+  backlogStatusLine,
+  budgetBasis,
+  budgetCountedIssues,
+  countedOpenIssues,
+  fetchOpenBacklogCount,
+  hasLabel,
+  isAutomationIssue,
+  labelName,
+} from './issue-backlog.mjs';
+import {
+  canonicalTimelineUrl,
+  closureCommentMatches,
+  deferredVerifyNumber,
+  deterministicClosureKey,
+  evidenceAfterEpoch,
+  extractVerifiedEvidence,
+  hasSuccessEvidence,
+  findLatestClosureComment,
+  verifyClosureEvidence,
+} from './closure-evidence.mjs';
+import {
+  extractBlockerKey,
+  extractLogEvent,
+  extractWaitingSummary,
+  NEXT_STATE_FORMS,
+  NO_NEXT_STATE_ADVICE,
+  normalizeLogContent,
+  nextStateLine,
+  parseNextState,
+  readNextState,
+} from './issue-log.mjs';
+// Compatibility exports retained for callers; tests import from the owning modules.
+export { extractWaitingSummary, normalizeLogContent, readNextState };
+import { evaluateIssueEligibility, parseWaitRecord } from './eligibility-core.mjs';
+import {
+  expectsAcceptanceCriteria,
+  isEmptyOrPlaceholder,
+  parseAcceptanceCriteria,
+  parseAcceptanceDecisions,
+  parseSections,
+  uncheckedTaskItems,
+} from './issue-content.mjs';
+export { uncheckedTaskItems };
+import {
+  activeClaimStatus,
+  CLAIM_FIELD_NAMES,
+  DEFAULT_IDLE_LEASE_MS,
+  evaluateClaimAvailability,
+  evaluateLeaseAge,
+  FIRST_HOLDS_CLAIM_LINE,
+  isOwnClaim,
+  validClaimOwner,
+} from './lease.mjs';
+export { activeClaimStatus, claimFieldsFromBody, claimOwnerFromBody, evaluateClaimAvailability, isOwnClaim, sameClaimOwner, validClaimOwner } from './lease.mjs';
+import { classifyQuietClaims, normalizeQuietFailureCode, scanQuietClaimCandidates } from './quiet-claims.mjs';
+import { evaluateDoneClosePlan } from './issue-close-plan.mjs';
+import { resolveGhBin, runProcess, runProcessAsync } from './issue-runtime.mjs';
+import { formatReportText } from './issue-report-text.mjs';
+export { resolveGhBin, runProcess, runProcessAsync };
 
 // --- Constants ---
 
@@ -77,26 +170,10 @@ const KINDS = {
 };
 
 const LOG_EVENTS = new Set(['finding', 'handoff', 'verified', 'blocked']);
-const STOPWORDS = new Set([
-  'a', 'an', 'the', 'and', 'or', 'of', 'to', 'in', 'on', 'for', 'is', 'are',
-  'with', 'this', 'that', 'it', 'be', 'as', 'at', 'by', 'from',
-]);
-const EVIDENCE_SIGNAL_WORDS = new Set([
-  'pass', 'passed', 'passes', 'fail', 'failed', 'fails', 'check', 'checked', 'checks',
-  'observe', 'observed', 'confirm', 'confirmed', 'reproduce', 'reproduced', 'render',
-  'renders', 'rendered', 'load', 'loads', 'loaded', 'show', 'shows', 'showed', 'return',
-  'returns', 'returned', 'match', 'matches', 'matched', 'run', 'ran', 'measure', 'measured',
-  'find', 'found', 'missing', 'blocked', 'inconclusive',
-]);
-const EVIDENCE_PLACEHOLDER_WORDS = new Set(['tbd', 'todo', 'unknown', 'placeholder', 'pending', 'n/a', 'na']);
 const LEGACY_TRACKER_PATHS = [
   '.tasks', 'tasks', 'TASKS.md', '.pm', join('.claude', 'tasks-system'), join('.claude', 'TASKS.md'),
 ];
 const DEFAULT_SETTINGS = { openIssueBudget: 100, automationTitlePrefixes: [], staleClaimDays: 3, openIssueBudgetCounts: null };
-// Lanes `openIssueBudgetCounts` may name.
-const BUDGET_LANES = ['now', 'waiting', 'decisions', 'alerts'];
-const PINNED_BACKLOG_TITLE = 'Backlog health';
-const CLOSED_STATE_REASONS = new Set([null, 'completed', 'not_planned', 'duplicate']);
 const VALUE_FLAGS = new Set([
   '--parent', '--blocked-by', '--priority', '--body-file', '--repo',
   '--done', '--deferred-to', '--why', '--duplicate-of', '--as', '--success', '--reconcile-key', '--claim-token', '--owner-file',
@@ -151,422 +228,6 @@ function parseJson(text, fallback) {
   } catch {
     return fallback;
   }
-}
-
-function isRecord(value) {
-  return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function processSucceeded(result) {
-  return Boolean(result && result.status === 0 && !result.error && !result.signal);
-}
-
-function processFailureReason(result) {
-  if (!result) return 'no result';
-  if (result.error) return result.error.code || result.error.message || String(result.error);
-  if (result.signal) return `signal ${result.signal}`;
-  return `exit ${result.status}`;
-}
-
-function readJsonValue(result, label) {
-  if (!processSucceeded(result)) return { ok: false, reason: `${label}: ${processFailureReason(result)}` };
-  try {
-    return { ok: true, value: JSON.parse(result.stdout || '') };
-  } catch (error) {
-    return { ok: false, reason: `${label}: malformed JSON (${error.message})` };
-  }
-}
-
-function readJsonDocuments(result, label) {
-  if (!processSucceeded(result)) return { ok: false, reason: `${label}: ${processFailureReason(result)}` };
-  const text = typeof result.stdout === 'string' ? result.stdout : '';
-  const documents = [];
-  let position = 0;
-
-  while (position < text.length) {
-    while (position < text.length && /\s/.test(text[position])) position++;
-    if (position >= text.length) break;
-
-    const start = position;
-    const first = text[position];
-    if (first !== '{' && first !== '[') {
-      return { ok: false, reason: `${label}: malformed JSON (expected an object or array document)` };
-    }
-    const stack = [first];
-    let inString = false;
-    let escaped = false;
-    position++;
-
-    while (position < text.length && stack.length > 0) {
-      const char = text[position];
-      if (inString) {
-        if (escaped) escaped = false;
-        else if (char === '\\') escaped = true;
-        else if (char === '"') inString = false;
-      } else if (char === '"') {
-        inString = true;
-      } else if (char === '{' || char === '[') {
-        stack.push(char);
-      } else if (char === '}' || char === ']') {
-        stack.pop();
-      }
-      position++;
-    }
-
-    if (stack.length > 0 || inString || escaped) {
-      return { ok: false, reason: `${label}: malformed JSON (truncated JSON document)` };
-    }
-    try {
-      documents.push(JSON.parse(text.slice(start, position)));
-    } catch (error) {
-      return { ok: false, reason: `${label}: malformed JSON (${error.message})` };
-    }
-  }
-
-  if (documents.length === 0) {
-    return { ok: false, reason: `${label}: malformed JSON (no JSON documents)` };
-  }
-  return { ok: true, value: documents };
-}
-
-function readPaginated(result, label, isItem = () => true) {
-  const parsed = readJsonDocuments(result, label);
-  if (!parsed.ok) return parsed;
-  if (parsed.value.some((document) => !Array.isArray(document))) {
-    return { ok: false, reason: `${label}: expected array page documents` };
-  }
-  const items = parsed.value.flat();
-  const invalid = items.findIndex((item) => !isItem(item));
-  if (invalid !== -1) return { ok: false, reason: `${label}: malformed item at index ${invalid}` };
-  return { ok: true, value: items };
-}
-
-function issueSearchArgs(repo, state, since = null) {
-  const filters = [`repo:${repo}`, 'is:issue', `state:${state}`];
-  if (since) filters.push(`closed:>=${since.slice(0, 10)}`);
-  const query = encodeURIComponent(filters.join(' '));
-  return ['api', `search/issues?q=${query}&per_page=100`, '--paginate'];
-}
-
-function quietClaimSearchArgs(repo, updatedSince = null) {
-  const since = updatedSince ? ` updated:>=${updatedSince}` : '';
-  const query = encodeURIComponent(`repo:${repo} is:issue state:open in:comments "Log · claimed:"${since}`);
-  return ['api', `search/issues?q=${query}&per_page=100`, '--paginate'];
-}
-
-function readIssueSearch(result, label, { closed = false, repo } = {}) {
-  const parsed = readJsonDocuments(result, label);
-  if (!parsed.ok) return parsed;
-  const pages = parsed.value;
-  if (pages.length === 0) return { ok: false, reason: `${label}: expected search envelopes` };
-  if (pages.some((page) => !isRecord(page))) {
-    return { ok: false, reason: `${label}: expected search envelopes` };
-  }
-  if (pages.some((page) => typeof page.incomplete_results !== 'boolean')) {
-    return { ok: false, reason: `${label}: malformed incomplete-results flag` };
-  }
-  if (pages.some((page) => page.incomplete_results)) {
-    return { ok: false, reason: `${label}: GitHub search marked the result incomplete` };
-  }
-  if (pages.some((page) => !Array.isArray(page.items)
-    || !isNonNegativeInteger(page.total_count))) {
-    return { ok: false, reason: `${label}: malformed search envelope` };
-  }
-  const expectedCount = pages[0]?.total_count ?? 0;
-  if (pages.some((page) => page.total_count !== expectedCount)) {
-    return { ok: false, reason: `${label}: search page totals disagree` };
-  }
-  if (expectedCount > 1000) {
-    return { ok: false, reason: `${label}: search result exceeds GitHub's 1000-result ceiling` };
-  }
-  const items = pages.flatMap((page) => page.items);
-  if (expectedCount !== items.length) {
-    return { ok: false, reason: `${label}: search result is truncated (${items.length} of ${expectedCount} items)` };
-  }
-  const invalid = items.findIndex((item) => !isIssueListItem(item, { closed, repo })
-    || (item.pull_request !== undefined && item.pull_request !== null));
-  if (invalid !== -1) return { ok: false, reason: `${label}: malformed issue-only item at index ${invalid}` };
-  const seenNumbers = new Set();
-  const duplicate = items.findIndex((item) => {
-    if (seenNumbers.has(item.number)) return true;
-    seenNumbers.add(item.number);
-    return false;
-  });
-  if (duplicate !== -1) return { ok: false, reason: `${label}: duplicate issue number at index ${duplicate}` };
-  return { ok: true, value: items };
-}
-
-function closedWindowSearchArgs(repo, fromDay, toDay) {
-  const query = encodeURIComponent(`repo:${repo} is:issue state:closed closed:${fromDay}..${toDay}`);
-  return ['api', `search/issues?q=${query}&per_page=100`, '--paginate'];
-}
-
-// GitHub search stops at 1000 results. The first read is the unchanged closed search. Only an
-// over-ceiling population is split into disjoint UTC-day windows, each read as a complete search;
-// a single day still over the ceiling, or any incomplete window, refuses the whole population.
-// shortcut: one bisection level per over-ceiling day range; revisit if GitHub's
-// ceiling or the closed-search qualifiers change.
-function readClosedPopulation(callGh, repo, sinceDate, todayDay) {
-  const label = 'recently closed issue list';
-  const ceiling = /1000-result ceiling/;
-  const readQuery = (args) => {
-    const result = callGh(args);
-    if (!processSucceeded(result)) return { ok: false, reason: `${label}: gh search did not complete` };
-    return readIssueSearch(result, label, { closed: true, repo });
-  };
-  const sinceDay = sinceDate.slice(0, 10);
-  const first = readQuery(issueSearchArgs(repo, 'closed', sinceDate));
-  if (first.ok || !ceiling.test(first.reason) || sinceDay === todayDay) return first;
-  const readRange = (fromDay, toDay) => {
-    const parsed = readQuery(closedWindowSearchArgs(repo, fromDay, toDay));
-    if (parsed.ok || !ceiling.test(parsed.reason) || fromDay === toDay) return parsed;
-    return splitRange(fromDay, toDay);
-  };
-  const splitRange = (fromDay, toDay) => {
-    const fromMs = Date.parse(`${fromDay}T00:00:00Z`);
-    const spanDays = (Date.parse(`${toDay}T00:00:00Z`) - fromMs) / DAY;
-    const midDay = new Date(fromMs + Math.floor(spanDays / 2) * DAY).toISOString().slice(0, 10);
-    const nextDay = new Date(Date.parse(`${midDay}T00:00:00Z`) + DAY).toISOString().slice(0, 10);
-    const left = readRange(fromDay, midDay);
-    if (!left.ok) return left;
-    const right = readRange(nextDay, toDay);
-    if (!right.ok) return right;
-    const items = [...left.value, ...right.value];
-    if (new Set(items.map((item) => item.number)).size !== items.length) {
-      return { ok: false, reason: `${label}: duplicate issue number across day windows` };
-    }
-    return { ok: true, value: items };
-  };
-  return splitRange(sinceDay, todayDay);
-}
-
-function readObject(result, label, predicate = isRecord) {
-  const parsed = readJsonValue(result, label);
-  if (!parsed.ok) return parsed;
-  if (!predicate(parsed.value)) return { ok: false, reason: `${label}: malformed object envelope` };
-  return parsed;
-}
-
-function isTimestamp(value) {
-  return typeof value === 'string' && Number.isFinite(Date.parse(value));
-}
-
-function hasOwn(value, key) {
-  return Object.prototype.hasOwnProperty.call(value, key);
-}
-
-function isNonNegativeInteger(value) {
-  return Number.isInteger(value) && value >= 0;
-}
-
-function isLabel(value) {
-  return typeof value === 'string' || (isRecord(value) && typeof value.name === 'string');
-}
-
-function isPullRequestMarker(value, repo = null, number = null) {
-  if (!isRecord(value)) return false;
-  const presentUrls = [value.html_url, value.url].filter((url) => url !== undefined);
-  if (!presentUrls.length || !presentUrls.every(isHttpUrl)) return false;
-  if (repo && Number.isInteger(number)) {
-    const expectedHtmlPath = `/${repo}/pull/${number}`.toLowerCase();
-    const expectedApiPath = `/repos/${repo}/pulls/${number}`.toLowerCase();
-    if (!presentUrls.every((candidate) => {
-      try {
-        const url = new URL(candidate);
-        const path = url.pathname.toLowerCase();
-        return (url.protocol === 'https:' && url.hostname.toLowerCase() === 'github.com' && path === expectedHtmlPath)
-          || (url.protocol === 'https:' && url.hostname.toLowerCase() === 'api.github.com' && path === expectedApiPath);
-      } catch {
-        return false;
-      }
-    })) return false;
-    if (value.number !== undefined && value.number !== Number(number)) return false;
-  }
-  return true;
-}
-
-function isSubIssuesSummary(value) {
-  return value === null || (isRecord(value)
-    && isNonNegativeInteger(value.total)
-    && isNonNegativeInteger(value.completed)
-    && value.completed <= value.total);
-}
-
-function isIssueListItem(item, { closed = false, repo = null } = {}) {
-  return isRecord(item)
-    && Number.isInteger(item.number)
-    && item.number > 0
-    && typeof item.title === 'string'
-    && hasOwn(item, 'state')
-    && item.state === (closed ? 'closed' : 'open')
-    && hasOwn(item, 'body')
-    && (item.body === null || typeof item.body === 'string')
-    && Array.isArray(item.labels)
-    && item.labels.every(isLabel)
-    && (!hasOwn(item, 'pull_request') || item.pull_request === null || isPullRequestMarker(item.pull_request, repo, item.number))
-    && (!hasOwn(item, 'events_url') || isHttpUrl(item.events_url))
-    && (!hasOwn(item, 'timeline_url') || isHttpUrl(item.timeline_url))
-    && (!repo || hasCanonicalIssueIdentity(item, repo, item.number))
-    && (!hasOwn(item, 'sub_issues_summary') || isSubIssuesSummary(item.sub_issues_summary))
-    && isTimestamp(item.created_at)
-    && isTimestamp(item.updated_at)
-    && (!closed || (hasOwn(item, 'state_reason')
-      && CLOSED_STATE_REASONS.has(item.state_reason)
-      && isTimestamp(item.closed_at)));
-}
-
-function isIssueDetail(item) {
-  return isRecord(item)
-    && (item.state === 'open' || item.state === 'closed')
-    && typeof item.title === 'string'
-    && hasOwn(item, 'body')
-    && (item.body === null || typeof item.body === 'string')
-    && Array.isArray(item.labels)
-    && item.labels.every(isLabel)
-    && (!hasOwn(item, 'pull_request') || item.pull_request === null)
-    && (!hasOwn(item, 'events_url') || isHttpUrl(item.events_url))
-    && (!hasOwn(item, 'timeline_url') || isHttpUrl(item.timeline_url));
-}
-
-function isIssueComment(item) {
-  return isRecord(item) && typeof item.body === 'string' && isTimestamp(item.created_at);
-}
-
-function hasCanonicalIssueCommentIdentity(item, repo, issueNumber) {
-  if (!isIssueComment(item) || !Number.isSafeInteger(item.id) || item.id < 1
-    || !isHttpUrl(item.issue_url) || !isHttpUrl(item.html_url) || !isHttpUrl(item.url)) return false;
-  const expectedRepo = repo.toLowerCase();
-  const expectedIssuePath = `/repos/${expectedRepo}/issues/${issueNumber}`;
-  try {
-    const issueUrl = new URL(item.issue_url);
-    const htmlUrl = new URL(item.html_url);
-    const commentUrl = new URL(item.url);
-    return issueUrl.protocol === 'https:'
-      && issueUrl.hostname.toLowerCase() === 'api.github.com'
-      && issueUrl.pathname.toLowerCase() === expectedIssuePath
-      && htmlUrl.protocol === 'https:'
-      && htmlUrl.hostname.toLowerCase() === 'github.com'
-      && htmlUrl.pathname.toLowerCase() === `/${expectedRepo}/issues/${issueNumber}`
-      && htmlUrl.hash === `#issuecomment-${item.id}`
-      && commentUrl.protocol === 'https:'
-      && commentUrl.hostname.toLowerCase() === 'api.github.com'
-      && commentUrl.pathname.toLowerCase() === `/repos/${expectedRepo}/issues/comments/${item.id}`;
-  } catch {
-    return false;
-  }
-}
-
-function isTimelineEvent(item) {
-  return isRecord(item) && typeof item.event === 'string' && isTimestamp(item.created_at);
-}
-
-function isCloseComment(item) {
-  return isIssueComment(item)
-    && (!item.body.startsWith('Log · verified') || isHttpUrl(item.html_url));
-}
-
-function isPullRequest(item) {
-  return isRecord(item)
-    && typeof item.title === 'string'
-    && hasOwn(item, 'body')
-    && (item.body === null || typeof item.body === 'string')
-    && hasOwn(item, 'merged_at')
-    && (item.merged_at === null || isTimestamp(item.merged_at));
-}
-
-function hasCanonicalIssueIdentity(item, repo, number) {
-  const expectedNumber = Number(number);
-  if (!Number.isInteger(item?.number) || item.number !== expectedNumber) return false;
-  const expectedHtmlPath = `/${repo}/issues/${expectedNumber}`.toLowerCase();
-  const expectedApiPath = `/repos/${repo}/issues/${expectedNumber}`.toLowerCase();
-  const presentUrls = [item.html_url, item.url].filter((value) => value !== undefined);
-  return presentUrls.length > 0 && presentUrls.every((value) => {
-    if (!isHttpUrl(value)) return false;
-    try {
-      const url = new URL(value);
-      const path = url.pathname.toLowerCase();
-      return (url.hostname.toLowerCase() === 'github.com' && path === expectedHtmlPath)
-        || (url.hostname.toLowerCase() === 'api.github.com' && path === expectedApiPath);
-    } catch {
-      return false;
-    }
-  });
-}
-
-function canonicalCreatedIssueUrl(output, repo) {
-  const value = String(output ?? '').trim();
-  if (!value || /\s/.test(value)) return null;
-  const rawMatch = value.match(/^https:\/\/github\.com\/([^/?#\s]+)\/([^/?#\s]+)\/issues\/([1-9]\d*)$/i);
-  if (!rawMatch) return null;
-  let url;
-  try {
-    url = new URL(value);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== 'https:' || url.hostname.toLowerCase() !== 'github.com'
-    || url.username || url.password || url.port || url.search || url.hash) return null;
-  const number = Number(rawMatch[3]);
-  if (!Number.isSafeInteger(number)) return null;
-  const [owner, name] = repo.split('/');
-  if (rawMatch[1].toLowerCase() !== owner.toLowerCase() || rawMatch[2].toLowerCase() !== name.toLowerCase()) return null;
-  if (!hasCanonicalIssueIdentity({ number, html_url: value }, repo, number)) return null;
-  return { number, url: value };
-}
-
-function readIssueFor(repo, number, result, label) {
-  const parsed = readObject(result, label, isIssueDetail);
-  if (!parsed.ok) return parsed;
-  if (!hasCanonicalIssueIdentity(parsed.value, repo, number)) {
-    return { ok: false, reason: `${label}: returned issue identity does not match ${repo}#${number}` };
-  }
-  return parsed;
-}
-
-function hasCanonicalPullRequestIdentity(item, repo, number) {
-  if (!Number.isInteger(item?.number) || item.number !== Number(number)) return false;
-  const expectedHtmlPath = `/${repo}/pull/${number}`.toLowerCase();
-  const expectedApiPath = `/repos/${repo}/pulls/${number}`.toLowerCase();
-  const presentUrls = [item.html_url, item.url].filter((value) => value !== undefined);
-  return presentUrls.length > 0 && presentUrls.every((value) => {
-    if (!isHttpUrl(value)) return false;
-    try {
-      const url = new URL(value);
-      const path = url.pathname.toLowerCase();
-      return (url.hostname.toLowerCase() === 'github.com' && path === expectedHtmlPath)
-        || (url.hostname.toLowerCase() === 'api.github.com' && path === expectedApiPath);
-    } catch {
-      return false;
-    }
-  });
-}
-
-function readPullRequestFor(repo, number, result, label) {
-  const parsed = readObject(result, label, isPullRequest);
-  if (!parsed.ok) return parsed;
-  if (!hasCanonicalPullRequestIdentity(parsed.value, repo, number)) {
-    return { ok: false, reason: `${label}: returned pull request identity does not match ${repo}#${number}` };
-  }
-  return parsed;
-}
-
-function isHttpUrl(value) {
-  if (typeof value !== 'string' || !value.trim()) return false;
-  try {
-    const url = new URL(value);
-    return url.protocol === 'http:' || url.protocol === 'https:';
-  } catch {
-    return false;
-  }
-}
-
-function isDuplicateSearch(item) {
-  return isRecord(item)
-    && Number.isInteger(item.number)
-    && item.number > 0
-    && typeof item.title === 'string'
-    && (item.state === 'open' || item.state === 'closed')
-    && (!hasOwn(item, 'pull_request') || item.pull_request === null);
 }
 
 function hasExactSubmissionMarker(body, key) {
@@ -732,59 +393,6 @@ function positivelyReferencesIssue(title, body, issueNumber, repo) {
       || /^\s*(?:(?:but|and)\s+)?(?:(?:is|was|does|do|did|will|would)\s+)?(?:not|isn't|wasn't|doesn't|don't|didn't|won't|wouldn't)\s+(?:address|resolve|fix|relate|close|deliver|implement|reference|apply|cover|touch)\b/i.test(afterOnLine)) return false;
   }
   return true;
-}
-
-function deterministicClosureKey(repo, number, flags) {
-  const mode = flags.done !== undefined ? `done:${flags.done}\0success:${flags.success || ''}\0deferred:${flags['deferred-to'] || ''}`
-    : flags['not-planned'] ? `not-planned:${flags.why}`
-      : `duplicate-of:${flags['duplicate-of']}`;
-  return createHash('sha256').update(`${String(repo).trim().toLowerCase()}\0${number}\0${mode}`).digest('hex').slice(0, 16);
-}
-
-function closureCommentMatches(comment, flags, closureKey, repo = null, issueNumber = null) {
-  const body = comment.body || '';
-  if (flags.done !== undefined && (!repo || issueNumber === null || !parseDoneClosure(comment, issueNumber, repo).ok)) return false;
-  const hasExactKey = body.split(/\r?\n/).some((line) => line.trim() === `Closure key: ${closureKey}`);
-  if (!hasExactKey) return false;
-  if (flags['not-planned']) return body.startsWith(`Closed as not planned: ${flags.why}\n`);
-  if (flags['duplicate-of'] !== undefined) return body.startsWith(`Closed as duplicate of #${flags['duplicate-of']}\n`);
-  if (flags.done === undefined || !body.startsWith('Done: ' + flags.done + '\nEvidence:')) return false;
-  const successLine = body.split('\n').find((line) => line.startsWith('Success check: '));
-  const deferredLine = body.split('\n').find((line) => line.startsWith('Verification deferred to #'));
-  return (flags.success ? successLine === 'Success check: ' + flags.success : !successLine)
-    && (flags['deferred-to'] !== undefined
-      ? deferredLine === 'Verification deferred to #' + flags['deferred-to']
-      : !deferredLine);
-}
-
-function parseDoneClosure(comment, issueNumber, repo) {
-  const body = comment.body || '';
-  const lines = body.split(/\r?\n/);
-  const doneMatch = lines[0]?.match(/^Done:\s*(.+)$/);
-  const doneMarkers = lines.filter((line) => /^Done:/i.test(line));
-  if (!doneMatch || doneMarkers.length !== 1) return { ok: false };
-  const successMarkers = lines.filter((line) => /^Success check:/i.test(line));
-  const deferredMarkers = lines.filter((line) => /^Verification deferred to #/i.test(line));
-  const keyMarkers = lines.filter((line) => /^Closure key:/i.test(line));
-  if (successMarkers.length > 1 || deferredMarkers.length > 1 || keyMarkers.length !== 1) return { ok: false };
-  if (successMarkers.some((line) => !/^Success check: .+$/.test(line))) return { ok: false };
-  if (deferredMarkers.some((line) => !/^Verification deferred to #\d+$/.test(line))) return { ok: false };
-  const success = successMarkers[0]?.slice('Success check: '.length);
-  const deferredMatch = deferredMarkers[0]?.match(/^Verification deferred to #(\d+)$/);
-  const evidence = lines.filter((line) => /^Evidence:/i.test(line));
-  if (evidence.length !== 1 || !/^Evidence: .+$/.test(evidence[0])) return { ok: false };
-  const evidenceText = evidence[0].slice('Evidence: '.length);
-  const deferredWithoutDirectEvidence = deferredMatch && evidenceText === 'none recorded';
-  if ((!hasDurablePointer(evidenceText) && !deferredWithoutDirectEvidence)
-    || /\b(?:forged|placeholder|tbd|todo)\b/i.test(evidenceText)) return { ok: false };
-  const flags = {
-    done: doneMatch[1],
-    ...(success !== undefined ? { success } : {}),
-    ...(deferredMatch ? { 'deferred-to': Number(deferredMatch[1]) } : {}),
-  };
-  const expected = deterministicClosureKey(repo, issueNumber, flags);
-  if (keyMarkers[0].trim() !== `Closure key: ${expected}`) return { ok: false };
-  return { ok: true, done: flags.done, success, deferredTo: deferredMatch ? Number(deferredMatch[1]) : null, evidence: evidenceText };
 }
 
 function resolveRepo(flags, deps) {
@@ -964,35 +572,7 @@ function findLegacyTrackers(deps, repoRoot) {
   return LEGACY_TRACKER_PATHS.filter((p) => deps.fs.existsSync(join(repoRoot, p)));
 }
 
-// --- Body parsing and linting ---
-
-function parseSections(body) {
-  const lines = (body || '').split('\n');
-  const sections = {};
-  let current = null;
-  for (const line of lines) {
-    const m = line.match(/^##\s+(.+?)\s*$/);
-    if (m) {
-      current = m[1].trim();
-      sections[current] = [];
-    } else if (current !== null) {
-      sections[current].push(line);
-    }
-  }
-  for (const k of Object.keys(sections)) sections[k] = sections[k].join('\n').trim();
-  return sections;
-}
-
-// A section counts as unfilled if it is empty, OR if any of its lines still carries a template
-// placeholder — a run of 3+ non-angle-bracket characters wrapped in `< >`. Real prose can sit
-// alongside a leftover placeholder line and this still flags it: the placeholder was never replaced.
-// Angle brackets inside code (`/fights/<slug>/`, a fenced block) are real content, never a template hint.
-function isEmptyOrPlaceholder(content) {
-  const t = (content || '').trim();
-  if (!t) return true;
-  const prose = t.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '');
-  return prose.split('\n').some((line) => /<[^<>\n]{3,}>/.test(line));
-}
+// --- Template loading and issue-body linting ---
 
 function handoffHint(word) {
   if (word === 'stopped') return "say exactly what you stopped doing";
@@ -1177,133 +757,6 @@ function formatGapsReport(file, gaps) {
   return lines.join('\n');
 }
 
-function significantWords(title) {
-  const cleaned = title.toLowerCase().replace(/^(verify|decide|investigate):\s*/i, '');
-  const words = cleaned.split(/[^a-z0-9]+/i).filter(Boolean);
-  const significant = words.filter((w) => w.length > 2 && !STOPWORDS.has(w));
-  return (significant.length ? significant : words).slice(0, 6);
-}
-
-function duplicateQuery(repo, title) {
-  const words = significantWords(title);
-  return `repo:${repo} is:issue in:title ${words.length ? words.join(' ') : title}`;
-}
-
-// --- Acceptance-criteria / evidence helpers (shared by `new`, `close` and `report`) ---
-
-// Whether `close --done` holds this issue to numbered acceptance criteria. `new` asks the same question
-// so it can warn at filing time about a body that close will later refuse.
-function expectsAcceptanceCriteria(title, labelNames, sections) {
-  return !/^(?:Verify|Decide|Investigate):\s+/i.test(title || '')
-    && (sections['Acceptance criteria'] !== undefined
-      || ['type:bug', 'type:change', 'type:task'].some((label) => labelNames.includes(label)));
-}
-
-function parseAcceptanceCriteria(body) {
-  const set = new Set();
-  const malformed = [];
-  const content = parseSections(body)['Acceptance criteria'];
-  if (content === undefined) return { numbers: set, malformed };
-  for (const rawLine of content.split('\n')) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    if (!/^(?:[-*+]|\d+[.)])\s*\[/.test(line)) break;
-    const m = line.match(/^- \[[ xX]\] AC(\d+):\s*(.+)$/);
-    if (!m || !m[2].trim()) {
-      malformed.push(line);
-      continue;
-    }
-    if (set.has(m[1])) malformed.push(`duplicate AC${m[1]}`);
-    set.add(m[1]);
-  }
-  return { numbers: set, malformed };
-}
-
-// Unticked task-list items (`- [ ] ...`) anywhere in the body except the sections other gates own:
-// Acceptance criteria (proven by `Log · verified` evidence) and Success criteria (proven by --success or
-// transferred with --deferred-to). Fenced code (CommonMark: a fence closes only on the same character, at
-// least the opener's length, and no info string), HTML comments (multi-line only from a line starting `<!--`)
-// and untouched template placeholder lines (`- [ ] 1. <...>`) are not work. An epic listing its build order
-// as checkboxes is not finished while one is open.
-const GATED_CHECKLIST_SECTIONS = new Set(['Acceptance criteria', 'Success criteria']);
-export function uncheckedTaskItems(body) {
-  const items = [];
-  let section = null;
-  let fence = null;
-  let inComment = false;
-  for (const rawLine of String(body || '').split(/\r?\n/)) {
-    if (fence) {
-      const close = rawLine.match(/^\s*(`{3,}|~{3,})\s*$/);
-      if (close && close[1][0] === fence.char && close[1].length >= fence.length) fence = null;
-      continue;
-    }
-    let line = rawLine;
-    if (inComment) {
-      const end = line.indexOf('-->');
-      if (end < 0) continue;
-      line = line.slice(end + 3);
-      inComment = false;
-    }
-    line = line.replace(/<!--[\s\S]*?-->/g, '');
-    // Only a line that starts with `<!--` opens a multi-line comment (CommonMark HTML block); an unclosed
-    // `<!--` mid-line, such as one in inline code, renders as text and hides nothing.
-    if (/^ {0,3}<!--/.test(line)) {
-      inComment = true;
-      continue;
-    }
-    const open = line.match(/^\s*(`{3,}|~{3,})(.*)$/);
-    if (open && !(open[1][0] === '`' && open[2].includes('`'))) {
-      fence = { char: open[1][0], length: open[1].length };
-      continue;
-    }
-    const heading = line.match(/^##\s+(.+?)\s*$/);
-    if (heading) { section = heading[1].trim(); continue; }
-    if (GATED_CHECKLIST_SECTIONS.has(section)) continue;
-    const item = line.match(/^\s*(?:[-*+]|\d+[.)])\s+\[ \]\s+(\S.*)$/);
-    if (!item) continue;
-    const text = item[1].replace(/\p{Cc}/gu, ' ').trim();
-    if (/^(?:\d+[.)]\s*)?<[^<>]{3,}>\.?$/.test(text)) continue;
-    items.push(text);
-  }
-  return items;
-}
-
-function uncheckedTaskItemsSummary(items) {
-  const shown = items.slice(0, 3).map((item) => `"${item.length > 80 ? `${item.slice(0, 77)}...` : item}"`).join('; ');
-  return `${items.length} unticked task-list item(s): ${shown}${items.length > 3 ? ` (+${items.length - 3} more)` : ''}`;
-}
-
-function parseAcceptanceDecisions(body, requiredACs) {
-  const content = parseSections(body)['Acceptance decisions'];
-  const decisions = new Map();
-  const malformed = [];
-  if (content === undefined) return { decisions, malformed };
-  for (const rawLine of content.split('\n')) {
-    const line = rawLine.trim();
-    if (!line) continue;
-    const match = line.match(/^- AC(\d+):\s*(changed|dropped)\s*[—–-]\s*(.+)$/i);
-    if (!match) {
-      malformed.push(line);
-      continue;
-    }
-    const [, ac, disposition, decision] = match;
-    if (!requiredACs.has(ac)) {
-      malformed.push(`unknown AC${ac}`);
-      continue;
-    }
-    if (decisions.has(ac)) {
-      malformed.push(`duplicate AC${ac}`);
-      continue;
-    }
-    if (isEmptyOrPlaceholder(decision)) {
-      malformed.push(`AC${ac} has no owner decision`);
-      continue;
-    }
-    decisions.set(ac, { disposition: disposition.toLowerCase(), decision: decision.trim() });
-  }
-  return { decisions, malformed };
-}
-
 function resolveAcceptanceDecisions(body, repo, issueNumber, requiredACs, comments, deps, request = deps.gh) {
   const parsed = parseAcceptanceDecisions(body, requiredACs);
   if (parsed.malformed.length) {
@@ -1315,298 +768,11 @@ function resolveAcceptanceDecisions(body, repo, issueNumber, requiredACs, commen
   if (!answer || isEmptyOrPlaceholder(answer)) {
     return { ok: false, reason: 'an Acceptance decisions section requires an Answer pointer' };
   }
-  const pointer = validateDecisionAnswerPointer(repo, issueNumber, answer, comments, deps, request);
+  const pointer = validateDecisionAnswerPointer(repo, issueNumber, answer, comments, request);
   if (!pointer.ok) {
     return { ok: false, reason: `the Answer pointer is not resolvable (${pointer.reason})` };
   }
   return { ok: true, decisions: parsed.decisions, answer };
-}
-
-function evidenceContextWords(line) {
-  return String(line)
-    .replace(/^.*?AC\d+\s*✔/i, ' ')
-    .replace(/https?:\/\/\S+/gi, ' ')
-    .replace(/[^A-Za-z0-9_-]+/g, ' ')
-    .trim()
-    .split(/\s+/)
-    .filter((word) => word.length > 1 && !STOPWORDS.has(word.toLowerCase()));
-}
-
-function evidenceContextProblem(line) {
-  const words = evidenceContextWords(line).filter((word) => !EVIDENCE_PLACEHOLDER_WORDS.has(word.toLowerCase()));
-  if (words.length < 2) return 'fewer than two descriptive context words';
-  if (!words.some((word) => EVIDENCE_SIGNAL_WORDS.has(word.toLowerCase()))) return 'no recognized observation or result word; use observed, checked or passed';
-  return null;
-}
-
-function hasEvidenceContext(line) {
-  return evidenceContextProblem(line) === null;
-}
-
-function positiveEvidenceProblem(line) {
-  // Test subjects and separately stated scope limits are not failed observations.
-  // Keep proof gaps fatal even alongside a pass or inside an evidence-limit sentence.
-  const text = String(line).replace(/https?:\/\/\S+/gi, ' ');
-  const proofGap = text.match(/\b(?:required|acceptance)\b[^.;]*\b(?:missing|unobserved|unverified|no|not|without)\b|\b(?:no|not|without)\b[^.;]*\b(?:required|acceptance)\s+(?:proof|evidence)\b/i);
-  if (proofGap) return `required proof gap matched "${proofGap[0]}"`;
-  const incomplete = /\b(?:fail(?:ed|ure|ing|s)?|inconclusive|missing|error|broken|blocked|unobserved|unverified|unconfirmed|unchecked|pending|unknown)\b/i;
-  const negatedObservation = /\b(?:no|not|without)\s+(?:(?!(?:and|but|with)\b)[\w/-]+\s+)*(?:pass(?:ed|es)?|checked|observed|verified|confirmed|loaded|rendered|matched|proof|evidence|verification|success|data|samples|traffic|results?)\b/i;
-  const scoped = text
-    .split(/[.;]\s+/)
-    .filter((clause) => !(/^\s*(?:No claim\b|Evidence limits?:)/i.test(clause)
-      && !hasEvidenceContext(clause)
-      && !/\b(?:required|acceptance|AC\d+)\b/i.test(clause)
-      && !incomplete.test(clause) && !negatedObservation.test(clause)))
-    .join('; ');
-  const modality = unsupportedResultModalityMatch(scoped);
-  if (modality) return `conditional or future wording matched "${modality[0]}"`;
-  const result = scoped
-    // Explicit successful recovery/refusal subjects and before/after pairs
-    // describe a passing check, rather than a failed candidate observation.
-    .replace(/\b(?:missing|blocked|broken|error)(?:-[\w]+)+\s+(?:recovery|refusals?)\s+(?:passed|(?:was|were)\s+(?:independently\s+)?checked)\b/gi, 'refusal check passed')
-    .replace(/\b(?:the\s+)?baseline\s+failed\s+and\s+(?:the\s+)?candidate\s+passed\b/gi, 'before-after regression passed')
-    // A negative scenario before a passing test result describes the test's subject.
-    .replace(/\b(?:missing|blocked|broken|error|failure)[\w\s,/-]*?\b(?:tests?|fixtures?|cases|suite)\b\s+(?:passed|checked)\b/gi, 'refusal tests passed')
-    .replace(/\bfailure(?=[-/]state\b|\/symlink\b)/gi, 'scenario')
-    .replace(/\b(?:actual|historical|earlier)\s+failures\s+(?:retained|recorded)\b/gi, 'historical observations retained');
-  const contextProblem = evidenceContextProblem(result);
-  if (contextProblem) return contextProblem;
-  const negative = result.match(/\b(?:didn't|doesn't|don't|isn't|aren't|wasn't|weren't|couldn't|shouldn't|hasn't|haven't|cannot|can't|unable)\b/i)
-    || result.match(incomplete) || result.match(negatedObservation);
-  return negative ? `unfinished or negative wording matched "${negative[0]}"` : null;
-}
-
-function hasPositiveEvidenceContext(line) {
-  return positiveEvidenceProblem(line) === null;
-}
-
-function deferredTargetText(text) {
-  const value = String(text || '');
-  return value.replace(/[.;\n]\s*Close only after\b[^.;\n]*/gi, (instruction) => {
-    const condition = instruction.replace(/^[.;\n]\s*Close only after\b/i, '');
-    // A separate instruction cannot supply AC coverage or a success target.
-    // Keep unknown ACs and additional target conditions visible to the validators.
-    return !/\bAC\d+\b/i.test(instruction) && !hasUnsupportedResultModality(condition) ? '.' : instruction;
-  });
-}
-
-function unsupportedResultModalityMatch(text) {
-  return /\b(?:if|when|unless|should|shall|will|would|could|may|might|maybe|possibly|expect(?:ed)?|hopefully|later|eventually|conditional(?:ly)?|caveat(?:ed)?|assuming)\b/i.exec(String(text))
-    || /\b(?:provided(?:\s+that)?|subject\s+to|except\s+for|with\s+(?:a\s+)?caveat|as\s+long\s+as|dependent\s+on|depending\s+on)\b/i.exec(String(text))
-    || /\bonly\s+(?:if|when|after|once|with|under|unless)\b/i.exec(String(text));
-}
-
-function hasUnsupportedResultModality(text) {
-  return !!unsupportedResultModalityMatch(text);
-}
-
-function positiveSuccessProblem(text) {
-  const value = String(text);
-  const modality = unsupportedResultModalityMatch(value);
-  if (modality) return `conditional or future wording matched "${modality[0]}"`;
-  // These zero counts describe an empty planner result, and a zero count of observed
-  // records is an observation, not a missing one. "failure records" names a record
-  // type, not a failed result. Keep every other zero-result or bare failure description negative.
-  const withoutObservedCounts = value
-    .replace(/\bzero\s+(?:unmatched\s+)?candidates?\b/gi, '')
-    .replace(/\bzero\s+unmatched\s+pairs?\b/gi, '')
-    .replace(/\bzero\s+(?:(?:new|further|additional|other)\s+)*(?:records?|rows?|items?|entries)\b/gi, '')
-    .replace(/\bfailure\s+records?\b/gi, '')
-    // Explicit absence of errors is a positive observation; other negative and zero states stay disqualifying.
-    .replace(/\b(?:zero|no|without)\s+errors\b/gi, 'clean outcome');
-  const negative = /\b(?:no|not|never|without|pending|tbd|todo|unknown|unverified|unconfirmed|unchecked|unvalidated|impossible|unattainable|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|blocked|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.exec(withoutObservedCounts);
-  if (negative) return `negative or unfinished wording matched "${negative[0]}"`;
-  return /\b(?:pass(?:ed|es)?|success(?:ful(?:ly)?)?|succeed(?:ed|s)?|verified|observed|rendered|matched|confirmed|shows?|returns?)\b/i.test(value) ? null : 'no explicit positive result word; state passed, observed or confirmed';
-}
-
-function hasPositiveSuccessResult(text) {
-  return positiveSuccessProblem(text) === null;
-}
-
-function hasDurableEvidenceUrl(line) {
-  return (line.match(/https?:\/\/\S+/gi) || []).some(isHttpUrl);
-}
-
-function hasDurablePointer(text) {
-  return /#\d+\b/.test(text) || hasDurableEvidenceUrl(text);
-}
-
-function issueUrlReferences(text) {
-  const refs = [];
-  const value = String(text);
-  const browser = /https?:\/\/(?:www\.)?github\.com\/([^/\s]+\/[^/\s]+)\/issues\/(\d+)\b/gi;
-  const api = /https?:\/\/api\.github\.com\/repos\/([^/\s]+\/[^/\s]+)\/issues\/(\d+)\b/gi;
-  let match;
-  while ((match = browser.exec(value))) refs.push({ host: 'github.com', repo: match[1].toLowerCase(), number: Number(match[2]) });
-  while ((match = api.exec(value))) refs.push({ host: 'github.com', repo: match[1].toLowerCase(), number: Number(match[2]) });
-  return refs;
-}
-
-function issueNumberReferences(text, typedPRRefs = []) {
-  const matches = [...String(text).matchAll(/#(\d+)\b/g)];
-  return [...new Set(matches
-    .filter((match) => !typedPRRefs.some((ref) => match.index >= ref.start && match.index < ref.end))
-    .map((match) => Number(match[1])))];
-}
-
-function hasExternalDurablePointer(text, issueNumber, repo = null) {
-  if (!hasDurablePointer(text) || new RegExp(`#${issueNumber}\\b`).test(String(text))) return false;
-  return !issueUrlReferences(text).some((ref) => ref.number === issueNumber
-    && ref.host === 'github.com'
-    && (!repo || ref.repo === repo.toLowerCase()));
-}
-
-function validateIssuePointers(repo, issueNumber, text, deps, request = deps.gh) {
-  if (!hasExternalDurablePointer(text, issueNumber, repo)) return { ok: false, reason: 'self-reference' };
-  if (issueUrlReferences(text).some((ref) => ref.host === 'github.com' && ref.repo !== repo.toLowerCase())) {
-    return { ok: false, reason: 'external-repository' };
-  }
-  const typedPRRefs = pullRequestReferences(text, repo).filter((ref) => ref.typed);
-  const numbers = new Set(issueNumberReferences(text, typedPRRefs));
-  for (const ref of issueUrlReferences(text)) {
-    if (ref.host === 'github.com' && ref.repo === repo.toLowerCase()) numbers.add(ref.number);
-  }
-  numbers.delete(issueNumber);
-  for (const number of numbers) {
-    const args = ['api', `repos/${repo}/issues/${number}`];
-    const result = request(args);
-    if (!processSucceeded(result)) return { ok: false, reason: 'unavailable' };
-    const parsed = readIssueFor(repo, number, result, `evidence issue #${number}`);
-    if (!parsed.ok) return { ok: false, reason: 'invalid' };
-  }
-  return { ok: true };
-}
-
-function decisionCommentLinks(text, repo, issueNumber) {
-  const expectedPath = '/' + repo.toLowerCase() + '/issues/' + issueNumber;
-  const tokens = String(text).match(/https?:\/\/[^\s<>"']+/gi) || [];
-  return tokens.flatMap((token) => {
-    const value = token.replace(/[),.;!?]+$/, '');
-    try {
-      const url = new URL(value);
-      if (url.hostname.toLowerCase() !== 'github.com' || url.pathname.toLowerCase() !== expectedPath) return [];
-      const idMatch = /^#issuecomment-(\d+)$/i.exec(url.hash);
-      return [{
-        url: value,
-        id: idMatch ? Number(idMatch[1]) : null,
-        canonical: url.protocol === 'https:'
-          && url.host.toLowerCase() === 'github.com'
-          && url.username === ''
-          && url.password === ''
-          && !url.search
-          && Boolean(idMatch)
-          && Number.isSafeInteger(Number(idMatch?.[1])),
-      }];
-    } catch {
-      return [];
-    }
-  });
-}
-
-function validateDecisionAnswerPointer(repo, issueNumber, text, comments, deps, request = deps.gh) {
-  const value = String(text || '');
-  if (!hasDurablePointer(value)) return { ok: false, reason: 'missing' };
-  if (issueNumberReferences(value).includes(Number(issueNumber))) return { ok: false, reason: 'self-reference' };
-
-  const sameIssueReferences = issueUrlReferences(value).filter((ref) => ref.repo === repo.toLowerCase()
-    && ref.number === Number(issueNumber));
-  if (!sameIssueReferences.length) return validateIssuePointers(repo, issueNumber, value, deps, request);
-
-  const commentLinks = decisionCommentLinks(value, repo, issueNumber);
-  if (commentLinks.length !== sameIssueReferences.length
-    || commentLinks.some((link) => !link.canonical || !Number.isSafeInteger(link.id))) {
-    return { ok: false, reason: 'self-reference' };
-  }
-
-  for (const link of commentLinks) {
-    const comment = comments.find((item) => item.id === link.id
-      && hasCanonicalIssueCommentIdentity(item, repo, issueNumber));
-    if (!comment) return { ok: false, reason: 'missing-comment' };
-    if (comment.author_association !== 'OWNER') {
-      return { ok: false, reason: 'not-owner-comment' };
-    }
-  }
-
-  const remaining = commentLinks.reduce((current, link) => current.replace(link.url, ''), value);
-  return hasDurablePointer(remaining)
-    ? validateIssuePointers(repo, issueNumber, remaining, deps, request)
-    : { ok: true };
-}
-
-function pullRequestReferences(text, defaultRepo = null) {
-  const refs = [];
-  const re = /https?:\/\/([^/\s]+)\/([^/\s]+\/[^/\s]+)\/pull\/(\d+)\b(#issuecomment-\d+)?/gi;
-  let match;
-  while ((match = re.exec(String(text)))) {
-    const host = match[1].toLowerCase();
-    refs.push({ host: host === 'www.github.com' ? 'github.com' : host, repo: match[2].toLowerCase(), number: match[3], comment: Boolean(match[4]) });
-  }
-  if (defaultRepo) {
-    const typed = /\b(?:PR|pull\s+request)\s+#(\d+)\b/gi;
-    while ((match = typed.exec(String(text)))) {
-      refs.push({
-        host: 'github.com',
-        repo: defaultRepo.toLowerCase(),
-        number: match[1],
-        typed: true,
-        start: match.index,
-        end: typed.lastIndex,
-      });
-    }
-  }
-  return refs;
-}
-
-function hasSuccessEvidence(comments, issueNumber = null, repo = null, validatePointer = () => ({ ok: true })) {
-  const closure = latestClosureForFlags(comments, null);
-  if (!closure || !/^Done:\s*/i.test(closure.body || '') || issueNumber === null || !repo) return false;
-  const parsed = parseDoneClosure(closure, issueNumber, repo);
-  const line = parsed.success;
-  return parsed.ok && line !== undefined && hasDurablePointer(line)
-    && hasExternalDurablePointer(line, issueNumber, repo)
-    && hasEvidenceContext(line) && hasPositiveSuccessResult(line)
-    && validatePointer(line).ok;
-}
-
-function deferredVerifyNumber(comments, issueNumber, repo) {
-  const closure = latestClosureForFlags(comments, null);
-  if (!closure || !/^Done:\s/i.test(closure.body || '')) return null;
-  const parsed = parseDoneClosure(closure, issueNumber, repo);
-  return parsed.ok ? parsed.deferredTo : null;
-}
-
-function verifyClosureEvidence(comments, issueNumber, repo, callGh, { requirePass = false, requireClosureMarker = false } = {}) {
-  const closure = latestClosureForFlags(comments, null);
-  if (!closure) return { status: 'missing' };
-  const parsedClosure = parseDoneClosure(closure, issueNumber, repo);
-  if (!parsedClosure.ok) return { status: 'missing' };
-  if (requireClosureMarker && !(isCanonicalIssueCommentUrl(closure.html_url, repo, issueNumber)
-    && /(^|\n)Closure key:\s*[0-9a-f]{16}\s*(?:\n|$)/i.test(closure.body || ''))) {
-    return { status: 'missing' };
-  }
-  const result = (closure.body || '').match(/^Done:\s*(pass|fail|inconclusive)\s*[:\-–—]\s*([^\n]+)(?:\n|$)/i);
-  if (!result || !hasDurablePointer(result[2])) return { status: 'missing' };
-  if (requirePass && result[1].toLowerCase() !== 'pass') return { status: 'missing' };
-  if (result[1].toLowerCase() === 'pass' && !hasPositiveSuccessResult(result[2])) return { status: 'missing' };
-  const pointers = validateIssuePointers(repo, issueNumber, result[2], { gh: callGh }, callGh);
-  if (!pointers.ok) return { status: pointers.reason === 'self-reference' ? 'missing' : 'incomplete' };
-  return { status: 'ok' };
-}
-
-function canonicalTimelineUrl(issue, repo) {
-  if (!repo || !hasCanonicalIssueIdentity(issue, repo, issue.number)) return null;
-  const canonical = `https://api.github.com/repos/${repo}/issues/${issue.number}/timeline`;
-  if (hasOwn(issue, 'timeline_url')) {
-    try {
-      const supplied = new URL(issue.timeline_url);
-      if (supplied.protocol !== 'https:' || supplied.hostname !== 'api.github.com'
-        || supplied.username || supplied.password || supplied.port || supplied.search || supplied.hash
-        || supplied.pathname.toLowerCase() !== new URL(canonical).pathname.toLowerCase()) return null;
-    } catch {
-      return null;
-    }
-  }
-  return canonical;
 }
 
 function latestReopenTime(issue, deps, request = deps.gh, repo = null) {
@@ -1632,47 +798,6 @@ function latestReopenTime(issue, deps, request = deps.gh, repo = null) {
     .map((event) => Date.parse(event.created_at))
     .filter(Number.isFinite);
   return { ok: true, time: reopenTimes.length ? Math.max(...reopenTimes) : -Infinity, count: reopenTimes.length };
-}
-
-function evidenceAfterEpoch(comments, epoch, until = Infinity) {
-  return comments.filter((comment) => {
-    const time = Date.parse(comment.created_at);
-    return time > epoch && time < until;
-  });
-}
-
-function commentNumericId(comment) {
-  if (Number.isInteger(comment?.id)) return comment.id;
-  const match = String(comment?.html_url || '').match(/#issuecomment-(\d+)$/);
-  return match ? Number(match[1]) : null;
-}
-
-function newestComment(comments, predicate = () => true) {
-  return comments
-    .map((comment, index) => ({ comment, index, time: Date.parse(comment.created_at), id: commentNumericId(comment) }))
-    .filter(({ comment }) => predicate(comment))
-    .sort((a, b) => {
-      if (b.time !== a.time) return b.time - a.time;
-      if (a.id !== null && b.id !== null && b.id !== a.id) return b.id - a.id;
-      return b.index - a.index;
-    })[0]?.comment || null;
-}
-
-function latestClosureForFlags(comments, flags) {
-  return newestComment(comments, (comment) => /^(?:Done:\s*|Closed as not planned:|Closed as duplicate of #)/i.test(comment.body || ''));
-}
-
-function isCanonicalIssueCommentUrl(value, repo, issueNumber) {
-  if (!isHttpUrl(value)) return false;
-  try {
-    const url = new URL(value);
-    return url.protocol === 'https:'
-      && url.hostname.toLowerCase() === 'github.com'
-      && url.pathname.toLowerCase() === `/${repo}/issues/${issueNumber}`.toLowerCase()
-      && /^#issuecomment-\d+$/.test(url.hash);
-  } catch {
-    return false;
-  }
 }
 
 function isValidDeferredVerify(issue, repo, parentNumber, successText, missingACs = [], deps) {
@@ -1723,140 +848,8 @@ function isValidDeferredClosureTarget(issue, repo, parentNumber, parentIssue, mi
   return new RegExp(`(?:#${parentNumber}(?:\\D|$)|/issues/${parentNumber}(?:\\D|$))`).test(issue.body || '');
 }
 
-function extractVerifiedEvidence(comments) {
-  const states = new Map();
-  const ordered = comments.map((comment, index) => ({ comment, index })).sort((a, b) => {
-    const aTime = Date.parse(a.comment.created_at || '');
-    const bTime = Date.parse(b.comment.created_at || '');
-    if (Number.isFinite(aTime) && Number.isFinite(bTime) && aTime !== bTime) return aTime - bTime;
-    if (Number.isInteger(a.comment.id) && Number.isInteger(b.comment.id) && a.comment.id !== b.comment.id) {
-      return a.comment.id - b.comment.id;
-    }
-    return a.index - b.index;
-  });
-
-  for (const { comment: c } of ordered) {
-    const body = c.body || '';
-    if (!body.startsWith('Log · verified')) continue;
-    for (const line of body.split('\n')) {
-      const pass = line.match(/AC(\d+)\s*✔/);
-      const gap = line.match(/AC(\d+)\s*(?:partly|✘)/i);
-      const m = pass || gap;
-      // A verified line needs an explicit pass marker and a durable pointer. "partly" and "✘"
-      // record a known gap, so they are never evidence that the criterion is met. Even a later
-      // gap without a URL invalidates an older pass.
-      if (!m) continue;
-      // Wording is lint, not a gate: a line whose text reads as unfinished ("failed", "unknown",
-      // "missing", ...) still counts, and is returned as a warning for the closer to see.
-      const passed = Boolean(pass && hasDurableEvidenceUrl(line));
-      states.set(m[1], {
-        passed,
-        comment: c,
-        line,
-        warning: passed && !hasPositiveEvidenceContext(line) ? line.replace(/^Log · verified:\s*/, '').trim() : null,
-      });
-    }
-  }
-
-  const verifiedACs = new Set();
-  const verifiedComments = new Set();
-  // Only the passing AC lines are proof. Other lines in the same comment may cite a superseded PR as context.
-  const verifiedLines = [];
-  const wordingWarnings = [];
-  for (const [ac, { passed, comment, line, warning }] of states) {
-    if (!passed) continue;
-    verifiedACs.add(ac);
-    verifiedComments.add(comment);
-    verifiedLines.push(line);
-    if (warning) wordingWarnings.push(warning);
-  }
-  return { verifiedACs, verifiedComments: [...verifiedComments], verifiedLines, wordingWarnings };
-}
-
-function labelName(l) {
-  return typeof l === 'string' ? l : (l && l.name) || '';
-}
-function hasLabel(issue, name) {
-  return (issue.labels || []).some((l) => labelName(l) === name);
-}
-
-// --- Backlog counting (shared by `new`, `close` and `report` so they never disagree) ---
-
-function isTrackedIssue(it) {
-  return !it.pull_request;
-}
-function isAutomationIssue(it, settings) {
-  return settings.automationTitlePrefixes.some((p) => (it.title || '').startsWith(p));
-}
-function countedOpenIssues(items, settings) {
-  return items.filter(isTrackedIssue).filter((it) => !isAutomationIssue(it, settings));
-}
-
-// Lane of an open issue: Alerts, then Waiting, then Decisions, then Now.
-function budgetLane(it, settings) {
-  const title = it.title || '';
-  if (isAutomationIssue(it, settings) || title.startsWith('[bot-alert]')) return 'alerts';
-  if (title.startsWith('Verify:') || hasLabel(it, 'waiting')) return 'waiting';
-  if (hasLabel(it, 'needs:owner')) return 'decisions';
-  return 'now';
-}
-
-// The issues that count toward the budget. Without `openIssueBudgetCounts` that is every open
-// issue except automation ones; with it, only the listed lanes (the pinned report issue never counts).
-function budgetCountedIssues(items, settings) {
-  if (!settings.openIssueBudgetCounts) return countedOpenIssues(items, settings);
-  return items.filter(isTrackedIssue)
-    .filter((it) => (it.title || '') !== PINNED_BACKLOG_TITLE)
-    .filter((it) => settings.openIssueBudgetCounts.includes(budgetLane(it, settings)));
-}
-
-function budgetBasis(settings) {
-  return settings.openIssueBudgetCounts
-    ? settings.openIssueBudgetCounts.join(' + ')
-    : 'all open issues except automation (no openIssueBudgetCounts in .github/track-work.json)';
-}
-
-function backlogStatusLine(n, budget) {
-  const diff = n - budget;
-  const status = diff > 0 ? `over by ${diff}` : diff < 0 ? `under by ${-diff}` : 'at budget';
-  return { diff, status };
-}
-
-function safeBacklogRefusalReason(reason) {
-  const known = new Set([
-    'open backlog: expected slurped search envelopes',
-    'open backlog: malformed incomplete-results flag',
-    'open backlog: GitHub search marked the result incomplete',
-    'open backlog: malformed search envelope',
-    'open backlog: search page totals disagree',
-    "open backlog: search result exceeds GitHub's 1000-result ceiling",
-  ]);
-  if (known.has(reason)) return reason;
-  if (/^open backlog: search result is truncated \(\d+ of \d+ items\)$/.test(reason)) {
-    return 'open backlog: truncated search results';
-  }
-  if (/^open backlog: malformed issue-only item at index \d+$/.test(reason)) {
-    return 'open backlog: malformed issue-only item';
-  }
-  if (/^open backlog: duplicate issue number at index \d+$/.test(reason)) {
-    return 'open backlog: duplicate issue number';
-  }
-  if (typeof reason === 'string' && reason.startsWith('open backlog: malformed JSON')) {
-    return 'open backlog: malformed JSON response';
-  }
-  return 'open backlog: search request failed or returned unsupported data';
-}
-
 // Fetches the exact same open-issue count `report` computes. Preserve a safe parser reason so a
 // successful mutation can report why its informational recount was withheld without exposing data.
-function fetchOpenBacklogCount(deps, repo, settings) {
-  const args = issueSearchArgs(repo, 'open');
-  const r = deps.gh(args);
-  const parsed = readIssueSearch(r, 'open backlog', { repo });
-  if (!parsed.ok) return { ok: false, reason: safeBacklogRefusalReason(parsed.reason) };
-  return { ok: true, count: budgetCountedIssues(parsed.value, settings).length };
-}
-
 function printBacklogLine(deps, repo, settings) {
   const result = fetchOpenBacklogCount(deps, repo, settings);
   if (!result.ok) {
@@ -2241,20 +1234,6 @@ function readClaimOwnerFile(flags, deps) {
   }
 }
 
-// Another session's active claim is never claimable, however long it has been quiet: the helper cannot tell
-// whether a session is alive. It moves only by a handoff under its exact identity and token, from the holder
-// or from someone holding evidence that the holding session has ended (see claimReleaseRoute).
-export function evaluateClaimAvailability({ identity, owner = null, comments }) {
-  const lease = activeClaimStatus(comments);
-  const active = lease?.token ? lease : null;
-  if (!active) return { claimable: true, status: 'unclaimed', active: null };
-  if (!Number.isFinite(active.lastActivityAt)) {
-    return { claimable: null, status: 'invalid-activity', active };
-  }
-  if (isOwnClaim(active, identity, owner)) return { claimable: true, status: 'already-owned', active };
-  return { claimable: false, status: 'active-claim', active };
-}
-
 function cmdEligible(args, flags, deps) {
   const number = parseIssueNumber(args[0]);
   if (number === null) {
@@ -2286,7 +1265,7 @@ function cmdEligible(args, flags, deps) {
   else {
     const parsedComments = readPaginated(commentsResult, 'claim comments', isIssueComment);
     availability = parsedComments.ok
-      ? evaluateClaimAvailability({ deps, repo, identity, owner: ownerRead.owner, settings, comments: parsedComments.value })
+      ? evaluateClaimAvailability({ identity, owner: ownerRead.owner, comments: parsedComments.value })
       : { claimable: null, status: 'claim-comments-unknown' };
   }
   const eligible = base.eligible && availability.claimable === true;
@@ -2480,7 +1459,7 @@ function cmdClaim(args, flags, deps) {
     print(deps.stderr, msg('claim comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
     return EXIT_CODES.INCOMPLETE;
   }
-  const availability = evaluateClaimAvailability({ deps, repo, identity, owner, settings, comments: parsedComments.value });
+  const availability = evaluateClaimAvailability({ identity, owner, comments: parsedComments.value });
   const active = availability.active;
 
   const claimToken = randomUUID();
@@ -2586,28 +1565,6 @@ function lintLogText(event, text) {
   return warnings;
 }
 
-function hasConcreteDeferredTarget(text, parentNumber, parentSuccessText) {
-  const withoutBoilerplate = String(text)
-    .replace(/success\s+criteria/gi, ' ')
-    .replace(new RegExp(`#${parentNumber}\\b`, 'gi'), ' ')
-    .replace(/\b(?:for|the|eventual|outcome|criterion|criteria|target|check|confirm)\b/gi, ' ')
-    .replace(/[^A-Za-z0-9_-]+/g, ' ')
-    .trim();
-  const words = withoutBoilerplate
-    .split(/\s+/)
-    .filter((word) => word.length > 1 && !STOPWORDS.has(word.toLowerCase()));
-  if (words.length < 2) return false;
-  const parentWords = String(parentSuccessText || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, ' ')
-    .split(/\s+/)
-    .filter((word) => word.length > 1 && !STOPWORDS.has(word));
-  const targetWords = new Set(words.map((word) => word.toLowerCase()));
-  const parentWordSet = new Set(parentWords);
-  const sharedWords = [...targetWords].filter((word) => parentWordSet.has(word));
-  return parentWordSet.size > 0 && sharedWords.length >= Math.min(2, parentWordSet.size);
-}
-
 function deferredParentMatches(issue, repo, parentNumber, deps) {
   const parent = issue?.parent || issue?.parent_issue;
   if (isRecord(parent)) return hasCanonicalIssueIdentity(parent, repo, parentNumber);
@@ -2655,89 +1612,6 @@ function hasConcreteCheckInstruction(text) {
 }
 
 // Match full ISO timestamps anywhere, or date-only strings only when preceded by an explicit temporal marker (at/since/until/re-check/review by), preserving standalone semantic dates.
-const TIMESTAMP_PATTERN = /(?:\s*[\(\[]?\s*(?:at|since|until|re-?check(?:\s+at)?|review\s+by)\s*:?\s*\b\d{4}-\d{2}-\d{2}(?:[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?\s*[\)\]]?)|(?:\b\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?\b)/gi;
-
-function extractLogEvent(body) {
-  const match = String(body || '').match(/^\s*Log · ([a-z]+):/im);
-  return match ? match[1].toLowerCase() : null;
-}
-
-export function extractWaitingSummary(text) {
-  if (typeof text !== 'string') return null;
-  const match = text.match(/\bWaiting:\s*([^\r\n]+)/i);
-  if (!match) return null;
-  return match[1]
-    .replace(TIMESTAMP_PATTERN, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
-}
-
-function extractBlockerKey(text) {
-  if (typeof text !== 'string') return null;
-  const match = text.match(/\bBlocker key:\s*([^\r\n]+)/i);
-  return match ? match[1].trim() : null;
-}
-
-export function normalizeLogContent(raw) {
-  if (typeof raw !== 'string') return '';
-  let str = raw.replace(/^\s*Log · [a-z]+:\s*/im, '');
-  return str
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => !/^(?:Log key|Blocker key|Claim token|Claim identity):/i.test(line))
-    .join('\n')
-    .replace(/https?:\/\/[^\s)\]]+/gi, (url) => {
-      try {
-        const u = new URL(url);
-        for (const key of [...u.searchParams.keys()]) {
-          if (/^utm_/i.test(key)) u.searchParams.delete(key);
-        }
-        u.searchParams.sort();
-        const search = u.searchParams.toString();
-        return `${u.origin.toLowerCase()}${u.pathname.replace(/\/+$/, '')}${search ? `?${search}` : ''}${u.hash}`;
-      } catch {
-        return url.toLowerCase();
-      }
-    })
-    .replace(TIMESTAMP_PATTERN, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
-}
-
-// A handoff that stops with work left states the issue's next state in one exact form, `--state <value>`,
-// each value naming a record that already exists (a `Needs: #N` dependency, `Review by:` for a dated event, the
-// `needs:owner` label, a `Verify:` child). The helper checks only that value; it reads no prose. The stated value
-// lands in the comment as one `Next state:` line. A missing or invalid value never refuses the handoff.
-const NEXT_STATE_FORMS = 'ready | waiting #N | waiting until YYYY-MM-DD | owner | verify #N';
-const NO_NEXT_STATE_ADVICE = `Note: this handoff states no next state. Add \`--state\` with one of: ${NEXT_STATE_FORMS}. A wait on another issue names that issue; a date belongs only to a wait on a dated event.`;
-
-// The one reader of a hand-off's state: the final line of the comment body, and only when it is exactly
-// `Next state: <valid value>`. The writer appends that line last (after all prose and metadata) and only with a
-// value parseNextState accepted, so nothing typed into the prose can occupy the position the reader reads.
-export function readNextState(body) {
-  const last = String(body).replace(/\n+$/, '').split('\n').at(-1);
-  const match = last.match(/^Next state: (.+)$/);
-  return match ? parseNextState(match[1]) : null;
-}
-
-// The one writer of the line, shared by `log handoff --state` and `state`; readNextState is its reader.
-function nextStateLine(value) {
-  return `Next state: ${value}`;
-}
-
-function parseNextState(value) {
-  if (typeof value !== 'string') return null;
-  const match = value.match(/^(?:ready|owner|waiting #[1-9]\d{0,8}|verify #[1-9]\d{0,8}|waiting until (\d{4})-(\d{2})-(\d{2}))$/);
-  if (!match) return null;
-  if (match[1]) {
-    const day = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
-    if (day.getUTCFullYear() !== Number(match[1]) || day.getUTCMonth() !== Number(match[2]) - 1 || day.getUTCDate() !== Number(match[3])) return null;
-  }
-  return value;
-}
-
 function cmdLog(args, flags, deps) {
   const [nRaw, event] = args;
   const n = parseIssueNumber(nRaw);
@@ -3063,6 +1937,25 @@ function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, h
   return { status: 'ok', issue };
 }
 
+function doneClosePlanHelpers(deps, repo) {
+  return {
+    msg,
+    print: (stream, text) => print(stream === 'stderr' ? deps.stderr : deps.stdout, text),
+    reportGhFailure: (args, result) => reportGhFailure(deps, args, result),
+    resolveAcceptanceDecisions: (body, issueRepo, number, requiredACs, comments) =>
+      resolveAcceptanceDecisions(body, issueRepo, number, requiredACs, comments, deps),
+    latestReopenTime: (issue) => latestReopenTime(issue, deps, deps.gh, repo),
+    validateDeferredIssue: (...args) => validateDeferredIssue(...args, deps),
+    validatePullRequestPointers: (issueRepo, number, text, parentNumber = null) =>
+      validatePullRequestPointers(issueRepo, number, text, deps, parentNumber),
+    validateIssuePointers: (issueRepo, number, text) => validateIssuePointers(issueRepo, number, text, deps.gh),
+    validateDecisionAnswerPointer: (issueRepo, number, answer, comments) =>
+      validateDecisionAnswerPointer(issueRepo, number, answer, comments, deps.gh),
+    verifyParentNumber,
+    verifyHint,
+  };
+}
+
 function cmdClose(args, flags, deps) {
   const n = parseIssueNumber(args[0]);
   if (n === null) {
@@ -3142,7 +2035,7 @@ function cmdClose(args, flags, deps) {
   }
   const issue = { ...parsedIssue.value, number: n };
   const closureKey = deterministicClosureKey(repo, n, flags);
-  if (!canonicalTimelineUrl(issue, repo)) {
+  if ((issue.state !== 'open' || flags.done === undefined) && !canonicalTimelineUrl(issue, repo)) {
     print(deps.stderr, msg('issue timeline identity is invalid', 'reopen history cannot be checked safely', 'repair the GitHub issue identity and retry'));
     return EXIT_CODES.INCOMPLETE;
   }
@@ -3161,7 +2054,7 @@ function cmdClose(args, flags, deps) {
     const reopen = latestReopenTime(issue, deps, deps.gh, repo);
     if (!reopen.ok) return EXIT_CODES.INCOMPLETE;
     const currentEpochComments = evidenceAfterEpoch(parsedComments.value, reopen.time, Date.parse(issue.closed_at));
-    const latestClosure = latestClosureForFlags(currentEpochComments, flags);
+    const latestClosure = findLatestClosureComment(currentEpochComments);
     if (latestClosure && closureCommentMatches(latestClosure, flags, closureKey, repo, n)) {
       let missingACs = [];
       if (flags.done !== undefined) {
@@ -3243,208 +2136,12 @@ function cmdClose(args, flags, deps) {
   const writeCommands = [];
 
   if (flags.done !== undefined) {
-    const sections = parseSections(issue.body || '');
-    const isVerifyIssue = /^Verify:\s+/i.test(issue.title || '');
-    const isEpicIssue = hasLabel(issue, 'type:epic');
-    const hasSuccessSection = sections['Success criteria'] !== undefined;
-    if (/^Decide:\s+/i.test(issue.title || '')) {
-      const answer = (issue.body || '').match(/^Answer:\s*(.+)$/im)?.[1] || '';
-      if (!answer || isEmptyOrPlaceholder(answer) || !hasDurablePointer(answer)) {
-        print(deps.stdout, msg('Decide issue has no recorded answer', 'a decision without an owner answer is not complete', 'write `Answer: <durable owner comment or decision-record link>` before closing'));
-        return EXIT_CODES.INCOMPLETE;
-      }
-    }
-    if (/^Investigate:\s+/i.test(issue.title || '')) {
-      const missingInvestigationSections = ['Findings', 'Recommendation', 'Follow-ups']
-        .filter((heading) => isEmptyOrPlaceholder(sections[heading]));
-      if (missingInvestigationSections.length) {
-        print(deps.stdout, msg('Investigate issue has incomplete findings', `required sections are missing or placeholders: ${missingInvestigationSections.join(', ')}`, 'record findings, recommendation and follow-ups before closing'));
-        return EXIT_CODES.INCOMPLETE;
-      }
-    }
-    if (isEpicIssue && isEmptyOrPlaceholder(sections['Success criteria'])) {
-      print(deps.stdout, msg(
-        'the epic has no concrete Success criteria section',
-        'an epic cannot close without a measurable outcome contract',
-        'add a non-empty Success criteria section or close with --not-planned / --duplicate-of'
-      ));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    const { numbers: requiredACs, malformed: malformedACs } = parseAcceptanceCriteria(issue.body || '');
-    const expectsCriteria = expectsAcceptanceCriteria(issue.title, (issue.labels || []).map(labelName), sections);
-
-    if (malformedACs.length) {
-      print(deps.stdout, msg(
-        'the issue has malformed acceptance criteria',
-        'every acceptance criterion must be a non-empty numbered `- [ ] ACn:` checkbox with no duplicates',
-        'repair the Acceptance criteria section before closing, or close with --not-planned / --duplicate-of'
-      ));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    if (expectsCriteria && !requiredACs.size) {
-      print(deps.stdout, msg(
-        'the issue has no parseable acceptance criteria',
-        'closing with zero criteria would make the evidence gate vacuously pass',
-        'add numbered `- [ ] ACn:` criteria, or close with --not-planned / --duplicate-of'
-      ));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    const openItems = uncheckedTaskItems(issue.body || '');
-    if (openItems.length) {
-      print(deps.stdout, msg(
-        `the issue body has ${uncheckedTaskItemsSummary(openItems)}`,
-        'closing as done would leave listed work open with no record of what happened to it',
-        'tick each item that is done (`- [x]`), move remaining work to a sub-issue and tick the line with its link, or tick a dropped item as `- [x] ~~item~~ dropped — <why>`; or close with --not-planned --why'
-      ));
-      return EXIT_CODES.INCOMPLETE;
-    }
-
-    const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate'];
-    const commentsResult = deps.gh(commentsArgs);
-    if (!processSucceeded(commentsResult)) {
-      reportGhFailure(deps, commentsArgs, commentsResult);
-      return EXIT_CODES.GH_FAILURE;
-    }
-    const parsedComments = readPaginated(commentsResult, 'close comments', isCloseComment);
-    if (!parsedComments.ok) {
-      print(deps.stderr, msg('close comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    if (/^Decide:\s+/i.test(issue.title || '')) {
-      const answer = (issue.body || '').match(/^Answer:\s*(.+)$/im)?.[1] || '';
-      const answerPointer = validateDecisionAnswerPointer(repo, n, answer, parsedComments.value, deps);
-      if (!answerPointer.ok) {
-        print(deps.stdout, msg('Decide issue answer pointer is not resolvable', answerPointer.reason, 'repair the Answer line before closing'));
-        return EXIT_CODES.INCOMPLETE;
-      }
-    }
-    const reopen = latestReopenTime(issue, deps, deps.gh, repo);
-    if (!reopen.ok) return EXIT_CODES.INCOMPLETE;
-    const evidenceComments = evidenceAfterEpoch(parsedComments.value, reopen.time);
-    const { verifiedACs, verifiedComments, verifiedLines, wordingWarnings } = extractVerifiedEvidence(evidenceComments);
-    for (const line of verifiedLines) {
-      if (!validatePullRequestPointers(repo, n, line, deps)) return EXIT_CODES.INCOMPLETE;
-    }
-    for (const warning of wordingWarnings) {
-      print(deps.stdout, `Warning: evidence wording reads as unfinished — accepted on its pass marker and link (${positiveEvidenceProblem(warning)}), reword it if it is wrong: ${warning}`);
-    }
-
-    const acceptanceDecisions = resolveAcceptanceDecisions(issue.body || '', repo, n, requiredACs, parsedComments.value, deps);
-    if (!acceptanceDecisions.ok) {
-      print(deps.stdout, msg('the acceptance decision record is incomplete', acceptanceDecisions.reason,
-        'under `Acceptance decisions`, use `- ACn: changed — <decision>` or `- ACn: dropped — <decision>`, then point `Answer:` at the owner decision'));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    const missingACs = [...requiredACs].filter((ac) => !verifiedACs.has(ac) && !acceptanceDecisions.decisions.has(ac));
-    if (flags['deferred-to'] !== undefined) {
-      if (!missingACs.length && !hasSuccessSection) {
-        print(deps.stdout, msg(
-          'the issue has no unresolved acceptance criteria or success criteria to defer',
-          'a Verify issue cannot supply a closing contract after the parent is otherwise complete',
-          'add a concrete Success criteria section or remove --deferred-to'
-        ));
-        return EXIT_CODES.INCOMPLETE;
-      }
-      const deferred = validateDeferredIssue(repo, n, flags['deferred-to'], missingACs, hasSuccessSection, sections['Success criteria'] || '', [...requiredACs], deps);
-      if (deferred.status === 'gh-failure') return EXIT_CODES.GH_FAILURE;
-      if (deferred.status === 'incomplete') return EXIT_CODES.INCOMPLETE;
-    } else {
-      for (const ac of missingACs) {
-        print(deps.stdout, msg(`AC${ac} has no verified evidence linked`,
-          'closing without proof makes the record unreliable', verifyHint(n, ac)));
-      }
-      if (missingACs.length) return EXIT_CODES.INCOMPLETE;
-    }
-
-    if (!flags.success && flags['deferred-to'] === undefined && hasSuccessSection) {
-      print(deps.stdout, msg('Success criteria not addressed',
-        'the issue defines success criteria but nothing here confirms them',
-        'add --success "..." or --deferred-to <Verify issue>'));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    if (flags.success && !hasExternalDurablePointer(flags.success, n, repo)) {
-      print(deps.stdout, msg('Success check has no durable evidence pointer',
-        'a free-text assertion cannot be checked later',
-        'include the check URL or linked issue in --success, or defer it to a Verify issue'));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    if (flags.success && !hasEvidenceContext(flags.success)) {
-      print(deps.stdout, msg('Success check has no observation context',
-        evidenceContextProblem(flags.success),
-        'describe the check and result, then include its URL or linked issue in --success'));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    if (flags.success && !hasPositiveSuccessResult(flags.success)) {
-      print(deps.stdout, msg(
-        'Success check is not a positive result',
-        positiveSuccessProblem(flags.success),
-        'record a passing or positively observed result, or defer the criterion to a Verify issue'
-      ));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    if (flags.success && !validateIssuePointers(repo, n, flags.success, deps).ok) {
-      print(deps.stdout, msg('Success check issue pointer is not resolvable', 'a referenced issue must exist and cannot be the issue being closed', 'repair the success evidence pointer or defer the criterion to Verify'));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    if (!validatePullRequestPointers(repo, n, `${flags.done}\n${flags.success || ''}`, deps, isVerifyIssue ? verifyParentNumber(issue, repo) : null)) return EXIT_CODES.INCOMPLETE;
-    const terminalResult = /^\s*(pass|fail|inconclusive)\s*[:\-–—]/i.test(flags.done);
-    if (isVerifyIssue && !terminalResult) {
-      print(deps.stdout, msg(
-        'Verify closure has no terminal result',
-        'a deferred check must record pass, fail or inconclusive',
-        'start --done with `pass:`, `fail:` or `inconclusive:` and link its evidence'
-      ));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    if (isVerifyIssue && !hasDurablePointer(flags.done)) {
-      print(deps.stdout, msg(
-        'Verify closure has no durable evidence pointer',
-        'a free-text check result cannot be audited later',
-        'include the check URL or linked issue in --done'
-      ));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    if (isVerifyIssue && /^\s*pass\s*[:\-–—]/i.test(flags.done)
-      && !hasPositiveSuccessResult(flags.done.replace(/^\s*pass\s*[:\-–—]\s*/i, ''))) {
-      print(deps.stdout, msg(
-        'Verify closure pass result is not positive',
-        'a pass label cannot turn a pending, missing or negative observation into evidence',
-        'record what was positively checked, or use fail/inconclusive with the actual result'
-      ));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    if (isVerifyIssue) {
-      const donePointer = validateIssuePointers(repo, n, flags.done, deps);
-      if (!donePointer.ok) {
-        print(deps.stdout, msg(
-          'Verify closure evidence issue pointer is not resolvable',
-          'a referenced issue must exist, belong to this repository and cannot be the issue being closed',
-          'repair the evidence pointer or use a durable check URL'
-        ));
-        return EXIT_CODES.INCOMPLETE;
-      }
-    }
-
-    if (flags['deferred-to'] !== undefined && missingACs.length) {
-      print(deps.stdout, msg(
-        `AC evidence is deferred to Verify #${flags['deferred-to']}`,
-        'the parent has not yet collected direct proof for every acceptance criterion',
-        `make the Verify issue prove the missing criteria and close it according to its result`
-      ));
-    }
-
-    const evidenceUrls = verifiedComments.map((c) => c.html_url);
-    const evidenceLine = evidenceUrls.length ? evidenceUrls.join(', ') : 'none recorded';
-    let closingBody = `Done: ${flags.done}\nEvidence: ${evidenceLine}\nClosure key: ${closureKey}`;
-    for (const [ac, decision] of acceptanceDecisions.decisions) {
-      closingBody += `\nDisposition: AC${ac} ${decision.disposition} — ${decision.decision}; Answer: ${acceptanceDecisions.answer}`;
-    }
-    if (flags.success) closingBody += `\nSuccess check: ${flags.success}`;
-    if (flags['deferred-to'] !== undefined) closingBody += `\nVerification deferred to #${flags['deferred-to']}`;
-    const latestClosure = latestClosureForFlags(evidenceComments, flags);
-    const existingClosure = latestClosure && closureCommentMatches(latestClosure, flags, closureKey, repo, n);
-    if (!existingClosure) writeCommands.push(['issue', 'comment', String(n), '--repo', repo, '--body', closingBody]);
-    writeCommands.push(['issue', 'close', String(n), '--repo', repo, '--reason', 'completed']);
+    const plan = evaluateDoneClosePlan({
+      issue, number: n, repo, flags, closureKey, deps,
+      helpers: doneClosePlanHelpers(deps, repo),
+    });
+    if (plan.status !== 'ready') return plan.status === 'gh-failure' ? EXIT_CODES.GH_FAILURE : EXIT_CODES.INCOMPLETE;
+    writeCommands.push(...plan.writeCommands);
   } else if (flags['not-planned']) {
     const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate'];
     const commentsResult = deps.gh(commentsArgs);
@@ -3461,7 +2158,7 @@ function cmdClose(args, flags, deps) {
     const reopen = latestReopenTime(issue, deps, deps.gh, repo);
     if (!reopen.ok) return EXIT_CODES.INCOMPLETE;
     const currentEpochComments = evidenceAfterEpoch(parsedComments.value, reopen.time);
-    const latestClosure = latestClosureForFlags(currentEpochComments, flags);
+    const latestClosure = findLatestClosureComment(currentEpochComments);
     const existingClosure = latestClosure && closureCommentMatches(latestClosure, flags, closureKey, repo, n);
     if (!existingClosure) writeCommands.push(['issue', 'comment', String(n), '--repo', repo, '--body', closingBody]);
     writeCommands.push(['issue', 'close', String(n), '--repo', repo, '--reason', 'not planned']);
@@ -3481,7 +2178,7 @@ function cmdClose(args, flags, deps) {
     const reopen = latestReopenTime(issue, deps, deps.gh, repo);
     if (!reopen.ok) return EXIT_CODES.INCOMPLETE;
     const currentEpochComments = evidenceAfterEpoch(parsedComments.value, reopen.time);
-    const latestClosure = latestClosureForFlags(currentEpochComments, flags);
+    const latestClosure = findLatestClosureComment(currentEpochComments);
     const existingClosure = latestClosure && closureCommentMatches(latestClosure, flags, closureKey, repo, n);
     if (!existingClosure) writeCommands.push(['issue', 'comment', String(n), '--repo', repo, '--body', closingBody]);
     writeCommands.push(['issue', 'close', String(n), '--repo', repo, '--duplicate-of', flags['duplicate-of']]);
@@ -3633,27 +2330,6 @@ function isVerifyOverdue(body, today) {
   return Boolean(m) && m[0] < today;
 }
 
-const QUIET_FAILURE_CODES = new Set([
-  'capture-failed', 'cleanup-failed', 'identity-mismatch', 'incomplete-results',
-  'invalid-comment-response', 'invalid-envelope', 'invalid-settings', 'over-ceiling',
-  'process-failed', 'request-failed', 'spawn-failed', 'temp-failed', 'count-mismatch',
-]);
-
-function quietProcessFailureCode(result, fallback = 'process-failed') {
-  const code = result?.error?.code;
-  return QUIET_FAILURE_CODES.has(code) ? code : fallback;
-}
-
-function quietSearchFailureCode(result, parsed) {
-  if (!processSucceeded(result)) return quietProcessFailureCode(result);
-  const reason = String(parsed?.reason || '');
-  if (/incomplete/i.test(reason)) return 'incomplete-results';
-  if (/totals disagree|search result is truncated/i.test(reason)) return 'count-mismatch';
-  if (/1000-result ceiling/i.test(reason)) return 'over-ceiling';
-  if (/malformed issue-only item|identity does not match/i.test(reason)) return 'identity-mismatch';
-  return 'invalid-envelope';
-}
-
 function quietClaimsData({
   eligible = null,
   examined = 0,
@@ -3691,178 +2367,27 @@ function printQuietClaimsReport(deps, flags, data) {
   for (const finding of data.repairableFindings) print(deps.stdout, `Repair #${finding.number}: ${finding.repair}`);
 }
 
-async function resolveQuietClaimsRepo(flags, deps) {
-  if (flags.repo) return { ok: true, repo: flags.repo };
-  let result;
-  try {
-    result = await deps.ghAsync(['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner']);
-  } catch {
-    return { ok: false };
-  }
-  if (!processSucceeded(result)) return { ok: false };
-  const repo = typeof result.stdout === 'string' ? result.stdout.trim() : '';
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repo)) return { ok: false };
-  return { ok: true, repo };
+function quietClaimsFailureData(scan) {
+  const failedCandidates = scan.candidates.map((issue, index) => {
+    const outcome = scan.outcomes[index];
+    return outcome?.ok ? null : {
+      number: issue.number,
+      code: normalizeQuietFailureCode(outcome?.code),
+    };
+  }).filter(Boolean);
+  const failed = failedCandidates.length
+    ? failedCandidates
+    : scan.candidates.map((issue) => ({ number: issue.number, code: 'request-failed' }));
+  return quietClaimsData({
+    eligible: scan.eligible,
+    examined: scan.examined,
+    callsUsed: scan.callsUsed,
+    failedSearch: scan.eligible === null ? { code: 'request-failed' } : null,
+    failedCandidates: scan.eligible === null ? [] : failed,
+  });
 }
 
-function quietCommentFailureCode(result, parsed) {
-  if (!processSucceeded(result)) return quietProcessFailureCode(result);
-  const reason = String(parsed?.reason || '');
-  return /identity/i.test(reason) ? 'identity-mismatch' : 'invalid-comment-response';
-}
-
-async function readQuietCandidate(issue, repo, deps, incrementCalls) {
-  const args = ['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate'];
-  incrementCalls();
-  let result;
-  try {
-    result = await deps.ghAsync(args);
-  } catch {
-    return { ok: false, code: 'request-failed' };
-  }
-  if (!processSucceeded(result)) return { ok: false, code: quietProcessFailureCode(result) };
-
-  let parsed;
-  try {
-    parsed = readPaginated(result, `comments for #${issue.number}`, isIssueComment);
-  } catch {
-    return { ok: false, code: 'invalid-comment-response' };
-  }
-  if (!parsed.ok) return { ok: false, code: quietCommentFailureCode(result, parsed) };
-  if (parsed.value.some((comment) => !hasCanonicalIssueCommentIdentity(comment, repo, issue.number))) {
-    return { ok: false, code: 'identity-mismatch' };
-  }
-  const ids = new Set();
-  for (const comment of parsed.value) {
-    if (ids.has(comment.id)) return { ok: false, code: 'invalid-comment-response' };
-    ids.add(comment.id);
-  }
-  try {
-    const lease = activeClaimStatus(parsed.value);
-    return { ok: true, comments: parsed.value, active: lease?.token ? lease : null };
-  } catch {
-    return { ok: false, code: 'invalid-comment-response', examined: true };
-  }
-}
-
-// Shared by `report --claims-only` and `claims`: resolve the repo, read the open-issue candidates
-// (one search, paginated) and read each candidate's comments (one call per issue, four workers).
-// Returns { stop } when nothing can be reported, else the candidates with their per-issue outcomes.
-async function scanQuietClaimCandidates(flags, deps, state, { withinHours = null } = {}) {
-  let repoResolution;
-  try {
-    repoResolution = await resolveQuietClaimsRepo(flags, deps);
-  } catch {
-    return { stop: { kind: 'repo' } };
-  }
-  if (!repoResolution.ok) return { stop: { kind: 'repo' } };
-
-  let settings;
-  try {
-    settings = loadSettingsForRepo(flags, repoResolution.repo, deps, { write() {} });
-  } catch {
-    settings = { ...DEFAULT_SETTINGS, invalid: true };
-  }
-  if (settings.invalid) return { stop: { kind: 'search', code: 'invalid-settings', callsUsed: 0 } };
-
-  let nowMs;
-  try {
-    nowMs = deps.now().getTime();
-    if (!Number.isFinite(nowMs)) throw new Error('invalid clock');
-  } catch {
-    return { stop: { kind: 'search', code: 'request-failed', callsUsed: 0 } };
-  }
-
-  const repo = repoResolution.repo;
-  const updatedSince = withinHours === null ? null
-    : new Date(Math.floor((nowMs - withinHours * 3600000) / 1000) * 1000).toISOString().replace('.000Z', 'Z');
-  let callsUsed = 1;
-  state.callsUsed = callsUsed;
-  let searchResult;
-  try {
-    searchResult = await deps.ghAsync(quietClaimSearchArgs(repo, updatedSince));
-  } catch {
-    return { stop: { kind: 'search', code: 'request-failed', callsUsed } };
-  }
-  if (!processSucceeded(searchResult)) {
-    return { stop: { kind: 'search', code: quietProcessFailureCode(searchResult), callsUsed } };
-  }
-
-  let searchParsed;
-  try {
-    searchParsed = readIssueSearch(searchResult, 'quiet-claim candidate list', { repo });
-  } catch {
-    searchParsed = { ok: false, reason: 'malformed search envelope' };
-  }
-  if (!searchParsed.ok) {
-    return { stop: { kind: 'search', code: quietSearchFailureCode(searchResult, searchParsed), callsUsed } };
-  }
-
-  let candidates;
-  try {
-    candidates = countedOpenIssues(searchParsed.value, settings);
-  } catch {
-    return { stop: { kind: 'search', code: 'invalid-envelope', callsUsed } };
-  }
-
-  const outcomes = new Array(candidates.length);
-  state.eligible = candidates.length;
-  state.candidateNumbers = candidates.map((issue) => issue.number);
-  state.outcomes = outcomes;
-  let examined = 0;
-  let nextIndex = 0;
-  const incrementCalls = () => { callsUsed++; state.callsUsed = callsUsed; };
-  const worker = async () => {
-    for (;;) {
-      const index = nextIndex++;
-      if (index >= candidates.length) return;
-      try {
-        outcomes[index] = await readQuietCandidate(candidates[index], repo, deps, incrementCalls);
-        if (outcomes[index].ok || outcomes[index].examined) {
-          examined++;
-          state.examined = examined;
-        }
-      } catch {
-        outcomes[index] = { ok: false, code: 'request-failed' };
-      }
-    }
-  };
-  try {
-    await Promise.allSettled(Array.from({ length: Math.min(4, candidates.length) }, () => worker()));
-  } catch {
-    // Each worker contains its per-candidate errors; this remains a final fail-closed boundary.
-  }
-  return { repo, settings, nowMs, candidates, outcomes, examined, callsUsed, updatedSince };
-}
-
-// Shared by `report --claims-only` and `sweep`: list each active claim with no claim activity for
-// staleClaimDays. Quiet is a read-only label: nothing releases or takes over a claim on it.
-async function classifyQuietClaims(scan) {
-  const { settings, nowMs, candidates, outcomes } = scan;
-  const failedCandidates = [];
-  const claimedButQuiet = [];
-  for (let index = 0; index < candidates.length; index++) {
-    const issue = candidates[index];
-    const outcome = outcomes[index] || { ok: false, code: 'request-failed' };
-    if (!outcome.ok) {
-      failedCandidates.push({ number: issue.number, code: QUIET_FAILURE_CODES.has(outcome.code) ? outcome.code : 'request-failed' });
-      continue;
-    }
-    if (!outcome.active) continue;
-    const leaseAge = evaluateLeaseAge({ lastActivityAt: outcome.active.lastActivityAt, nowMs, staleDays: settings.staleClaimDays });
-    if (!leaseAge.valid) {
-      failedCandidates.push({ number: issue.number, code: 'invalid-comment-response' });
-      continue;
-    }
-    if (leaseAge.stale) {
-      claimedButQuiet.push({ number: issue.number, ageDays: Math.round(leaseAge.elapsedDays * 10) / 10,
-        identity: outcome.active.identity, lastActivityAt: outcome.active.lastActivityAt });
-    }
-  }
-  return { failedCandidates, claimedButQuiet };
-}
-
-async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
+async function cmdReportClaimsOnly(args, flags, deps) {
   if (args.length) {
     printUsage(deps, 'report does not accept positional arguments', 'report audits the repository backlog',
       'use report [--claims-only] [--json] [--repo O/R]');
@@ -3874,11 +2399,24 @@ async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
     return EXIT_CODES.USAGE_ERROR;
   }
 
-  const fixedRepoFailure = 'Quiet-claim repository lookup failed; pass --repo owner/name or repair repository access.';
-  const scan = await scanQuietClaimCandidates(flags, deps, state);
+  let scan;
+  try {
+    scan = await scanQuietClaimCandidates(flags, deps, {
+      loadSettingsForRepo,
+      defaultSettings: DEFAULT_SETTINGS,
+    });
+  } catch {
+    scan = {
+      stop: { kind: 'search', code: 'request-failed', callsUsed: 0 },
+      repo: null, settings: null, nowMs: null, candidates: [], outcomes: [],
+      eligible: null, examined: 0, callsUsed: 0, updatedSince: null,
+    };
+  }
   if (scan.stop) {
     if (scan.stop.kind === 'repo') {
-      print(deps.stderr, fixedRepoFailure);
+      print(deps.stderr, 'Quiet-claim repository lookup failed; pass --repo owner/name or repair repository access.');
+    } else if (scan.stop.kind === 'exception') {
+      printQuietClaimsReport(deps, flags, quietClaimsFailureData(scan));
     } else {
       const data = quietClaimsData({ callsUsed: scan.stop.callsUsed, failedSearch: { code: scan.stop.code } });
       printQuietClaimsReport(deps, flags, data);
@@ -3887,56 +2425,30 @@ async function cmdReportClaimsOnlyCore(args, flags, deps, state) {
   }
   const { repo, settings, nowMs, candidates, outcomes, examined } = scan;
   const callsUsed = scan.callsUsed;
-  const { failedCandidates, claimedButQuiet } = await classifyQuietClaims(scan);
-  state.failedCandidates = failedCandidates;
-  const complete = failedCandidates.length === 0 && callsUsed === 1 + candidates.length && examined === candidates.length;
-  const repairableFindings = complete
-    ? claimedButQuiet.map((finding) => ({
-      kind: 'quiet-claim',
-      number: finding.number,
-      ageDays: finding.ageDays,
-      repair: repairHintForQuietClaim(repo, finding),
-    }))
-    : [];
-  const data = quietClaimsData({
-    eligible: candidates.length,
-    examined,
-    callsUsed,
-    complete,
-    failedCandidates,
-    claimedButQuiet: complete ? claimedButQuiet.map(({ number, ageDays }) => ({ number, ageDays })) : [],
-    repairableFindings,
-  });
-  printQuietClaimsReport(deps, flags, data);
-  return complete ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
-}
-
-async function cmdReportClaimsOnly(args, flags, deps) {
-  const state = { callsUsed: 0, eligible: null, examined: 0, candidateNumbers: [], outcomes: [], failedCandidates: [] };
   try {
-    return await cmdReportClaimsOnlyCore(args, flags, deps, state);
-  } catch {
-    const failedCandidates = state.candidateNumbers.length
-      ? state.candidateNumbers.map((number, index) => {
-        const outcome = state.outcomes[index];
-        return outcome?.ok ? null : {
-          number,
-          code: QUIET_FAILURE_CODES.has(outcome?.code) ? outcome.code : 'request-failed',
-        };
-      }).filter(Boolean)
+    const { failedCandidates, claimedButQuiet } = await classifyQuietClaims(scan);
+    const complete = failedCandidates.length === 0 && callsUsed === 1 + candidates.length && examined === candidates.length;
+    const repairableFindings = complete
+      ? claimedButQuiet.map((finding) => ({
+        kind: 'quiet-claim',
+        number: finding.number,
+        ageDays: finding.ageDays,
+        repair: repairHintForQuietClaim(repo, finding),
+      }))
       : [];
     const data = quietClaimsData({
-      eligible: state.eligible,
-      examined: state.examined,
-      callsUsed: state.callsUsed,
-      failedSearch: state.eligible === null ? { code: 'request-failed' } : null,
-      failedCandidates: state.eligible === null
-        ? []
-        : failedCandidates.length
-          ? failedCandidates
-          : state.candidateNumbers.map((number) => ({ number, code: 'request-failed' })),
+      eligible: candidates.length,
+      examined,
+      callsUsed,
+      complete,
+      failedCandidates,
+      claimedButQuiet: complete ? claimedButQuiet.map(({ number, ageDays }) => ({ number, ageDays })) : [],
+      repairableFindings,
     });
-    try { printQuietClaimsReport(deps, flags, data); } catch { /* remain a contained, fail-closed command */ }
+    printQuietClaimsReport(deps, flags, data);
+    return complete ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
+  } catch {
+    try { printQuietClaimsReport(deps, flags, quietClaimsFailureData(scan)); } catch { /* remain a contained, fail-closed command */ }
     return EXIT_CODES.INCOMPLETE;
   }
 }
@@ -3962,19 +2474,20 @@ async function cmdClaims(args, flags, deps) {
     }
   }
   const scope = withinHours === null ? 'all-open' : `updated-within-${withinHours}h`;
-  const state = { callsUsed: 0, eligible: null, examined: 0, candidateNumbers: [], outcomes: [] };
-  let scan;
-  try {
-    scan = await scanQuietClaimCandidates(flags, deps, state, { withinHours });
-  } catch {
-    scan = { stop: { kind: 'search', code: 'request-failed', callsUsed: state.callsUsed } };
-  }
-  if (scan.stop) {
-    if (scan.stop.kind === 'repo') {
+  const scan = await scanQuietClaimCandidates(flags, deps, {
+    loadSettingsForRepo,
+    defaultSettings: DEFAULT_SETTINGS,
+    withinHours,
+  });
+  const scanFailure = scan.stop?.kind === 'exception'
+    ? { kind: 'search', code: 'request-failed', callsUsed: scan.callsUsed }
+    : scan.stop;
+  if (scanFailure) {
+    if (scanFailure.kind === 'repo') {
       print(deps.stderr, 'Claim repository lookup failed; pass --repo owner/name or repair repository access.');
     } else {
-      const data = { claims: [], coverage: { scope, eligible: null, examined: 0, callsUsed: scan.stop.callsUsed, complete: false }, failedSearch: { code: scan.stop.code }, failedCandidates: [] };
-      print(deps.stdout, flags.json ? JSON.stringify(data, null, 2) : `Claim search failure: ${scan.stop.code}`);
+      const data = { claims: [], coverage: { scope, eligible: null, examined: 0, callsUsed: scanFailure.callsUsed, complete: false }, failedSearch: { code: scanFailure.code }, failedCandidates: [] };
+      print(deps.stdout, flags.json ? JSON.stringify(data, null, 2) : `Claim search failure: ${scanFailure.code}`);
     }
     return EXIT_CODES.INCOMPLETE;
   }
@@ -3984,7 +2497,7 @@ async function cmdClaims(args, flags, deps) {
   candidates.forEach((issue, index) => {
     const outcome = outcomes[index] || { ok: false, code: 'request-failed' };
     if (!outcome.ok) {
-      failedCandidates.push({ number: issue.number, code: QUIET_FAILURE_CODES.has(outcome.code) ? outcome.code : 'request-failed' });
+      failedCandidates.push({ number: issue.number, code: normalizeQuietFailureCode(outcome.code) });
       return;
     }
     if (!outcome.active) return;
@@ -4137,8 +2650,11 @@ async function cmdSweep(args, flags, deps) {
       'use sweep [--apply] [--json] [--repo O/R]');
     return EXIT_CODES.USAGE_ERROR;
   }
-  const state = { callsUsed: 0, eligible: null, examined: 0, candidateNumbers: [], outcomes: [] };
-  const scan = await scanQuietClaimCandidates(flags, deps, state);
+  const scan = await scanQuietClaimCandidates(flags, deps, {
+    loadSettingsForRepo,
+    defaultSettings: DEFAULT_SETTINGS,
+  });
+  if (scan.stop?.kind === 'exception') throw scan.error || new Error('quiet-claim scan failed unexpectedly');
   if (scan.stop) {
     print(deps.stderr, scan.stop.kind === 'repo'
       ? 'Sweep repository lookup failed; pass --repo owner/name or repair repository access.'
@@ -4195,14 +2711,27 @@ async function cmdSweep(args, flags, deps) {
         continue;
       }
       const doneText = `All ${children.length} child issues closed: ${children.map((n) => `#${n}`).join(' ')}`;
-      // The close gate's own verdict, run read-only: a parent whose criteria lack verified evidence is not finished.
-      let gateText = '';
-      const gate = await run(['close', String(issue.number), '--done', doneText, '--dry-run', '--repo', repo],
-        { ...deps, stdout: { write: (chunk) => { gateText += chunk; } }, stderr: { write() {} } });
-      // The gate's last step is an informational backlog count; failing only that is not a refusal.
-      const passed = gate === EXIT_CODES.OK || (gate === EXIT_CODES.INCOMPLETE && gateText.includes('the backlog line could not be computed'));
-      if (gate === EXIT_CODES.GH_FAILURE) parentsKnown = false;
-      if (!passed) continue;
+      const closeIssueArgs = ['api', `repos/${repo}/issues/${issue.number}`];
+      const closeIssueResult = deps.gh(closeIssueArgs);
+      if (!processSucceeded(closeIssueResult)) { parentsKnown = false; continue; }
+      const parsedCloseIssue = readIssueFor(repo, issue.number, closeIssueResult, 'issue');
+      if (!parsedCloseIssue.ok || parsedCloseIssue.value.state !== 'open') continue;
+      const closeIssue = { ...parsedCloseIssue.value, number: issue.number };
+      const closeFlags = { done: doneText };
+      const quietDeps = { ...deps, stdout: { write() {} }, stderr: { write() {} } };
+      // Sweep needs only the close gate's structured verdict. The dry-run backlog recount is
+      // informational and therefore does not participate in whether the parent is finished.
+      const plan = evaluateDoneClosePlan({
+        issue: closeIssue,
+        number: issue.number,
+        repo,
+        flags: closeFlags,
+        closureKey: deterministicClosureKey(repo, issue.number, closeFlags),
+        deps: quietDeps,
+        helpers: doneClosePlanHelpers(quietDeps, repo),
+      });
+      if (plan.status === 'gh-failure') parentsKnown = false;
+      if (plan.status !== 'ready') continue;
       finishedParents.push({
         number: issue.number, title: issue.title, children,
         command: shJoin(['issue.mjs', 'close', issue.number, '--done', doneText, '--repo', repo]),
@@ -4377,7 +2906,7 @@ function cmdReport(args, flags, deps) {
     if (/^Decide:\s+/i.test(issue.title || '')) {
       const answer = (issue.body || '').match(/^Answer:\s*(.+)$/im)?.[1] || '';
       const answerPointer = answer && hasDurablePointer(answer)
-        ? validateDecisionAnswerPointer(repo, issue.number, answer, commentsParsed.value, { gh: callGh }, callGh)
+        ? validateDecisionAnswerPointer(repo, issue.number, answer, commentsParsed.value, callGh)
         : { ok: false, reason: 'missing' };
       if (['unavailable', 'invalid'].includes(answerPointer.reason)) truncated.add('closed-as-done review');
       contractGaps = answerPointer.ok ? [] : ['decision answer'];
@@ -4418,7 +2947,7 @@ function cmdReport(args, flags, deps) {
     let deferredTransferValid = false;
 
     const validateSuccessPointer = (text) => {
-      const result = validateIssuePointers(repo, issue.number, text, deps, callGh);
+      const result = validateIssuePointers(repo, issue.number, text, callGh);
       if (['unavailable', 'invalid'].includes(result.reason)) truncated.add('closed-as-done review');
       return result;
     };
@@ -4639,38 +3168,13 @@ function cmdReport(args, flags, deps) {
     return truncated.size || acGaps.length || badEvidence.length ? EXIT_CODES.INCOMPLETE : EXIT_CODES.OK;
   }
 
-  const list = (nums) => (nums.length ? ' — ' + nums.map((x) => '#' + x).join(' ') : '');
-  print(deps.stdout, `Backlog: ${n} open · budget ${settings.openIssueBudget} (${backlogStatus})`);
-  print(deps.stdout, `Budget counts: ${budgetBasis(settings)}`);
-  print(deps.stdout, `Waiting on you (needs:owner): ${waiting.length}${list(data.waitingOnYou)}`);
-  print(deps.stdout, `P0 open more than 24h: ${p0Old.length}${list(data.p0OpenOver24h)}`);
-  print(deps.stdout, `Oldest open work: ${oldest.length ? oldest.map((o) => `#${o.number} ${o.title} (${o.ageDays}d)`).join('; ') : 'none'}`);
-  print(deps.stdout, `Quietest open work: ${quietest.length ? quietest.map((o) => `#${o.number} ${o.title} (${o.quietDays}d)`).join('; ') : 'none'}`);
-  print(deps.stdout, `No activity for 30+ days: ${stale.length}`);
-  print(deps.stdout, `Untyped (no type: label): ${untyped.length}`);
-  print(deps.stdout, `Verify checks overdue: ${verifyOverdue.length}${list(data.verifyOverdue)}`);
-  print(deps.stdout, `Possible duplicates flagged at filing: ${flaggedDuplicates.length}${list(data.possibleDuplicatesFlagged)}`);
-  print(deps.stdout, `Open parents whose children are all closed: ${doneParents.length}${list(data.doneParents)}`
-    + (doneParents.length ? "\n  (check each parent's own criteria before closing — closed children don't mean it is done)" : ''));
   const closedWindowLabel = flags.since === undefined ? 'last 7d' : `since ${sinceDate.slice(0, 10)}`;
-  const fmt = (value, unit) => (value === null ? 'n/a' : `${value}${unit}`);
-  print(deps.stdout, `Flow (${closedWindowLabel}${flow.partial ? ', PARTIAL: the closed-issue list could not be read' : ''}): ${flow.finished} finished (${flow.finishedPerDay}/day${flow.unread ? `, ${flow.unread} unread so left out of the other figures` : ''}); claim to close median ${fmt(flow.claimToCloseHoursMedian, 'h')} (${flow.claimToCloseSamples} claimed); reopened ${flow.reworkReopened}; open age median ${fmt(flow.openAgeDaysMedian, 'd')}, p90 ${fmt(flow.openAgeDaysP90, 'd')}; waiting on owner median ${fmt(flow.ownerWaitDaysMedian, 'd')} (${flow.ownerWaitCount})`);
-  print(deps.stdout, `Closed as done (${closedWindowLabel}) with missing or incomplete acceptance evidence: ${acGaps.length}${list(acGaps.map((g) => g.number))}`);
-  print(deps.stdout, `Closed-as-done review coverage: ${coverage.closedAsDone.examined}/${coverage.closedAsDone.eligible} examined (${coverage.closedAsDone.callsUsed} gh invocations${coverage.closedAsDone.complete ? ', complete' : ', incomplete'})`);
-  print(deps.stdout, `Evidence that doesn't belong: ${badEvidence.length}${badEvidence.length ? ' — ' + badEvidence.map((b) => `#${b.issue}(PR #${b.pr}: ${b.reason})`).join(' ') : ''}`);
-  print(deps.stdout, `Claimed but quiet ${settings.staleClaimDays}+ days: ${quietClaims.length}${quietClaims.length ? ' — ' + quietClaims.map((q) => `#${q.number}(${q.ageDays}d)`).join(' ') : ''}`);
-  print(deps.stdout, `Quiet-claims review coverage: ${coverage.quietClaims.examined}/${coverage.quietClaims.eligible} examined (${coverage.quietClaims.callsUsed} gh invocations${coverage.quietClaims.complete ? ', complete' : ', incomplete'})`);
-  for (const finding of repairableFindings) print(deps.stdout, `Repair #${finding.number}: ${finding.repair}`);
-  print(deps.stdout, `Legacy trackers present: ${legacyFound.length ? legacyFound.join(', ') + ' — migrate or retire' : 'none'}`);
-  if (truncated.size) {
-    print(deps.stdout, `Note: some sections were incomplete or truncated: ${[...truncated].join('; ')}`);
-    if (truncated.has('closed-as-done review')) {
-      print(deps.stdout, 'Next: rerun with a narrower --since date until the closed-as-done coverage is complete.');
-    }
-    if (truncated.has('quiet-claims review')) {
-      print(deps.stdout, 'Next: repair the quiet-claim candidate search or rerun after GitHub search is complete; no partial quiet-claim result is actionable.');
-    }
-  }
+  const reportLines = formatReportText(data, {
+    budgetBasis: budgetBasis(settings),
+    closedWindowLabel,
+    staleClaimDays: settings.staleClaimDays,
+  });
+  for (const line of reportLines) print(deps.stdout, line);
 
   return truncated.size || acGaps.length || badEvidence.length ? EXIT_CODES.INCOMPLETE : EXIT_CODES.OK;
 }
@@ -4812,7 +3316,7 @@ export async function run(argv, deps) {
     return EXIT_CODES.USAGE_ERROR;
   }
   try {
-    return handler(positional.slice(1), flags, deps);
+    return await handler(positional.slice(1), flags, deps);
   } catch (e) {
     print(deps.stderr, msg('an internal error occurred', String((e && e.message) || e),
       'report this with the command you ran'));
@@ -4821,115 +3325,6 @@ export async function run(argv, deps) {
 }
 
 // --- CLI entry ---
-
-export function runProcess(cmd, args, opts = {}) {
-  const dir = nodeFs.mkdtempSync(join(os.tmpdir(), 'track-work-gh-'));
-  const stdoutPath = join(dir, 'stdout');
-  const stderrPath = join(dir, 'stderr');
-  const stdoutFd = nodeFs.openSync(stdoutPath, 'w');
-  const stderrFd = nodeFs.openSync(stderrPath, 'w');
-  let r;
-  try {
-    r = spawnSync(cmd, args, { input: opts.input, stdio: ['pipe', stdoutFd, stderrFd] });
-  } finally {
-    nodeFs.closeSync(stdoutFd);
-    nodeFs.closeSync(stderrFd);
-  }
-  const stdout = nodeFs.readFileSync(stdoutPath, 'utf8');
-  const stderr = nodeFs.readFileSync(stderrPath, 'utf8');
-  try { nodeFs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort cleanup */ }
-  return {
-    status: r.status,
-    signal: r.signal || null,
-    error: r.error || null,
-    stdout,
-    stderr,
-  };
-}
-
-// Claims-only reads are the sole async GitHub path. Keep each response in a private temporary
-// directory, capture both streams before cleanup, and let callers parse only after this resolves.
-export async function runProcessAsync(cmd, args, _opts = {}, io = {}) {
-  const fs = io.fs || nodeFs;
-  const tmpdir = os.tmpdir;
-  const spawnChild = io.spawn || spawn;
-  let dir = null;
-  let stdoutFd = null;
-  let stderrFd = null;
-  let stdout = '';
-  let stderr = '';
-  let status = null;
-  let signal = null;
-  let errorCode = null;
-  let stage = 'scratch';
-
-  const close = (key) => {
-    const fd = key === 'stdout' ? stdoutFd : stderrFd;
-    if (fd === null) return;
-    try {
-      fs.closeSync(fd);
-      if (key === 'stdout') stdoutFd = null;
-      else stderrFd = null;
-    } catch {
-      errorCode ||= 'capture-failed';
-    }
-  };
-
-  try {
-    dir = fs.mkdtempSync(join(tmpdir(), 'track-work-gh-'));
-    fs.chmodSync(dir, 0o700);
-    stdoutFd = fs.openSync(join(dir, 'stdout'), 'w', 0o600);
-    stderrFd = fs.openSync(join(dir, 'stderr'), 'w', 0o600);
-    stage = 'spawn';
-
-    let child;
-    try {
-      child = spawnChild(cmd, args, { stdio: ['ignore', stdoutFd, stderrFd], windowsHide: true });
-    } catch {
-      errorCode = 'spawn-failed';
-    }
-    if (child) {
-      const outcome = await new Promise((resolve) => {
-        let spawnError = false;
-        child.once('error', () => { spawnError = true; });
-        child.once('close', (code, childSignal) => resolve({ code, signal: childSignal || null, spawnError }));
-      });
-      status = outcome.code;
-      signal = outcome.signal;
-      if (outcome.spawnError) errorCode = 'spawn-failed';
-    }
-
-    if (!errorCode) {
-      stage = 'capture';
-      close('stdout');
-      close('stderr');
-      if (!errorCode) {
-        stdout = fs.readFileSync(join(dir, 'stdout'), 'utf8');
-        stderr = fs.readFileSync(join(dir, 'stderr'), 'utf8');
-      }
-    }
-  } catch {
-    errorCode ||= stage === 'spawn' ? 'spawn-failed' : stage === 'capture' ? 'capture-failed' : 'temp-failed';
-  } finally {
-    close('stdout');
-    close('stderr');
-    if (dir !== null) {
-      try {
-        fs.rmSync(dir, { recursive: true, force: true });
-      } catch {
-        errorCode = 'cleanup-failed';
-      }
-    }
-  }
-
-  return {
-    status,
-    signal,
-    error: errorCode ? { code: errorCode } : null,
-    stdout,
-    stderr,
-  };
-}
 
 function isMainModule(moduleUrl, invokedPath) {
   if (!invokedPath) return false;
@@ -4945,26 +3340,11 @@ function isMainModule(moduleUrl, invokedPath) {
   }
 }
 
-// Hosts that need an authenticated gh wrapper set TRACK_WORK_GH (or the older FIGHTCARD_GH alias).
-// LEGACY_GH_CANDIDATES keeps one FightCard host path working until those hosts set the variable;
-// delete it then. Other machines skip it because the file does not exist.
-const LEGACY_GH_CANDIDATES = ['/Library/Application Support/FightCard/bin/gh'];
-
-export function resolveGhBin(env = process.env, exists = nodeFs.existsSync) {
-  // Commissioned hosts may use an authenticated wrapper; never fall back after its failure.
-  const configured = env.TRACK_WORK_GH || env.FIGHTCARD_GH;
-  if (configured) return configured;
-  for (const candidate of [...LEGACY_GH_CANDIDATES, '/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/usr/bin/gh']) {
-    if (exists(candidate)) return candidate;
-  }
-  return 'gh';
-}
-
 if (isMainModule(import.meta.url, process.argv[1])) {
   const ghBin = resolveGhBin();
   const realDeps = {
     gh: (args, opts) => runProcess(ghBin, args, opts),
-    ghAsync: (args, opts) => runProcessAsync(ghBin, args, opts),
+    ghAsync: (args) => runProcessAsync(ghBin, args),
     git: (args, opts) => runProcess('git', args, opts),
     fs: nodeFs,
     now: () => new Date(),

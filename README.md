@@ -13,7 +13,7 @@ Skills:
 | Skill | State |
 |---|---|
 | `ask-smart-questions` | Active — shared research and necessity check, with Question, Decision needed, and Action required guidance loaded conditionally; linked into `~/.agents/skills/` and referenced from `engineering.md` |
-| `track-work` | Active — issue and PR tracking with operation-specific references; linked into `~/.agents/skills/` and referenced from `engineering.md` (switched on 2026-09-26). Run its tests with `node --test skills/track-work/scripts/issue.test.mjs` |
+| `track-work` | Active — issue and PR tracking with operation-specific references; linked into `~/.agents/skills/` and referenced from `engineering.md` (switched on 2026-09-26). Run its tests with `node --test skills/track-work/scripts/*.test.mjs` |
 
 Setting up another Mac (the repo is private, so sign in with `gh auth login` first):
 

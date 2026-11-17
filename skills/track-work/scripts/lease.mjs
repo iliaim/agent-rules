@@ -1,6 +1,28 @@
 import { createHash } from 'node:crypto';
 import { posix, win32 } from 'node:path';
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_IDLE_LEASE_MS = 6 * 60 * 60 * 1000;
+
+// Pure elapsed-time classification for read-only lease labels. It never moves a claim.
+export function evaluateLeaseAge({ lastActivityAt, nowMs, staleDays, idleMs = DEFAULT_IDLE_LEASE_MS } = {}) {
+  const lastMs = lastActivityAt instanceof Date ? lastActivityAt.getTime() : Number(lastActivityAt);
+  const currentMs = nowMs instanceof Date ? nowMs.getTime() : Number(nowMs);
+  if (!Number.isFinite(lastMs) || !Number.isFinite(currentMs)
+      || typeof staleDays !== 'number' || !Number.isFinite(staleDays) || staleDays < 0
+      || typeof idleMs !== 'number' || !Number.isFinite(idleMs) || idleMs < 0) {
+    return { valid: false, elapsedMs: null, elapsedDays: null, stale: false, idle: false };
+  }
+  const elapsedMs = currentMs - lastMs;
+  return {
+    valid: true,
+    elapsedMs,
+    elapsedDays: elapsedMs / DAY_MS,
+    stale: elapsedMs >= staleDays * DAY_MS,
+    idle: elapsedMs >= idleMs,
+  };
+}
+
 function claimIdentityFromBody(body) {
   // Stop at the first CR or LF: a comment saved with CRLF (or a stray CR) must not yield an identity carrying a \r
   // that no `--as` value can reproduce.
@@ -74,6 +96,19 @@ export function isOwnClaim(active, identity, owner) {
   return owner
     ? sameClaimOwner(owner, active.owner)
     : active.ownerStatus === 'legacy' && active.identity === identity;
+}
+
+// Quiet age never releases an active claim: another session cannot infer whether its holder is alive.
+// Only the holder or someone with evidence its session ended can release it through an exact handoff.
+export function evaluateClaimAvailability({ identity, owner = null, comments }) {
+  const lease = activeClaimStatus(comments);
+  const active = lease?.token ? lease : null;
+  if (!active) return { claimable: true, status: 'unclaimed', active: null };
+  if (!Number.isFinite(active.lastActivityAt)) {
+    return { claimable: null, status: 'invalid-activity', active };
+  }
+  if (isOwnClaim(active, identity, owner)) return { claimable: true, status: 'already-owned', active };
+  return { claimable: false, status: 'active-claim', active };
 }
 
 // Returns null when no unreleased lease exists.

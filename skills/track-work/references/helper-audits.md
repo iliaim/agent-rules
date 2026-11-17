@@ -8,7 +8,7 @@ an ambiguous mutation or closure audit.
 - A confirmed matching handoff ends its lease immediately. Recheck canonical eligibility and claim
   released work; there is no cooldown or override flag. Comment dates do not create waits;
   unresolved prerequisites remain enforced through the canonical issue body, labels and dependencies.
-- For the ordinary claim/handoff workflow, see [Working an issue](issue-workflow.md#working-an-issue).
+- For the ordinary claim/handoff workflow, see [Working an issue](issue-operations.md#working-an-issue).
 - **A claim moves on evidence about its session, never on age.** Another session's active claim changes hands
   in exactly two ways: its holder hands it off, or someone holding evidence that the holding session has ended
   records a handoff for it (below). Nothing else moves it: not how long it has been quiet, not missing comments or

@@ -1,0 +1,928 @@
+import test from 'node:test';
+import searchFixtures from './issue-test-search-fixtures.mjs';
+import coreFixtures from './issue-test-support.mjs';
+import authoringFixtures from './issue-test-authoring-fixtures.mjs';
+import claimFixtures from './issue-test-claim-fixtures.mjs';
+import reportFixtures from './issue-test-report-fixtures.mjs';
+
+const support = { ...coreFixtures, ...authoringFixtures, ...claimFixtures, ...reportFixtures, ...searchFixtures };
+
+const {
+  assert,
+  fs,
+  os,
+  join,
+  fileURLToPath,
+  pathToFileURL,
+  run,
+  runProcess,
+  resolveGhBin,
+  EXIT_CODES,
+  REPO,
+  MSG_SHAPE,
+  TEMPLATES_DIR,
+  KIND_NAMES,
+  noDuplicates,
+  zeroBacklog,
+  GOOD_BUG_BODY,
+  numericCases,
+  LANE_ISSUES,
+  malformedFlagCases,
+  usageCases,
+  isCmd,
+  routerGh,
+  makeDeps,
+  okJson,
+  rawArrayPages,
+  writeFixture,
+  newTaskOutput,
+  claimGitMock,
+  reportDeps,
+  searchEnvelope,
+  completeSearchIssue,
+  validSearchEnvelope,
+  require_all_labels
+} = support;
+
+test('new: adds the kind title prefix when missing', () => {
+  const { deps, repoDir } = makeDeps({
+    gh: routerGh([
+      noDuplicates,
+      zeroBacklog,
+      [(a) => isCmd(a, 'issue', 'create'), (a) => {
+        assert.equal(a[a.indexOf('--title') + 1], 'Verify: Odds table check');
+        return { status: 0, stdout: 'https://github.com/acme/widgets/issues/9\n', stderr: '' };
+      }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY.replace('## What is wrong', '## What to confirm').replace('## Expected', '## Check when\n2026-10-01').replace('## Impact', '## How to check'));
+  const code = run(['new', 'verify', 'Odds table check', '--repo', REPO, '--body-file', bodyPath], deps);
+  return Promise.resolve(code).then((c) => assert.equal(c, EXIT_CODES.OK));
+});
+
+test('new: does not double the title prefix regardless of case', async () => {
+  const { deps, repoDir } = makeDeps({
+    gh: routerGh([
+      noDuplicates, zeroBacklog,
+      [(a) => isCmd(a, 'issue', 'create'), (a) => {
+        assert.equal(a[a.indexOf('--title') + 1], 'verify: Odds table check');
+        return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
+      }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY.replace('## What is wrong', '## What to confirm').replace('## Expected', '## Check when\n2026-10-01').replace('## Impact', '## How to check'));
+  const code = await run(['new', 'verify', 'verify: Odds table check', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+});
+
+test('new: writes a draft to tmpdir and exits 3 when no --body-file is given', async () => {
+  const { deps, tmpDir, stdout } = makeDeps({ gh: routerGh([noDuplicates]) });
+  const code = await run(['new', 'bug', 'Odds table broken', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.DRAFT_WRITTEN);
+  const text = stdout.text();
+  assert.match(text, /Draft: /);
+  const draftLine = text.split('\n').find((l) => l.startsWith('Draft: '));
+  const draftPath = draftLine.slice('Draft: '.length);
+  assert.ok(draftPath.startsWith(tmpDir), 'draft must be written under deps.tmpdir()');
+  const content = fs.readFileSync(draftPath, 'utf8');
+  assert.match(content, /^## What is wrong/);
+  assert.doesNotMatch(content, /^---/); // front matter stripped
+});
+
+test('new: the Re-run line echoes the script path, kind, title and original flags with --body-file appended', async () => {
+  const { deps, stdout } = makeDeps({ gh: routerGh([noDuplicates]) });
+  deps.scriptPath = () => '/repo/scripts/issue.mjs';
+  const code = await run(['new', 'bug', 'Odds broken', '--priority', 'P1', '--parent', '10', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.DRAFT_WRITTEN);
+  const text = stdout.text();
+  const line = text.split('\n').find((l) => l.startsWith('Re-run: '));
+  assert.ok(line, 'expected a Re-run line');
+  assert.match(line, /^Re-run: node \/repo\/scripts\/issue\.mjs new bug 'Odds broken' --priority P1 --parent 10 --repo acme\/widgets --body-file \S+$/);
+});
+
+test('new --dry-run: following the printed draft rerun preserves no GitHub mutations', async () => {
+  const { deps, stdout } = makeDeps({ gh: routerGh([noDuplicates, zeroBacklog]) });
+  const code = await run(['new', 'bug', 'Odds-broken', '--repo', REPO, '--dry-run'], deps);
+  assert.equal(code, EXIT_CODES.DRAFT_WRITTEN);
+  const line = stdout.text().split('\n').find((value) => value.startsWith('Re-run: node '));
+  assert.ok(line, 'expected the draft continuation');
+  // This fixture uses simple tokens, without shell quoting, so its printed command can be replayed.
+  const [, ...rerunArgs] = line.slice('Re-run: node '.length).split(' ');
+  const bodyPath = rerunArgs[rerunArgs.indexOf('--body-file') + 1];
+  fs.writeFileSync(bodyPath, GOOD_BUG_BODY);
+  assert.equal(await run(rerunArgs, deps), EXIT_CODES.OK);
+  assert.ok(rerunArgs.includes('--dry-run'), 'preparation scope must survive the continuation');
+  assert.ok(deps.gh.calls.every((args) => isCmd(args, 'api')
+    && (!args.includes('-X') || args[args.indexOf('-X') + 1] === 'GET')),
+    'both phases may read GitHub but must not mutate it');
+});
+
+test('new: lint warns when Acceptance criteria is empty/placeholder', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
+  });
+  const body = GOOD_BUG_BODY.replace(/## Acceptance criteria\n[\s\S]*?\n\n## Verification/, '## Acceptance criteria\n<fill this in>\n\n## Verification');
+  const bodyPath = writeFixture(repoDir, 'body.md', body);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /'Acceptance criteria' still has the template placeholder/);
+});
+
+test('new: lint warns when a real line sits alongside a leftover placeholder line in the same section', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
+  });
+  const body = GOOD_BUG_BODY.replace(
+    '## Impact\nEvery visitor to the odds page for the main event sees no odds right now.',
+    '## Impact\nEvery visitor to the odds page for the main event sees no odds right now.\n<who or what is affected; is it live for users right now? If yes, add priority:P0>'
+  );
+  const bodyPath = writeFixture(repoDir, 'body.md', body);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /'Impact' still has the template placeholder/);
+});
+
+test('new: a --body-file copied from a template has its front matter stripped before filing', async () => {
+  let posted = null;
+  const create = [(a) => isCmd(a, 'issue', 'create'), (a) => {
+    posted = fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8');
+    return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
+  }];
+  const { deps, repoDir } = makeDeps({ gh: routerGh([noDuplicates, zeroBacklog, create]) });
+  const bodyPath = writeFixture(repoDir, 'body.md', '---\nname: Bug\nlabels: ["type:bug"]\n---\n\n' + GOOD_BUG_BODY);
+  assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps), EXIT_CODES.OK);
+  assert.ok(posted, 'expected gh issue create to be called with a body file');
+  assert.doesNotMatch(posted, /^---|name: Bug/m);
+  assert.match(posted, /## What is wrong/);
+});
+
+test('new: angle brackets inside code are content, not a leftover placeholder', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
+  });
+  const body = GOOD_BUG_BODY.replace(
+    '- [ ] AC1: The odds table shows real numbers again',
+    '- [ ] AC1: `/fights/<main-event-slug>/` shows real numbers again\n```\ncurl "https://x/api?bout=<boutId>"\n```'
+  );
+  const bodyPath = writeFixture(repoDir, 'body.md', body);
+  assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps), EXIT_CODES.OK);
+  assert.doesNotMatch(stdout.text(), /'Acceptance criteria' still has the template placeholder/);
+});
+
+test('new: lint warns on an unnumbered acceptance-criteria checkbox', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
+  });
+  const body = GOOD_BUG_BODY.replace('- [ ] AC1: The odds table shows real numbers again', '- [ ] fix the odds table');
+  const bodyPath = writeFixture(repoDir, 'body.md', body);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /is not numbered: "- \[ \] fix the odds table"/);
+});
+
+test('new: criteria written as prose are filed, with a warning that close --done will refuse them', async () => {
+  const { code, out, created } = await newTaskOutput('The odds refresh every 30 minutes and the page shows the time of the last refresh.');
+  assert.equal(code, EXIT_CODES.OK);
+  assert.ok(created, 'the issue is still filed');
+  assert.match(out, /advisory — the issue will still be filed/);
+  assert.match(out, /no numbered acceptance criteria.*close --done will refuse/);
+  assert.match(out, /- \[ \] AC1: /);
+});
+
+test('new: criteria after a prose line are not read by close, so new warns', async () => {
+  const { code, out } = await newTaskOutput('Both of these:\n- [ ] AC1: the odds refresh every 30 minutes\n- [ ] AC2: the page shows the last refresh time');
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(out, /no numbered acceptance criteria.*close --done will refuse/);
+});
+
+test('new: duplicate or non-dash criteria warn the way close will refuse them', async () => {
+  const duplicate = await newTaskOutput('- [ ] AC1: the odds refresh every 30 minutes\n- [ ] AC1: the page shows the last refresh time');
+  assert.equal(duplicate.code, EXIT_CODES.OK);
+  assert.match(duplicate.out, /duplicate AC1.*close --done will refuse/);
+  const star = await newTaskOutput('* [ ] AC1: the odds refresh every 30 minutes');
+  assert.match(star.out, /is not in the form `- \[ \] AC<n>: <text>`: "\* \[ \] AC1: the odds refresh every 30 minutes".*close --done will refuse/);
+});
+
+test('new: a criterion with no text or the wrong spacing is named as not in the required form', async () => {
+  const empty = await newTaskOutput('- [ ] AC1:\n- [ ] AC2: the page shows the last refresh time');
+  assert.match(empty.out, /is not in the form `- \[ \] AC<n>: <text>`: "- \[ \] AC1:".*close --done will refuse/);
+  assert.doesNotMatch(empty.out, /is not numbered/);
+});
+
+test('new: a malformed criterion is named even while another criterion is still a placeholder', async () => {
+  const { out } = await newTaskOutput('- [ ] AC1: <observable result>\n* [ ] AC2: the page shows the last refresh time');
+  assert.match(out, /'Acceptance criteria' still has the template placeholder/);
+  assert.match(out, /"\* \[ \] AC2: the page shows the last refresh time".*close --done will refuse/);
+});
+
+test('new: a CRLF body reads criteria the way close does', async () => {
+  const good = await newTaskOutput('- [ ] AC1: the odds refresh every 30 minutes\r\n- [ ] AC2: the page shows the last refresh time'.replace(/\n/g, '\r\n'));
+  assert.doesNotMatch(good.out, /close --done will refuse/);
+  const prose = await newTaskOutput('The odds refresh every 30 minutes.\r\nThe page shows the time.');
+  assert.match(prose.out, /no numbered acceptance criteria.*close --done will refuse/);
+});
+
+test('new: a repo template that does not require criteria still hears that close will refuse a task without them', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
+  });
+  const templateDir = join(repoDir, '.github', 'ISSUE_TEMPLATE');
+  fs.mkdirSync(templateDir, { recursive: true });
+  fs.writeFileSync(join(templateDir, 'task.md'), '---\nname: Task\nrequired: ["Objective"]\n---\n\n## Objective\n<fill this in>\n');
+  for (const body of ['## Objective\nMake the odds refresh.\n', '## Objective\nMake the odds refresh.\n\n## Acceptance criteria\n<TBD later>\n']) {
+    const bodyPath = writeFixture(repoDir, 'body.md', body);
+    assert.equal(await run(['new', 'task', 'Custom task', '--repo', REPO, '--body-file', bodyPath], deps), EXIT_CODES.OK);
+  }
+  const warnings = stdout.text().match(/no numbered acceptance criteria.*close --done will refuse/g) || [];
+  assert.equal(warnings.length, 2);
+});
+
+test('new: well-formed criteria, and kinds close does not hold to criteria, get no criteria warning', async () => {
+  const good = await newTaskOutput('- [ ] AC1: the odds refresh every 30 minutes\n- [ ] AC2: the page shows the last refresh time');
+  assert.equal(good.code, EXIT_CODES.OK);
+  assert.doesNotMatch(good.out, /close --done will refuse|gaps? found/);
+  const investigate = await newTaskOutput('The odds refresh every 30 minutes.', 'investigate');
+  assert.equal(investigate.code, EXIT_CODES.OK);
+  assert.doesNotMatch(investigate.out, /close --done will refuse/);
+});
+
+test('new: lint warns when a bug has no regression criterion, and not when it has one', async () => {
+  const createOk = [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }];
+  const missing = makeDeps({ gh: routerGh([noDuplicates, zeroBacklog, createOk]) });
+  const body = GOOD_BUG_BODY.replace('- [ ] AC2: A regression test catches this before the next deploy', '- [ ] AC2: The odds refresh within 30 minutes');
+  const bodyPath = writeFixture(missing.repoDir, 'body.md', body);
+  assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], missing.deps), EXIT_CODES.OK);
+  assert.match(missing.stdout.text(), /no acceptance criterion says how a return of this bug would be caught/);
+
+  const present = makeDeps({ gh: routerGh([noDuplicates, zeroBacklog, createOk]) });
+  const goodPath = writeFixture(present.repoDir, 'body.md', GOOD_BUG_BODY);
+  assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', goodPath], present.deps), EXIT_CODES.OK);
+  assert.doesNotMatch(present.stdout.text(), /how a return of this bug would be caught/);
+});
+
+test('new: lint warns when Verification is vague', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
+  });
+  const body = GOOD_BUG_BODY.replace(/## Verification\n[\s\S]*?\n\n## Out of scope/, '## Verification\ntest it\n\n## Out of scope');
+  const bodyPath = writeFixture(repoDir, 'body.md', body);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /'Verification' is too vague to act on/);
+});
+
+test('new: lint warns for --priority P0 with an empty Impact', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
+  });
+  const body = GOOD_BUG_BODY.replace(/## Impact\n[\s\S]*?\n\n## Evidence/, '## Impact\n<who or what is affected>\n\n## Evidence');
+  const bodyPath = writeFixture(repoDir, 'body.md', body);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--priority', 'P0', '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /priority:P0 was requested but 'Impact' is empty/);
+});
+
+test('new: lint warns when a verify issue has no date in Check when, and suggests both a date and a named event', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
+  });
+  const body = '## What to confirm\nThe odds fix holds up.\n\n## Check when\nafter the next event\n\n## How to check\nOpen the odds page and compare against the book.\n';
+  const bodyPath = writeFixture(repoDir, 'body.md', body);
+  const code = await run(['new', 'verify', 'Odds fix holds', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  const text = stdout.text();
+  assert.match(text, /'Check when' has no date/);
+  assert.match(text, /write a date \(YYYY-MM-DD\) or a recognisable event such as "the first production deploy after #N merges"/);
+});
+
+test('new: required headings come from the repo\'s own template when one exists', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
+  });
+  const templateDir = join(repoDir, '.github', 'ISSUE_TEMPLATE');
+  fs.mkdirSync(templateDir, { recursive: true });
+  fs.writeFileSync(join(templateDir, 'task.md'), '---\nname: Task\nrequired: ["Only this"]\n---\n\n## Only this\n<fill this in>\n');
+  const bodyPath = writeFixture(repoDir, 'body.md', '## Only this\n<fill this in>\n');
+  const code = await run(['new', 'task', 'Custom task', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  const text = stdout.text();
+  assert.match(text, /'Only this' still has the template placeholder/);
+  assert.doesNotMatch(text, /Objective/);
+});
+
+for (const kind of KIND_NAMES) {
+  test(`new --dry-run: the raw ${kind} template warns about its unfilled required sections`, async () => {
+    const { deps, repoDir, stdout } = makeDeps({ gh: routerGh([noDuplicates, zeroBacklog]) });
+    const rawTemplate = fs.readFileSync(join(TEMPLATES_DIR, `${kind}.md`), 'utf8');
+    const bodyPath = writeFixture(repoDir, `${kind}-raw.md`, rawTemplate);
+    const code = await run(['new', kind, `Untouched ${kind} title`, '--repo', REPO, '--body-file', bodyPath, '--dry-run'], deps);
+    assert.equal(code, EXIT_CODES.OK);
+    assert.match(stdout.text(), /\d+ gaps? found in/);
+  });
+}
+
+test('new: passes --parent, --blocked-by and the priority label through to gh issue create', async () => {
+  const { deps, repoDir } = makeDeps({
+    gh: routerGh([
+      noDuplicates, zeroBacklog,
+      [(a) => isCmd(a, 'issue', 'create'), (a) => {
+        assert.equal(a[a.indexOf('--parent') + 1], '10');
+        assert.equal(a[a.indexOf('--blocked-by') + 1], '11,12');
+        assert.equal(a[a.indexOf('--label') + 1], 'type:bug,priority:P1');
+        return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
+      }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--priority', 'P1', '--parent', '10', '--blocked-by', '11,12', '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+});
+
+test('new: appends a Possible duplicates line to the filed body when candidates are found', async () => {
+  let finalBody;
+  const { deps, repoDir } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes('in:title')), okJson({ items: [{ number: 42, state: 'open', title: 'Odds broken again', html_url: `https://github.com/${REPO}/issues/42`, url: `https://api.github.com/repos/${REPO}/issues/42` }] })],
+      zeroBacklog,
+      [(a) => isCmd(a, 'issue', 'create'), (a) => {
+        // The temp body file is deleted right after a successful create (fix 12), so read it
+        // here, inside the router, before that cleanup runs.
+        finalBody = fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8');
+        return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
+      }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(finalBody, /Possible duplicates: #42/);
+});
+
+test('new: --dry-run prints the would-be command and never calls gh issue create', async () => {
+  const { deps, repoDir, stdout } = makeDeps({ gh: routerGh([noDuplicates, zeroBacklog]) });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--dry-run'], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /gh issue create/);
+});
+
+test('new --dry-run: keeps the temp body file on disk and prints its path', async () => {
+  const { deps, repoDir, stdout } = makeDeps({ gh: routerGh([noDuplicates, zeroBacklog]) });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--dry-run'], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  const text = stdout.text();
+  const line = text.split('\n').find((l) => l.startsWith('Body file kept: '));
+  assert.ok(line, 'expected a "Body file kept" line');
+  const keptPath = line.slice('Body file kept: '.length);
+  assert.ok(fs.existsSync(keptPath), 'the temp create-body file must still exist after --dry-run');
+});
+
+test('new: deletes the temp create-body file after a successful create', async () => {
+  let createdBodyPath;
+  const { deps, repoDir } = makeDeps({
+    gh: routerGh([
+      noDuplicates, zeroBacklog,
+      [(a) => isCmd(a, 'issue', 'create'), (a) => {
+        createdBodyPath = a[a.indexOf('--body-file') + 1];
+        return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
+      }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.ok(createdBodyPath, 'expected --body-file to have been passed to gh issue create');
+  assert.ok(!fs.existsSync(createdBodyPath), 'the temp create-body file should be deleted after a successful create');
+});
+
+test('new: a failed mutation requires reconciliation and prints a targeted hint', async () => {
+  const { deps, repoDir, stderr } = makeDeps({
+    gh: routerGh([
+      noDuplicates,
+      [(a) => isCmd(a, 'issue', 'create'), { status: 1, stdout: '', stderr: "could not find label 'type:bug'" }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+  assert.match(stderr.text(), /issue\.mjs setup/);
+});
+
+test('new: an ambiguous create result refuses an automatic retry', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([
+      noDuplicates,
+      [(a) => isCmd(a, 'issue', 'create'), { status: null, signal: 'SIGPIPE', stdout: '', stderr: '' }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+  assert.match(stdout.text(), /ambiguous; do not retry/);
+  assert.match(stdout.text(), /--reconcile-key/);
+});
+
+test('new: an explicit reconciliation key finds an already-filed issue without creating another', async () => {
+  const key = '11111111-1111-4111-8111-111111111111';
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes(`track-work submission-key: ${key}`)),
+        okJson({ items: [{ number: 77, title: 'Bug: Odds broken', state: 'open', body: `track-work submission-key: ${key}`, html_url: `https://github.com/${REPO}/issues/77`, url: `https://api.github.com/repos/${REPO}/issues/77` }] })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/77`, okJson({ number: 77, state: 'open', title: 'Bug: Odds broken', labels: [], body: `<!-- track-work submission-key: ${key} -->`, events_url: `https://api.github.com/repos/${REPO}/issues/77/events`, timeline_url: `https://api.github.com/repos/${REPO}/issues/77/timeline` })],
+      zeroBacklog,
+      [(a) => isCmd(a, 'issue', 'create'), () => { throw new Error('reconciliation must prevent a second create'); }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--reconcile-key', key], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Reconciled existing issue #77/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
+});
+
+test('new: reconciliation rejects a search hit whose canonical issue does not carry the exact marker', async () => {
+  const key = '12111111-1111-4111-8111-111111111111';
+  const { deps, repoDir, stderr } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes(`track-work submission-key: ${key}`)),
+        okJson({ items: [{ number: 77, title: 'Bug: Odds broken', state: 'open', body: `track-work submission-key: ${key}`, html_url: `https://github.com/${REPO}/issues/77`, url: `https://api.github.com/repos/${REPO}/issues/77` }] })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/77`, okJson({ number: 77, state: 'open', title: 'Bug: Odds broken', labels: [], body: `track-work submission-key: ${key}-suffix`, events_url: `https://api.github.com/repos/${REPO}/issues/77/events`, timeline_url: `https://api.github.com/repos/${REPO}/issues/77/timeline` })],
+      [(a) => isCmd(a, 'issue', 'create'), () => { throw new Error('unverified reconciliation must not create'); }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--reconcile-key', key], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stderr.text(), /unverified candidate/);
+});
+
+test('new: reconciliation refuses multiple canonical issues carrying the same submission marker', async () => {
+  const key = '13111111-1111-4111-8111-111111111111';
+  const marker = `<!-- track-work submission-key: ${key} -->`;
+  const { deps, repoDir, stderr } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes(`track-work submission-key: ${key}`)),
+        okJson({ items: [
+          { number: 77, title: 'Bug: Odds broken', state: 'open', body: `track-work submission-key: ${key}`, html_url: `https://github.com/${REPO}/issues/77`, url: `https://api.github.com/repos/${REPO}/issues/77` },
+          { number: 78, title: 'Bug: Odds broken duplicate', state: 'open', body: `track-work submission-key: ${key}`, html_url: `https://github.com/${REPO}/issues/78`, url: `https://api.github.com/repos/${REPO}/issues/78` },
+        ] })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/77`, okJson({ number: 77, state: 'open', title: 'Bug: Odds broken', labels: [], body: marker, events_url: `https://api.github.com/repos/${REPO}/issues/77/events`, timeline_url: `https://api.github.com/repos/${REPO}/issues/77/timeline` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/78`, okJson({ number: 78, state: 'open', title: 'Bug: Odds broken duplicate', labels: [], body: marker, events_url: `https://api.github.com/repos/${REPO}/issues/78/events`, timeline_url: `https://api.github.com/repos/${REPO}/issues/78/timeline` })],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--reconcile-key', key], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stderr.text(), /reconciliation is ambiguous/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
+});
+
+test('new: an explicit reconciliation key fails closed when no issue matches', async () => {
+  const key = '22222222-2222-4222-8222-222222222222';
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes('track-work submission-key:')),
+        okJson({ items: [] })],
+      [(a) => isCmd(a, 'issue', 'create'), () => { throw new Error('an unresolved reconciliation must not create'); }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--reconcile-key', key], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /no new issue was filed/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
+});
+
+test('new: malformed reconciliation matches fail closed', async () => {
+  const key = '33333333-3333-4333-8333-333333333333';
+  const { deps, repoDir, stderr } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes('track-work submission-key:')),
+        okJson({ items: [{ number: 0, title: 'bad match', state: 'unknown' }] })],
+      [(a) => isCmd(a, 'issue', 'create'), () => { throw new Error('malformed reconciliation must not create'); }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--reconcile-key', key], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stderr.text(), /submission-key reconciliation returned incomplete data/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
+});
+
+test('new: incomplete GitHub search results fail closed during reconciliation', async () => {
+  const key = '44444444-4444-4444-8444-444444444444';
+  const { deps, repoDir, stderr } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes('track-work submission-key:')),
+        okJson({ incomplete_results: true, items: [] })],
+      [(a) => isCmd(a, 'issue', 'create'), () => { throw new Error('incomplete reconciliation must not create'); }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--reconcile-key', key], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stderr.text(), /submission-key reconciliation returned incomplete data/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
+});
+
+test('new: truncated reconciliation search results fail closed even when incomplete_results is false', async () => {
+  const key = '45444444-4444-4444-8444-444444444444';
+  const { deps, repoDir, stderr } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes('track-work submission-key:')),
+        okJson({ total_count: 2, items: [{ number: 77, title: 'Bug: Odds broken', state: 'open', body: `track-work submission-key: ${key}`, html_url: `https://github.com/${REPO}/issues/77`, url: `https://api.github.com/repos/${REPO}/issues/77` }] })],
+      [(a) => isCmd(a, 'issue', 'create'), () => { throw new Error('truncated reconciliation must not create'); }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--reconcile-key', key], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE);
+  assert.match(stderr.text(), /submission-key reconciliation returned incomplete data/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
+});
+
+test('new: a 404-style gh failure hints at the issue number and --repo', async () => {
+  const { deps, repoDir, stderr } = makeDeps({
+    gh: routerGh([
+      noDuplicates,
+      [(a) => isCmd(a, 'issue', 'create'), { status: 1, stdout: '', stderr: 'HTTP 404: Not Found' }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+  assert.match(stderr.text(), /check the issue number and --repo owner\/name/);
+});
+
+test('new: a "not a git repository" gh failure hints at passing --repo', async () => {
+  const { deps, repoDir, stderr } = makeDeps({
+    gh: routerGh([
+      noDuplicates,
+      [(a) => isCmd(a, 'issue', 'create'), { status: 1, stdout: '', stderr: 'fatal: not a git repository (or any of the parent directories)' }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+  assert.match(stderr.text(), /pass --repo owner\/name/);
+});
+
+test('new: a rate-limit gh failure hints at waiting and retrying', async () => {
+  const { deps, repoDir, stderr } = makeDeps({
+    gh: routerGh([
+      noDuplicates,
+      [(a) => isCmd(a, 'issue', 'create'), { status: 1, stdout: '', stderr: 'API rate limit exceeded' }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+  assert.match(stderr.text(), /wait a few minutes and retry/);
+});
+
+test('new: no message ever contains a doubled ".."', async () => {
+  const { deps, repoDir, stderr } = makeDeps({
+    gh: routerGh([
+      noDuplicates,
+      [(a) => isCmd(a, 'issue', 'create'), { status: 1, stdout: '', stderr: 'some gh error.' }],
+    ]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+  assert.doesNotMatch(stderr.text(), /\.\./);
+});
+
+for (const { name, argv } of numericCases) {
+  test(`usage error: ${name} exits 2`, async () => {
+    const { deps, stderr } = makeDeps({ gh: routerGh([]) });
+    const code = await run(argv, deps);
+    assert.equal(code, EXIT_CODES.USAGE_ERROR);
+    assert.match(stderr.text(), MSG_SHAPE);
+  });
+}
+
+test('new and close report the same backlog count as report (excluding automation-prefixed titles)', async () => {
+  const openList = [
+    completeSearchIssue({ number: 1, title: 'real work', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' }),
+    completeSearchIssue({ number: 2, title: '[bot-alert] noise', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' }),
+  ];
+ const { deps, repoDir, stdout } = makeDeps({
+   git: claimGitMock(),
+   gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, okJson({ state: 'open', title: 'work', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/9/timeline` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/1`, okJson({ state: 'open', title: 'canonical issue', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/1/timeline` })],
+      [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope(openList)],
+      [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/duplicate\n', stderr: '' }],
+      [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
+    ]),
+  });
+  fs.mkdirSync(join(repoDir, '.github'), { recursive: true });
+  fs.writeFileSync(join(repoDir, '.github', 'track-work.json'), JSON.stringify({ automationTitlePrefixes: ['[bot-alert]'] }));
+  const code = await run(['close', '9', '--duplicate-of', '1', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Backlog: 1 open/);
+});
+
+test('new and close succeed with a warning when the post-mutation backlog recount is partial', async () => {
+  const invalidIssue = completeSearchIssue({ number: 1, title: 'partial' });
+  delete invalidIssue.state;
+  const { deps, stdout } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, okJson({ state: 'open', title: 'work', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/9/timeline` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/1`, okJson({ state: 'open', title: 'canonical issue', labels: [], body: '', events_url: `https://api.github.com/repos/${REPO}/issues/1/timeline` })],
+      [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([])],
+      [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/duplicate\n', stderr: '' }],
+      [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
+      [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), searchEnvelope([{ incomplete_results: false, total_count: 1, items: [invalidIssue] }])],
+    ]),
+  });
+  const code = await run(['close', '9', '--duplicate-of', '1', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Warning: backlog count unavailable; the mutation succeeded, do not retry it/);
+  assert.match(stdout.text(), /open backlog: malformed issue-only item/);
+  assert.doesNotMatch(stdout.text(), /index \d+/);
+  assert.doesNotMatch(stdout.text(), /Backlog: \d+ open/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
+});
+
+test('new/close backlog line uses the same lane count as report', async () => {
+  const { deps, stdout } = reportDeps({ open: LANE_ISSUES, settingsJson: { openIssueBudgetCounts: ['decisions'] } });
+  const base = deps.gh;
+  deps.gh = routerGh([noDuplicates, [() => true, (a, o) => base(a, o)]]);
+  const bodyPath = writeFixture(deps.cwd(), 'body.md', GOOD_BUG_BODY);
+  assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--dry-run'], deps), EXIT_CODES.OK, stdout.text());
+  assert.match(stdout.text(), /Backlog: 2 open · budget 100/);
+});
+
+test('new warns on malformed advisory search and setup rejects malformed label envelopes', async (t) => {
+  await t.test('search envelope remains advisory', async () => {
+    const { deps, repoDir, stderr } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues'), { status: 0, stdout: '[]', stderr: '' }],
+      [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }],
+      zeroBacklog,
+    ]) });
+    const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+    assert.equal(await run(['new', 'bug', 'broken', '--repo', REPO, '--body-file', bodyPath], deps), EXIT_CODES.OK);
+    assert.match(stderr.text(), /duplicate search returned incomplete data/);
+  });
+  await t.test('label envelope', async () => {
+    const { deps, stderr } = makeDeps({ gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('/labels'), okJson({ labels: [] })]]) });
+    assert.equal(await run(['setup', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+    assert.match(stderr.text(), /label list returned incomplete data/);
+  });
+});
+
+test('setup: creates only the labels that do not already exist', async () => {
+  const created = [];
+  const { deps } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].startsWith('repos/') && a[1].includes('/labels'), rawArrayPages([[{ name: 'type:bug' }], [{ name: 'type:change' }]])],
+      [(a) => isCmd(a, 'label', 'create'), (a) => { created.push(a[2]); return { status: 0, stdout: '', stderr: '' }; }],
+    ]),
+  });
+  const code = await run(['setup', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.ok(!created.includes('type:bug'), 'must not recreate an existing label');
+  assert.ok(!created.includes('type:change'), 'must recognize a label returned by the later page');
+  assert.ok(created.includes('needs:owner'));
+  assert.equal(created.length, 5);
+});
+
+test('setup: never overwrites an existing issue template file', async () => {
+  const { deps, repoDir } = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].includes('/labels'), okJson(require_all_labels())],
+    ]),
+  });
+  const templateDir = join(repoDir, '.github', 'ISSUE_TEMPLATE');
+  fs.mkdirSync(templateDir, { recursive: true });
+  fs.writeFileSync(join(templateDir, 'bug.md'), 'SENTINEL — do not touch');
+  const code = await run(['setup', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.equal(fs.readFileSync(join(templateDir, 'bug.md'), 'utf8'), 'SENTINEL — do not touch');
+  assert.ok(fs.existsSync(join(templateDir, 'change.md')), 'a missing template should still be created');
+});
+
+test('setup --dry-run: writes no files and calls gh only for the read-only labels lookup', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([[(a) => isCmd(a, 'api') && a[1].includes('/labels'), okJson([])]]),
+  });
+  const code = await run(['setup', '--repo', REPO, '--dry-run'], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /label create/);
+  const templateDir = join(repoDir, '.github', 'ISSUE_TEMPLATE');
+  assert.ok(!fs.existsSync(templateDir), 'setup --dry-run must not write any template files');
+});
+
+test('help: prints commands, flags and exit codes and never calls gh', async () => {
+  const { deps, stdout } = makeDeps({ gh: routerGh([]) });
+  let called = false;
+  deps.gh = () => { called = true; return { status: 0, stdout: '', stderr: '' }; };
+  const code = await run(['help'], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  const text = stdout.text();
+  assert.match(text, /Commands:/);
+  assert.match(text, /new <kind>/);
+  assert.match(text, /claim <N>/);
+  assert.match(text, /link <N>/);
+  assert.match(text, /Exit codes:/);
+  assert.match(text, /5 internal error/);
+  assert.match(text, /6 incomplete proof or coverage/);
+  assert.match(text, /8 mutation outcome ambiguous/);
+  assert.equal(called, false);
+});
+
+test('CLI runs through a symlink, while importing the module stays silent', () => {
+  const issuePath = fileURLToPath(new URL('./issue.mjs', import.meta.url));
+  const tempDir = fs.mkdtempSync(join(os.tmpdir(), 'issue-entrypoint-test-'));
+  const symlinkPath = join(tempDir, 'issue.mjs');
+  const unrelatedPath = join(tempDir, 'unrelated.mjs');
+  const unrelatedSymlinkPath = join(tempDir, 'unrelated-entry.mjs');
+  try {
+    fs.symlinkSync(issuePath, symlinkPath);
+
+    const cli = runProcess(process.execPath, [symlinkPath, '--help']);
+    assert.equal(cli.status, 0);
+    assert.match(cli.stdout, /Commands:/);
+
+    const importCode = `await import(${JSON.stringify(pathToFileURL(issuePath).href)})`;
+    const importModule = (args, argvPath) => runProcess(process.execPath, [...args, argvPath]);
+    fs.writeFileSync(unrelatedPath, '');
+    fs.symlinkSync(unrelatedPath, unrelatedSymlinkPath);
+    for (const args of [
+      ['--input-type=module', '-e', importCode],
+      ['--input-type=module', `--eval=${importCode}`],
+      ['--print', `import(${JSON.stringify(pathToFileURL(issuePath).href)})`],
+    ]) {
+      const imported = importModule(args, symlinkPath);
+      assert.equal(imported.status, 0);
+      assert.doesNotMatch(imported.stdout, /Commands:|issue\.mjs: /);
+      assert.equal(imported.stderr, '');
+    }
+    const importedWithUnrelatedArg = importModule(
+      ['--input-type=module', '-e', importCode], unrelatedSymlinkPath,
+    );
+    assert.equal(importedWithUnrelatedArg.status, 0);
+    assert.equal(importedWithUnrelatedArg.stdout, '');
+    assert.equal(importedWithUnrelatedArg.stderr, '');
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('configured GitHub wrapper wins over installed system gh and never falls back on failure', () => {
+  const wrapper = '/configured host/authenticated gh';
+  const selected = resolveGhBin({ FIGHTCARD_GH: wrapper }, () => true);
+  assert.equal(selected, wrapper);
+  const missing = resolveGhBin({ FIGHTCARD_GH: '/no/such/track-work-gh' }, () => true);
+  assert.equal(runProcess(missing, ['--version']).error.code, 'ENOENT');
+  assert.equal(resolveGhBin({}, () => true), '/Library/Application Support/FightCard/bin/gh');
+  assert.equal(resolveGhBin({ FIGHTCARD_GH: '' }, () => false), 'gh');
+  // The generic variable wins over the legacy alias, and needs no FightCard path.
+  assert.equal(resolveGhBin({ TRACK_WORK_GH: '/wrap/gh', FIGHTCARD_GH: '/old/gh' }, () => true), '/wrap/gh');
+  assert.equal(resolveGhBin({ TRACK_WORK_GH: '/wrap/gh' }, () => false), '/wrap/gh');
+});
+
+for (const { name, argv } of malformedFlagCases) {
+  test(`parseArgv: ${name} is a usage error and makes no gh call at all`, async () => {
+    const { deps } = makeDeps();
+    deps.gh = () => { throw new Error('gh must not be called when the command line itself is malformed'); };
+    const code = await run(argv, deps);
+    assert.equal(code, EXIT_CODES.USAGE_ERROR);
+  });
+}
+
+for (const { name, argv } of usageCases) {
+  test(`usage error: ${name} exits 2 with the standard message shape`, async () => {
+    const { deps, stderr } = makeDeps({ gh: routerGh([]) });
+    const code = await run(argv, deps);
+    assert.equal(code, EXIT_CODES.USAGE_ERROR);
+    assert.match(stderr.text(), MSG_SHAPE);
+  });
+}
+
+test('new: inherits parent priority when --priority is omitted', async () => {
+  const { deps, stdout, repoDir } = makeDeps();
+  const bodyFile = join(repoDir, 'task.md');
+  fs.writeFileSync(bodyFile, '## Motivation\nNeed subtask\n## Acceptance criteria\n- [ ] AC1: child done\n## Verification\nrun `test` passes with evidence\n');
+  const parentIssue = {
+    number: 10, title: 'parent', state: 'open', labels: [{ name: 'priority:P0' }, { name: 'type:epic' }],
+    body: '## Motivation\nEpic\n',
+  };
+  deps.gh = routerGh([
+    noDuplicates,
+    zeroBacklog,
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/10`, okJson(parentIssue)],
+  ]);
+  const code = await run(['new', 'task', 'child task', '--parent', '10', '--body-file', bodyFile, '--dry-run', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /Inherited priority:P0 from parent #10/);
+  assert.match(stdout.text(), /--label type:task,priority:P0/);
+});
+
+test('new: advisory lint warns on > 4 ACs and unquantified every/all', async () => {
+  const { deps, stdout, repoDir } = makeDeps();
+  const bodyFile = join(repoDir, 'five-acs.md');
+  fs.writeFileSync(bodyFile, [
+    '## Motivation\nBig task',
+    '## Acceptance criteria',
+    '- [ ] AC1: first',
+    '- [ ] AC2: second',
+    '- [ ] AC3: third',
+    '- [ ] AC4: fourth',
+    '- [ ] AC5: every worker does something',
+    '## Verification\nrun `npm test` with evidence passes\n',
+  ].join('\n'));
+  deps.gh = routerGh([
+    noDuplicates,
+    zeroBacklog,
+  ]);
+  const code = await run(['new', 'task', 'big task', '--body-file', bodyFile, '--dry-run', '--repo', REPO], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /5 acceptance criteria \(> 4\)/);
+  assert.match(stdout.text(), /acceptance criteria mentions "every worker" without a stated count\/denominator/);
+});
+
+test('new: successful create requires one canonical issue URL and reconciles invalid output', async (t) => {
+  const invalidOutputs = [
+    ['empty output', ''],
+    ['multiple URLs', 'https://github.com/acme/widgets/issues/1\nhttps://github.com/acme/widgets/issues/2\n'],
+    ['pull request URL', 'https://github.com/acme/widgets/pull/1\n'],
+    ['foreign repository', 'https://github.com/other/repo/issues/1\n'],
+    ['alternate host', 'https://example.com/acme/widgets/issues/1\n'],
+    ['explicit port', 'https://github.com:443/acme/widgets/issues/1\n'],
+    ['API host', 'https://api.github.com/repos/acme/widgets/issues/1\n'],
+    ['HTTP protocol', 'http://github.com/acme/widgets/issues/1\n'],
+    ['query string', 'https://github.com/acme/widgets/issues/1?x=1\n'],
+    ['fragment', 'https://github.com/acme/widgets/issues/1#details\n'],
+    ['zero issue number', 'https://github.com/acme/widgets/issues/0\n'],
+    ['dot segment changes repository', 'https://github.com/foreign/../acme/widgets/issues/123\n'],
+    ['dot segment changes issue path', 'https://github.com/acme/widgets/./issues/123\n'],
+  ];
+  for (const [name, output] of invalidOutputs) {
+    await t.test(name, async () => {
+      const { deps, repoDir, stdout } = makeDeps({
+        gh: routerGh([
+          noDuplicates,
+          zeroBacklog,
+          [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: output, stderr: '' }],
+        ]),
+      });
+      const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+      const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+      assert.equal(code, EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+      assert.match(stdout.text(), /ambiguous; do not retry/);
+      const reconciliation = stdout.text().match(/Reconciliation key: ([0-9a-f-]{36}) \(retry only with --reconcile-key ([0-9a-f-]{36}); it will search before creating\)/);
+      assert.ok(reconciliation, 'invalid output must retain the reconciliation key');
+      assert.equal(reconciliation[1], reconciliation[2]);
+      assert.doesNotMatch(stdout.text(), /https?:\/\//);
+      assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 1);
+      assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen')).length, 0,
+        'invalid create output must not trigger the post-mutation count audit');
+    });
+  }
+});
+
+test('new: accepts one canonical positive issue URL from a successful create', async () => {
+  const { deps, repoDir, stdout } = makeDeps({
+    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), {
+      status: 0, stdout: 'https://github.com/acme/widgets/issues/42\n', stderr: '',
+    }]]),
+  });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  const code = await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath], deps);
+  assert.equal(code, EXIT_CODES.OK);
+  assert.match(stdout.text(), /^https:\/\/github\.com\/acme\/widgets\/issues\/42$/m);
+});
+
+test('new --dry-run keeps the backlog-line fallback generic when its count fails', async () => {
+  const { deps, repoDir, stdout, stderr } = makeDeps({ gh: routerGh([
+    noDuplicates,
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'),
+      { status: 0, stdout: '{"secret":"SECRET malformed payload', stderr: 'SECRET stderr' }],
+  ]) });
+  const bodyPath = writeFixture(repoDir, 'body.md', GOOD_BUG_BODY);
+  assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', bodyPath, '--dry-run'], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /the backlog line could not be computed/);
+  assert.doesNotMatch(stdout.text(), /malformed-json|SECRET/);
+  assert.doesNotMatch(stderr.text(), /SECRET/);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
+});
+
+test('new verify: names who performs the check when none is given (advisory), and the template carries the heading', async () => {
+  const body = (extra) => `## What to confirm\nThe odds fix holds up.\n\n## Check when\n2026-10-01\n\n## How to check\nOpen the odds page and compare against the book.\n${extra}`;
+  for (const [extra, warned] of [['', true], ['\n## Who checks\n<who performs the check>\n', true], ['\n## Who checks\nthe orchestrator session on duty\n', false]]) {
+    const { deps, repoDir, stdout } = makeDeps({
+      gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
+    });
+    const bodyPath = writeFixture(repoDir, 'body.md', body(extra));
+    assert.equal(await run(['new', 'verify', 'Odds fix holds', '--repo', REPO, '--body-file', bodyPath], deps), EXIT_CODES.OK);
+    assert.equal(/Who checks/.test(stdout.text()), warned, stdout.text());
+  }
+  assert.match(fs.readFileSync(new URL('../templates/verify.md', import.meta.url), 'utf8'), /^## Who checks$/m);
+});
