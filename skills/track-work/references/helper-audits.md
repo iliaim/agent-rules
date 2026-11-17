@@ -130,13 +130,12 @@ message and exits 6 before emitting report JSON; pass `--repo owner/name` to byp
 This result is not a full backlog or closure audit. Plain `report` and mutation commands retain their
 existing synchronous behavior.
 
-Run it when you triage, and read its first line — `new` and `close` print it too. A parent whose
+Run `report` when you triage or need an audited backlog count. A parent whose
 children are all closed is a prompt to check it, not a reason to close it: its own criteria often reach
 beyond the children that were filed, so close it only when those criteria are met.
 
-After a real `new` or `close` mutation the helper prints a backlog line. If the count cannot be read it
-prints a one-line "backlog count unavailable" warning and still exits 0: the mutation applied, so do not
-retry it. `report` keeps the strict audit. Exit 7 is now only `claim`'s unconfirmed ownership: the claim
+`new` and `close` report the outcome of the issue operation. The repository-wide count lives in
+the strict `report` audit. Exit 7 is only `claim`'s unconfirmed ownership: the claim
 was posted but the final read could not confirm it; re-read the issue before any retry. Exit 8
 means the remote mutation outcome is ambiguous or a multi-write close is partially applied; re-read
 and reconcile the issue before any retry. The helper applies the same open-state preflight to every
