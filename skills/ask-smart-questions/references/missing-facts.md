@@ -1,5 +1,9 @@
 # Question: missing fact
 
-Explain the work, why the fact matters, and what remains pending. Ask directly for the exact fact in a usable format, with an example reply if needed. Allow “I don't know” when plausible; plan how to proceed or report the limit. Do not fabricate alternatives or recommend a fact.
+Ask for the fact that determines the next step, in a usable format. Explain why it matters and what remains pending; give an example reply if useful. Invite “I don't know” when plausible and state the safe next step or limit. Do not invent alternatives or recommend a fact.
 
-Ask first for the fact determining others, sufficient for the next step. If the fact owner may not know, explicitly invite them to say so and state what will remain pending or what safe next step follows; do not leave them to guess. Once the fact is known, reassess the actual authorization and controls; promise a later confirmation only when an existing control requires it. A consequential request needs its background and objective; a trivial fact in an immediately clear exchange may need one sentence, without fixed labels.
+After the answer, reassess authorization and controls; promise a later confirmation only if an existing control requires it.
+
+Address the fact source directly. If another role must answer, name that role and give a relay route only when known. Ask for the value without implying it is already known. Name the affected object as well as its ID when the ID alone is unclear—for example, ask which warehouse should receive the replacement shipment for order 8104, not which warehouse is “active.”
+
+For a standalone or asynchronous ask, explain unfamiliar service names and the relevant prior event in plain language. Distinguish the requested fact from the later check it enables; do not imply that the answer completes more work than it does.
