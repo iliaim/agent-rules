@@ -948,12 +948,17 @@ function resolveTextInput(textVal, fileVal, deps, label = 'text') {
 
 // Advice only: whatever this search does, filing continues with the same exit code, and nothing it finds is
 // written into the issue (the `Possible duplicates:` line that `report` reads stays the title search's).
+// The one search that waits on GitHub for advice only: it gets a time limit so it can never hold a filing back.
+const SEARCH_WORDS_TIMEOUT_MS = 15000;
+
 function printSearchWordMatches(deps, repo, terms, alreadyListed) {
   const args = ['api', '-X', 'GET', 'search/issues', '-f', `q=${searchWordsQuery(repo, terms)}`, '-f', 'per_page=10'];
   let raw;
-  try { raw = deps.gh(args); } catch { raw = null; }
+  try { raw = deps.gh(args, { timeoutMs: SEARCH_WORDS_TIMEOUT_MS }); } catch { raw = null; }
   if (!processSucceeded(raw)) {
-    print(deps.stdout, msg('the Search words search failed', 'it only advises, so filing continues without it',
+    const timedOut = raw?.error?.code === 'ETIMEDOUT';
+    print(deps.stdout, msg(timedOut ? `the Search words search did not return within ${SEARCH_WORDS_TIMEOUT_MS / 1000} seconds` : 'the Search words search failed',
+      'it only advises, so filing continues without it',
       'run `gh issue list --state all --search "<search words>"` manually if related issues matter here'));
     return;
   }
@@ -966,9 +971,15 @@ function printSearchWordMatches(deps, repo, terms, alreadyListed) {
   }
   const listed = new Set(alreadyListed.map((d) => d.number));
   const matches = parsed.value.items.filter((item) => !listed.has(item.number));
-  if (!matches.length) return;
-  print(deps.stdout, 'Related issues for your Search words (open and closed, advice only; open one whose title does not settle it, the answer may sit in its comments):');
-  for (const item of matches) print(deps.stdout, `  #${item.number} [${item.state}] ${item.title}`);
+  if (matches.length) {
+    print(deps.stdout, 'Related issues for your Search words (open and closed, advice only; open one whose title does not settle it, the answer may sit in its comments):');
+    for (const item of matches) print(deps.stdout, `  #${item.number} [${item.state}] ${item.title}`);
+  }
+  // GitHub marks a partial answer with incomplete_results: true; a missing flag is not trusted as complete either.
+  if (parsed.value.incomplete_results !== false) {
+    print(deps.stdout, msg('the Search words search was incomplete', 'GitHub did not finish it, so more related issues may exist',
+      'filing continues; search by hand if related issues matter here'));
+  }
 }
 
 function cmdNew(args, flags, deps) {

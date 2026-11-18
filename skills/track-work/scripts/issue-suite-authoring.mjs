@@ -1012,3 +1012,45 @@ test('new decide: a Search words search that throws never stops filing, includin
     assert.match(h.stdout.text(), /the Search words search failed/);
   }
 });
+
+// --- iliaim/agent-rules#89: an incomplete or slow Search words search is reported in one line and never delays filing ---
+
+test('new decide: an incomplete Search words result still lists its matches and says, in one line, that it was incomplete', async () => {
+  const items = [related(12, 'closed', 'Decide: provider budget')];
+  for (const wordsSearch of [okJson({ incomplete_results: true, items }), { status: 0, stdout: JSON.stringify({ items }), stderr: '' }]) {
+    const h = decideHarness({ wordsSearch });
+    assert.equal(await h.fileDecide('Search words: budget\n'), EXIT_CODES.OK, h.stderr.text());
+    assert.equal(h.created.length, 1);
+    assert.match(h.stdout.text(), /#12 \[closed\] Decide: provider budget/);
+    assert.equal(h.stdout.text().split('\n').filter((line) => /search was incomplete/.test(line)).length, 1, h.stdout.text());
+  }
+  const complete = decideHarness({ wordsSearch: okJson({ incomplete_results: false, items }) });
+  assert.equal(await complete.fileDecide('Search words: budget\n'), EXIT_CODES.OK);
+  assert.doesNotMatch(complete.stdout.text(), /incomplete/);
+});
+
+test('runProcess stops a process that outlives its time limit, and leaves one without a limit alone', () => {
+  const started = Date.now();
+  const slow = runProcess(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'], { timeoutMs: 300 });
+  assert.ok(Date.now() - started < 2000, `took ${Date.now() - started} ms`);
+  assert.equal(slow.error?.code, 'ETIMEDOUT');
+  const quick = runProcess(process.execPath, ['-e', 'process.stdout.write("ok")']);
+  assert.equal(quick.status, 0);
+  assert.equal(quick.stdout, 'ok');
+});
+
+test('new decide: a Search words search that times out says so in one line and the filing goes ahead; only that call has a limit', async () => {
+  const timedOut = { status: null, signal: 'SIGKILL', error: { code: 'ETIMEDOUT' }, stdout: '', stderr: '' };
+  const h = decideHarness({ wordsSearch: timedOut });
+  const seen = [];
+  const inner = h.deps.gh;
+  h.deps.gh = (args, opts) => { seen.push([args, opts]); return inner(args, opts); };
+  h.deps.gh.calls = inner.calls;
+  assert.equal(await h.fileDecide('Search words: budget\n'), EXIT_CODES.OK, h.stderr.text());
+  assert.equal(h.created.length, 1);
+  assert.equal(h.stdout.text().split('\n').filter((line) => /did not return within 15 seconds/.test(line)).length, 1, h.stdout.text());
+  const limited = seen.filter(([, opts]) => opts?.timeoutMs !== undefined);
+  assert.equal(limited.length, 1, 'only the Search words search carries a time limit');
+  assert.equal(limited[0][1].timeoutMs, 15000);
+  assert.ok(isWordsSearch(limited[0][0]));
+});
