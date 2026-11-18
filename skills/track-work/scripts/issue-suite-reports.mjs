@@ -1270,6 +1270,7 @@ test('report: retains unfinished wording beside evidence pointers', async t => {
     ['Observed HTTP 200 (https://example.com/check)—unverified on production', true],
     ['Observed HTTP 200 [preview proof]( https://example.com/check)—unverified on production', true],
     ['Observed HTTP 200 <https://example.com/check\\>—unverified on production', true],
+    ['Observed HTTP 200 (<https://example.com/check\\>—unverified;latency>2s)', true],
     ['Observed HTTP 200 (<https://example.com/check\\> — production unverified, latency > 2 s)', true],
     ['Observed HTTP 200 [preview proof](<https://example.com/check — production unverified, latency > 2 s)', true],
     ['Observed HTTP 200 preview proof](<https://example.com/check — production unverified>)', true],

@@ -24,9 +24,15 @@ const EVIDENCE_PLACEHOLDER_WORDS = new Set(['tbd', 'todo', 'unknown', 'placehold
 // unmatched closing parenthesis of a delimited destination ends the URL, even without a space.
 function withoutEvidenceUrls(text) {
   return String(text).replace(/<https?:\/\/(?:\\[<>\\]|[^\s<>\\])+>|https?:\/\/[^\s<>]+/gi, (token, start, source) => {
-    if (token[0] === '<') return ' ';
     let opening = start - 1;
     while (opening >= 0 && /\s/.test(source[opening])) opening -= 1;
+    if (token[0] === '<') {
+      // Inline Markdown destinations allow escaped brackets. Ordinary autolinks end at the
+      // first bracket, even after a backslash.
+      const wrappedDestination = source.slice(opening - 1, opening + 1) === ']('
+        && /^\s*\)/.test(source.slice(start + token.length));
+      return wrappedDestination ? ' ' : ` ${token.slice(token.indexOf('>') + 1)}`;
+    }
     let end = token.length;
     if (source[opening] === '(') {
       let depth = 0;

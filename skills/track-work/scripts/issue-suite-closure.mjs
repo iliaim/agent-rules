@@ -627,6 +627,7 @@ test('close --done --success: keeps unfinished results visible beside proof link
     ['Observed HTTP 200 (https://x/check)—unverified on production', EXIT_CODES.INCOMPLETE],
     ['Observed HTTP 200 [preview proof]( https://x/check)—unverified on production', EXIT_CODES.INCOMPLETE],
     ['Observed HTTP 200 <https://x/check\\>—unverified on production', EXIT_CODES.INCOMPLETE],
+    ['Observed HTTP 200 (<https://x/check\\>—unverified;latency>2s)', EXIT_CODES.INCOMPLETE],
     ['Observed HTTP 200 (<https://x/check\\> — production unverified, latency > 2 s)', EXIT_CODES.INCOMPLETE],
     ['Observed HTTP 200 [preview proof](<https://x/check — production unverified, latency > 2 s)', EXIT_CODES.INCOMPLETE],
     ['Observed HTTP 200 preview proof](<https://x/check — production unverified>)', EXIT_CODES.INCOMPLETE],
