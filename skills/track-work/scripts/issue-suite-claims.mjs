@@ -1052,10 +1052,10 @@ test('a same-session label on a different checkout gives a verified-handoff rout
     assert.ok(!stderr.text().includes(token));
     if (session === 'session-a') {
       assert.match(stderr.text(), /same session label/i);
-      assert.match(stderr.text(), /lease 5 --json/);
+      assert.ok(stderr.text().includes(`lease 5 --json --repo ${REPO}`));
       assert.match(stderr.text(), /confirm.*holder/i);
       assert.match(stderr.text(), /original checkout/);
-      assert.match(stderr.text(), /claim 5/);
+      assert.ok(stderr.text().includes(`claim 5 --repo ${REPO}`));
     } else {
       assert.doesNotMatch(stderr.text(), /same session label/i);
       assert.match(stderr.text(), /was already claimed by feature-a/);

@@ -71,25 +71,15 @@
   A parked or handed-off execution claim does not silently transfer or clear this owner, or erase
   unchecked criteria and existing evidence. Delivery ownership is accountability, not exclusive permission
   to finish a validated PR or verified issue through `deliver-change`.
-- **Resumed claims after a worktree change:** the helper's default claim identity records the branch,
-  checkout name and checkout-path hash. `claim --as` replaces that identity with the supplied label, used exactly as given so
-  `log`, handoff and `eligible` match from any checkout. The label does not prove a session or checkout, and like
-  every claim it is never taken over on age: it moves only by a handoff. A handoff releases only its matching active claim
-  token, and unrelated comments do not renew activity. Before handing off, inspect the active claim (`lease N --json`) and
-  have the evidence that the session recorded on the claim has ended ([Helper audits: claims](helper-audits.md#claims));
-  the checkout in the default identity alone does not show it. If a claim records no session or its session
-  cannot be identified, do not infer ownership from a matching session label: the claim stays held until its
-  holder hands off. If exit 4 reports a matching session label, run `lease N --json`, confirm the holder
-  independently, then use the existing handoff from the original checkout before claiming here.
-  A new session starts a new worktree and takes the work over through the issue, after a
-  handoff. It does not resume another provider's `codex:` or `claude:` marker.
-  Once the old session is shown to have ended, log the evidence `handoff` (with `--claim-token`) with what
-  stopped, current state, next action and uncommitted-change status; the helper attaches the current token for its owner and
-  confirms the comment and release with a post-write read. A successful handoff proves the old
-  token is released; it does not prove a next claimant has claimed the issue. Check `lease N --json`
-  for current state, then claim from the registered current checkout using the
-  default identity so the new checkout is recorded. Do not invent a different label or treat a shared
-  task/session identifier as proof of claim ownership.
+- **Resumed claims after a worktree change:** the default identity records the branch, checkout name
+  and checkout-path hash. An explicit `--as` label replaces that identity and must match exactly.
+  A label match helps locate the held claim. Confirm the holder using independent session and checkout
+  evidence. If the holder wants to move work, inspect `lease N --json`, then use `log N handoff` from
+  the original checkout under its confirmed identity. Record what stopped, the next action and any
+  uncommitted changes. A third party needs evidence that the recorded session ended and the exact
+  `--claim-token` ([Helper audits: claims](helper-audits.md#claims)).
+  After a verified release, run `claim N` from the current checkout with its real identity.
+  A new session uses its own worktree and provider identity.
 - Milestone logs from the current claimant automatically carry its active token and identity. A
   foreign worker may record a separate finding/decision but that comment does not renew the lease;
   automation may pass `--claim-token` explicitly when needed.
