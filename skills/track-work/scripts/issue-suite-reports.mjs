@@ -1254,6 +1254,8 @@ test('report: verified prose supplies the result and the pointer supplies its ev
     ['Observed HTTP 200 [preview proof](https://example.com/check)—unverified on production', true],
     ['Observed HTTP 200 <https://example.com/check>—unverified on production', true],
     ['Observed HTTP 200 (https://example.com/check)—unverified on production', true],
+    ['Observed HTTP 200 [preview proof]( https://example.com/check)—unverified on production', true],
+    ['Checked HTTP response [proof](https://example.com/check)/[build](https://example.com/passed)', true],
     ['Observed HTTP 200 [preview proof](https://example.com/check/(route(version)))—unverified on production', true],
     ['Verified production route [proof](https://example.com/build/(failure(route)))', false],
   ]) await t.test(success, async () => {

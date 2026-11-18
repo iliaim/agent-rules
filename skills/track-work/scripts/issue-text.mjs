@@ -20,23 +20,35 @@ const EVIDENCE_SIGNAL_WORDS = new Set([
 ]);
 const EVIDENCE_PLACEHOLDER_WORDS = new Set(['tbd', 'todo', 'unknown', 'placeholder', 'pending', 'n/a', 'na']);
 
-function withoutEvidenceUrls(text) {
-  return String(text)
-    .replace(/<https?:\/\/[^<>\s]+>/gi, ' ')
-    .replace(/https?:\/\/\S+/gi, (url, offset, source) => {
-      if (source[offset - 1] !== '(') return ' ';
-      // Preserve prose after a Markdown destination, including when its URL has parentheses.
-      let depth = 0;
-      for (let i = 0; i < url.length; i++) {
-        if (url[i] === '\\') i++;
-        else if (url[i] === '(') depth++;
-        else if (url[i] === ')') {
-          if (depth === 0) return ` ${url.slice(i + 1)}`;
+function withoutEvidenceUrls(value) {
+  const text = String(value);
+  const urlStart = /<?https?:\/\//gi;
+  const parts = [];
+  let cursor = 0;
+  for (let match; (match = urlStart.exec(text));) {
+    const before = text.slice(cursor, match.index);
+    parts.push(before, ' ');
+    const angle = match[0].startsWith('<');
+    const parenthesized = !angle && before.trimEnd().endsWith('(');
+    let depth = 0;
+    let end = urlStart.lastIndex;
+    // Resume scanning at the closing delimiter so adjacent links are handled separately.
+    while (end < text.length && !/\s/.test(text[end])) {
+      const char = text[end++];
+      if (angle && char === '>') break;
+      if (parenthesized) {
+        if (char === '\\' && ['(', ')', '\\'].includes(text[end])) end++;
+        else if (char === '(') depth++;
+        else if (char === ')') {
+          if (depth === 0) break;
           depth--;
         }
       }
-      return ' ';
-    });
+    }
+    cursor = end;
+    urlStart.lastIndex = end;
+  }
+  return parts.join('') + text.slice(cursor);
 }
 
 function evidenceContextWords(line) {
