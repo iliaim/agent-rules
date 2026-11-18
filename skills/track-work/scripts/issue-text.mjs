@@ -13,7 +13,7 @@ const EVIDENCE_STOPWORDS = new Set([
 ]);
 const EVIDENCE_SIGNAL_WORDS = new Set([
   'pass', 'passed', 'passes', 'fail', 'failed', 'fails', 'check', 'checked', 'checks',
-  'observe', 'observed', 'confirm', 'confirmed', 'reproduce', 'reproduced', 'render',
+  'observe', 'observed', 'verified', 'confirm', 'confirmed', 'reproduce', 'reproduced', 'render',
   'renders', 'rendered', 'load', 'loads', 'loaded', 'show', 'shows', 'showed', 'return',
   'returns', 'returned', 'match', 'matches', 'matched', 'run', 'ran', 'measure', 'measured',
   'find', 'found', 'missing', 'blocked', 'inconclusive',
@@ -99,7 +99,7 @@ export function hasUnsupportedResultModality(text) {
 }
 
 export function positiveSuccessProblem(text) {
-  const value = String(text);
+  const value = String(text).replace(/https?:\/\/\S+/gi, ' ');
   const modality = unsupportedResultModalityMatch(value);
   if (modality) return `conditional or future wording matched "${modality[0]}"`;
   // These zero counts describe an empty planner result, and a zero count of observed
