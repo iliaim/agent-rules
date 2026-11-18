@@ -30,14 +30,23 @@ function withoutEvidenceUrls(text) {
     if (source[opening] === '(') {
       let depth = 0;
       for (let index = 0; index < token.length; index += 1) {
-        if (token[index] === '(') depth += 1;
-        if (token[index] === ')' && depth-- === 0) {
-          end = index;
-          break;
+        const char = token[index];
+        if (char === '\\' && ['\\', '(', ')'].includes(token[index + 1])) {
+          index += 1;
+        } else if (char === '(') {
+          depth += 1;
+        } else if (char === ')') {
+          if (depth === 0) {
+            end = index;
+            break;
+          }
+          depth -= 1;
         }
       }
     }
-    return isHttpUrl(token.slice(0, end)) ? ` ${token.slice(end)}` : token;
+    // A malformed URL may not supply an outcome word either. Pointer admission checks the
+    // original record independently.
+    return ` ${token.slice(end)}`;
   });
 }
 
@@ -132,7 +141,9 @@ export function positiveSuccessProblem(text) {
     .replace(/\bfailure\s+records?\b/gi, '')
     // Explicit absence of errors is a positive observation; other negative and zero states stay disqualifying.
     .replace(/\b(?:zero|no|without)\s+errors\b/gi, 'clean outcome');
-  const negative = /\b(?:no|not|never|without|pending|tbd|todo|unknown|unverified|unconfirmed|unchecked|unvalidated|skipped|omitted|impossible|unattainable|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|blocked|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.exec(withoutObservedCounts);
+  const unperformedCheck = /\b(?:tests?|checks?|probes?|assertions?|verification|validation|audits?|readbacks?)\s+(?:(?:was|were|is|are|(?:has|have) been)\s+)?(?:skipped|omitted)\b/i.exec(withoutObservedCounts);
+  if (unperformedCheck) return `negative or unfinished wording matched "${unperformedCheck[0]}"`;
+  const negative = /\b(?:no|not|never|without|pending|tbd|todo|unknown|unverified|unconfirmed|unchecked|unvalidated|impossible|unattainable|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|blocked|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.exec(withoutObservedCounts);
   if (negative) return `negative or unfinished wording matched "${negative[0]}"`;
   return /\b(?:pass(?:ed|es)?|success(?:ful(?:ly)?)?|succeed(?:ed|s)?|verified|observed|rendered|matched|confirmed|shows?|returns?)\b/i.test(value) ? null : 'no explicit positive result word; state passed, observed or confirmed';
 }
