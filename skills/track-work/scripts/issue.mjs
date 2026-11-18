@@ -1446,11 +1446,16 @@ function cmdClaim(args, flags, deps) {
       print(deps.stdout, `#${n} is already claimed by you — carrying on.`);
       return EXIT_CODES.OK;
     }
+    // A label match helps find the holder. Authority still comes from evaluateClaimAvailability.
+    const sameSessionLabel = claimFields.session && claimFields.session === active.fields.session;
+    const next = sameSessionLabel
+      ? `the claim records the same session label: inspect lease ${n} --json and confirm you are the holder with independent checkout evidence. Use the documented handoff from the original checkout, then run claim ${n} here`
+      : `pick another issue, ask the claimant to hand off, or ${claimReleaseRoute(n, active.identity)}`;
     // Held at any age: quiet comments, no commits, a missing branch or a failed lookup say nothing about the session.
     print(deps.stderr, msg(
       `#${n} was already claimed by ${active.identity} at ${active.earliest.created_at} (last claim activity ${new Date(active.lastActivityAt).toISOString()})`,
       'two agents working the same issue waste effort and can conflict, and a quiet claim may belong to a session that is still working',
-      `pick another issue, ask the claimant to hand off, or ${claimReleaseRoute(n, active.identity)}`
+      next
     ));
     return EXIT_CODES.CLAIM_LOST;
   }

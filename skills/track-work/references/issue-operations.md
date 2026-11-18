@@ -79,7 +79,9 @@
   have the evidence that the session recorded on the claim has ended ([Helper audits: claims](helper-audits.md#claims));
   the checkout in the default identity alone does not show it. If a claim records no session or its session
   cannot be identified, do not infer ownership from a matching session label: the claim stays held until its
-  holder hands off. A new session starts a new worktree and takes the work over through the issue, after a
+  holder hands off. If exit 4 reports a matching session label, run `lease N --json`, confirm the holder
+  independently, then use the existing handoff from the original checkout before claiming here.
+  A new session starts a new worktree and takes the work over through the issue, after a
   handoff. It does not resume another provider's `codex:` or `claude:` marker.
   Once the old session is shown to have ended, log the evidence `handoff` (with `--claim-token`) with what
   stopped, current state, next action and uncommitted-change status; the helper attaches the current token for its owner and
