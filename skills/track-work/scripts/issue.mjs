@@ -69,6 +69,8 @@ import {
 } from './issue-text.mjs';
 import {
   duplicateQuery,
+  parseSearchWords,
+  searchWordsQuery,
   issueSearchArgs,
   quietClaimSearchArgs,
   readClosedPopulation,
@@ -944,6 +946,31 @@ function resolveTextInput(textVal, fileVal, deps, label = 'text') {
 
 // --- Commands ---
 
+// Advice only: whatever this search does, filing continues with the same exit code, and nothing it finds is
+// written into the issue (the `Possible duplicates:` line that `report` reads stays the title search's).
+function printSearchWordMatches(deps, repo, terms, alreadyListed) {
+  const args = ['api', '-X', 'GET', 'search/issues', '-f', `q=${searchWordsQuery(repo, terms)}`, '-f', 'per_page=10'];
+  let raw;
+  try { raw = deps.gh(args); } catch { raw = null; }
+  if (!processSucceeded(raw)) {
+    print(deps.stdout, msg('the Search words search failed', 'it only advises, so filing continues without it',
+      'run `gh issue list --state all --search "<search words>"` manually if related issues matter here'));
+    return;
+  }
+  const parsed = readObject(raw, 'search words search', (value) => isRecord(value)
+    && Array.isArray(value.items) && value.items.every((item) => isDuplicateSearch(item)
+      && hasCanonicalIssueIdentity(item, repo, item.number)));
+  if (!parsed.ok) {
+    print(deps.stdout, msg('the Search words search returned incomplete data', parsed.reason, 'filing continues; search by hand if related issues matter here'));
+    return;
+  }
+  const listed = new Set(alreadyListed.map((d) => d.number));
+  const matches = parsed.value.items.filter((item) => !listed.has(item.number));
+  if (!matches.length) return;
+  print(deps.stdout, 'Related issues for your Search words (open and closed, advice only; open one whose title does not settle it, the answer may sit in its comments):');
+  for (const item of matches) print(deps.stdout, `  #${item.number} [${item.state}] ${item.title}`);
+}
+
 function cmdNew(args, flags, deps) {
   const [kind, title] = args;
   if (!kind || !KINDS[kind]) {
@@ -1086,6 +1113,9 @@ function cmdNew(args, flags, deps) {
   const gaps = lintBody(kind, required, bodyText, flags);
   const gapsReport = formatGapsReport(flags['body-file'], gaps);
     if (gapsReport) print(deps.stdout, gapsReport);
+
+  const searchTerms = parseSearchWords(bodyText);
+  if (searchTerms.length) printSearchWordMatches(deps, repo, searchTerms, duplicates);
 
   let finalBody = bodyText;
   if (duplicates.length) {

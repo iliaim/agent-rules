@@ -8,6 +8,7 @@ required: ["Background", "Decision", "Options"]
 
 ## Background
 <what was found and why this decision exists>
+Search words: <keywords and synonyms a later reader would search for, comma-separated; `new` also searches issue titles, bodies and comments for them>
 
 ## Objective
 <what a good choice must achieve>

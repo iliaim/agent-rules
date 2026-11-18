@@ -20,6 +20,23 @@ export function duplicateQuery(repo, title) {
   return `repo:${repo} is:issue in:title ${words.length ? words.join(' ') : title}`;
 }
 
+// A body's `Search words:` line (comma-separated words or phrases, synonyms welcome) feeds one extra advisory
+// search over titles, bodies and comments, open and closed. Every term is searched as a quoted literal, so a word
+// cannot add a qualifier or an operator (`repo:x`, `OR`, a leading `-`). Template placeholders (`<...>`, even a
+// part-edited one) are removed first; an empty or placeholder-only line means no search.
+export function parseSearchWords(body) {
+  const line = String(body ?? '').match(/^Search words:[ \t]*(.*)$/m)?.[1] ?? '';
+  return line.replace(/<[^>]*>/g, ' ').split(/[,;]/)
+    .filter((term) => !/[<>]/.test(term))
+    .map((term) => term.replace(/[:"`]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60))
+    .filter(Boolean)
+    .slice(0, 5);
+}
+
+export function searchWordsQuery(repo, terms) {
+  return `repo:${repo} is:issue ${terms.map((term) => `"${term}"`).join(' OR ')}`;
+}
+
 export function issueSearchArgs(repo, state, since = null) {
   const filters = [`repo:${repo}`, 'is:issue', `state:${state}`];
   if (since) filters.push(`closed:>=${since.slice(0, 10)}`);
