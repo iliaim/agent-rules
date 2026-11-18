@@ -1447,16 +1447,15 @@ function cmdClaim(args, flags, deps) {
       return EXIT_CODES.OK;
     }
     // A label match helps find the holder. Authority still comes from evaluateClaimAvailability.
-    const sameSessionLabel = claimFields.session && claimFields.session === active.fields.session;
-    const target = `--repo ${shQuote(repo)}`;
-    const next = sameSessionLabel
-      ? `the claim records the same session label. Run \`lease ${n} --json ${target}\` and confirm you are the holder with independent checkout evidence. Use the documented handoff from the original checkout, then run \`claim ${n} ${target}\` here`
-      : `pick another issue, ask the claimant to hand off, or ${claimReleaseRoute(n, active.identity)}`;
+    if (claimFields.session && claimFields.session === active.fields.session) {
+      const target = `--repo ${shQuote(repo)}`;
+      print(deps.stderr, `The claim records the same session label. Inspect lease ${n} --json ${target}. If independent checkout evidence confirms you are the holder, use the documented handoff from the original checkout, then run claim ${n} ${target} here.`);
+    }
     // Held at any age: quiet comments, no commits, a missing branch or a failed lookup say nothing about the session.
     print(deps.stderr, msg(
       `#${n} was already claimed by ${active.identity} at ${active.earliest.created_at} (last claim activity ${new Date(active.lastActivityAt).toISOString()})`,
       'two agents working the same issue waste effort and can conflict, and a quiet claim may belong to a session that is still working',
-      next
+      `pick another issue, ask the claimant to hand off, or ${claimReleaseRoute(n, active.identity)}`
     ));
     return EXIT_CODES.CLAIM_LOST;
   }
