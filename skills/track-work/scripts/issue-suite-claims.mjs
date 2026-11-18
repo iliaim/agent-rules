@@ -1040,6 +1040,32 @@ test('claim fields never feed an ownership decision', async () => {
   assert.equal(JSON.parse(elig.stdout.text()).claimStatus, 'already-owned');
 });
 
+test('a same-session label on a different checkout gives a verified-handoff route without granting the claim', async () => {
+  const token = '22222222-2222-4222-8222-222222222222';
+  const comment = { body: `Log · claimed: feature-a · original-checkout\nClaim token: ${token}\nClaim session: session-a`,
+    created_at: '2026-09-25T11:30:00Z' };
+  for (const session of ['session-a', 'session-b', null]) {
+    const { deps, stderr } = claimDeps({ comments: [comment] });
+    deps.env = session ? { TRACK_WORK_SESSION: session } : {};
+    assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'feature-b · second-checkout'], deps), EXIT_CODES.CLAIM_LOST);
+    assert.ok(!deps.gh.calls.some(args => isCmd(args, 'issue', 'comment')));
+    assert.ok(!stderr.text().includes(token));
+    if (session === 'session-a') {
+      assert.match(stderr.text(), /same session label/i);
+      assert.ok(stderr.text().includes(`lease 5 --json --repo ${REPO}`));
+      assert.match(stderr.text(), /confirm.*holder/i);
+      assert.match(stderr.text(), /ask the claimant to hand off/);
+      assert.match(stderr.text(), /the claimant's session has ended/);
+      assert.match(stderr.text(), /original checkout/);
+      assert.match(stderr.text(), /inspected --claim-token/);
+      assert.ok(stderr.text().includes(`claim 5 --repo ${REPO}`));
+    } else {
+      assert.doesNotMatch(stderr.text(), /same session label/i);
+      assert.match(stderr.text(), /was already claimed by feature-a/);
+    }
+  }
+});
+
 test('claim fields: length limit and blank values', async () => {
   const run1 = async (value) => {
     const { deps } = claimDeps({ comments: [] });

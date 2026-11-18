@@ -1446,6 +1446,11 @@ function cmdClaim(args, flags, deps) {
       print(deps.stdout, `#${n} is already claimed by you — carrying on.`);
       return EXIT_CODES.OK;
     }
+    // A label match helps find the holder. Authority still comes from evaluateClaimAvailability.
+    if (claimFields.session && claimFields.session === active.fields.session) {
+      const target = `--repo ${shQuote(repo)}`;
+      print(deps.stderr, `The claim records the same session label. Inspect lease ${n} --json ${target}. If independent checkout evidence confirms you are the holder, hand off from the original checkout with the inspected --claim-token, then run claim ${n} ${target} here.`);
+    }
     // Held at any age: quiet comments, no commits, a missing branch or a failed lookup say nothing about the session.
     print(deps.stderr, msg(
       `#${n} was already claimed by ${active.identity} at ${active.earliest.created_at} (last claim activity ${new Date(active.lastActivityAt).toISOString()})`,
