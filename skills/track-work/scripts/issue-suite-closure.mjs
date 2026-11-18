@@ -607,6 +607,10 @@ test('close --done --success: appends a Success check line and never prints "see
 test('close --done --success: keeps unfinished results visible beside proof links', async t => {
   for (const [success, expected] of [
     ['Verified production test was skipped https://x/check', EXIT_CODES.INCOMPLETE],
+    ['Checked canary smoke timing https://x/passed', EXIT_CODES.INCOMPLETE],
+    ['The canary smoke check passed https://x/failure', EXIT_CODES.OK],
+    ['Verified the production smoke result https://x/when', EXIT_CODES.OK],
+    ['Confirmed the production probe was omitted https://x/check', EXIT_CODES.INCOMPLETE],
     ['Observed the canonical route response HTTP 200 https://x/build/run', EXIT_CODES.OK],
     ['Checked endpoint response https://x/checks/run', EXIT_CODES.INCOMPLETE],
     ['Observed HTTP 200 [preview proof](https://x/check)—unverified on production', EXIT_CODES.INCOMPLETE],

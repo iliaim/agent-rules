@@ -1251,6 +1251,10 @@ test('report: retains unfinished wording beside evidence pointers', async t => {
   for (const [success, missing] of [
     ['Observed production page response https://example.com/build/run', false],
     ['Verified production test was skipped https://example.com/check', true],
+    ['Checked canary smoke timing https://example.com/passed', true],
+    ['The canary smoke check passed https://example.com/failure', false],
+    ['Verified the production smoke result https://example.com/when', false],
+    ['Confirmed the production probe was omitted https://example.com/check', true],
     ['Checked production page response https://example.com/build/run', true],
     ['Observed HTTP 200 [preview proof](https://example.com/check)—unverified on production', true],
     ['Observed HTTP 200 <https://example.com/check>—unverified on production', true],

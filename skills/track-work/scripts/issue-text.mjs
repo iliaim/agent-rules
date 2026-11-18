@@ -13,17 +13,37 @@ const EVIDENCE_STOPWORDS = new Set([
 ]);
 const EVIDENCE_SIGNAL_WORDS = new Set([
   'pass', 'passed', 'passes', 'fail', 'failed', 'fails', 'check', 'checked', 'checks',
-  'observe', 'observed', 'confirm', 'confirmed', 'reproduce', 'reproduced', 'render',
+  'observe', 'observed', 'confirm', 'confirmed', 'verified', 'reproduce', 'reproduced', 'render',
   'renders', 'rendered', 'load', 'loads', 'loaded', 'show', 'shows', 'showed', 'return',
   'returns', 'returned', 'match', 'matches', 'matched', 'run', 'ran', 'measure', 'measured',
   'find', 'found', 'missing', 'blocked', 'inconclusive',
 ]);
 const EVIDENCE_PLACEHOLDER_WORDS = new Set(['tbd', 'todo', 'unknown', 'placeholder', 'pending', 'n/a', 'na']);
 
+// Classify outcome prose independently of its evidence pointers. An angle bracket or the
+// unmatched closing parenthesis of a delimited destination ends the URL, even without a space.
+function withoutEvidenceUrls(text) {
+  return String(text).replace(/https?:\/\/[^\s<>]+/gi, (token, start, source) => {
+    let opening = start - 1;
+    while (opening >= 0 && /\s/.test(source[opening])) opening -= 1;
+    let end = token.length;
+    if (source[opening] === '(') {
+      let depth = 0;
+      for (let index = 0; index < token.length; index += 1) {
+        if (token[index] === '(') depth += 1;
+        if (token[index] === ')' && depth-- === 0) {
+          end = index;
+          break;
+        }
+      }
+    }
+    return isHttpUrl(token.slice(0, end)) ? ` ${token.slice(end)}` : token;
+  });
+}
+
 function evidenceContextWords(line) {
-  return String(line)
+  return withoutEvidenceUrls(line)
     .replace(/^.*?AC\d+\s*✔/i, ' ')
-    .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/[^A-Za-z0-9_-]+/g, ' ')
     .trim()
     .split(/\s+/)
@@ -99,7 +119,7 @@ export function hasUnsupportedResultModality(text) {
 }
 
 export function positiveSuccessProblem(text) {
-  const value = String(text);
+  const value = withoutEvidenceUrls(text);
   const modality = unsupportedResultModalityMatch(value);
   if (modality) return `conditional or future wording matched "${modality[0]}"`;
   // These zero counts describe an empty planner result, and a zero count of observed
@@ -112,7 +132,7 @@ export function positiveSuccessProblem(text) {
     .replace(/\bfailure\s+records?\b/gi, '')
     // Explicit absence of errors is a positive observation; other negative and zero states stay disqualifying.
     .replace(/\b(?:zero|no|without)\s+errors\b/gi, 'clean outcome');
-  const negative = /\b(?:no|not|never|without|pending|tbd|todo|unknown|unverified|unconfirmed|unchecked|unvalidated|impossible|unattainable|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|blocked|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.exec(withoutObservedCounts);
+  const negative = /\b(?:no|not|never|without|pending|tbd|todo|unknown|unverified|unconfirmed|unchecked|unvalidated|skipped|omitted|impossible|unattainable|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|blocked|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.exec(withoutObservedCounts);
   if (negative) return `negative or unfinished wording matched "${negative[0]}"`;
   return /\b(?:pass(?:ed|es)?|success(?:ful(?:ly)?)?|succeed(?:ed|s)?|verified|observed|rendered|matched|confirmed|shows?|returns?)\b/i.test(value) ? null : 'no explicit positive result word; state passed, observed or confirmed';
 }
