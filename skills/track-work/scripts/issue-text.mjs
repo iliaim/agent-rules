@@ -20,79 +20,10 @@ const EVIDENCE_SIGNAL_WORDS = new Set([
 ]);
 const EVIDENCE_PLACEHOLDER_WORDS = new Set(['tbd', 'todo', 'unknown', 'placeholder', 'pending', 'n/a', 'na']);
 
-function escapedAt(text, index) {
-  let escapes = 0;
-  while (text[--index] === '\\') escapes++;
-  return escapes % 2 !== 0;
-}
-
-function hasMarkdownLinkLabel(lead) {
-  const labelEnd = lead.length - 2;
-  if (!lead.endsWith('](') || escapedAt(lead, labelEnd)) return false;
-  let depth = 0;
-  for (let i = labelEnd - 1; i >= 0; i--) {
-    const char = lead[i];
-    if (char !== '[' && char !== ']') continue;
-    if (escapedAt(lead, i)) continue;
-    if (char === ']') depth++;
-    else if (depth === 0) return true;
-    else depth--;
-  }
-  return false;
-}
-
-function markdownAngleEnd(text, start) {
-  for (let i = start; i < text.length; i++) {
-    const char = text[i];
-    if (char === '\\' && ['<', '>', '\\'].includes(text[i + 1])) i++;
-    else if (char === '>') {
-      // A prospective destination must actually close the Markdown link. Otherwise a
-      // later bracket may belong to the surrounding observation prose.
-      const closing = /^(?:[ \t]+(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'(?:\\[^\r\n]|[^'\\\r\n])*'|\((?:\\[^\r\n]|[^()\\\r\n])*\)))?[ \t]*\)/;
-      return closing.test(text.slice(i + 1)) ? i + 1 : start;
-    }
-    else if (char === '<' || char === '\r' || char === '\n') break;
-  }
-  return start;
-}
-
-function withoutEvidenceUrls(value) {
-  const text = String(value);
-  const urlStart = /<?https?:\/\//gi;
-  const parts = [];
-  let cursor = 0;
-  for (let match; (match = urlStart.exec(text));) {
-    const before = text.slice(cursor, match.index);
-    parts.push(before, ' ');
-    const angle = match[0].startsWith('<');
-    const lead = before.trimEnd();
-    const parenthesized = lead.endsWith('(');
-    const start = urlStart.lastIndex;
-    const wrappedEnd = angle && hasMarkdownLinkLabel(lead) ? markdownAngleEnd(text, start) : start;
-    let depth = 0;
-    let end = wrappedEnd;
-    // An angle-wrapped Markdown destination may have escaped brackets and spaces. A raw
-    // autolink ends at its first closing bracket. Resume after each URL for adjacent links.
-    while (wrappedEnd === start && end < text.length && !/[<\s]/.test(text[end])) {
-      const char = text[end++];
-      if (angle && char === '>') break;
-      if (!angle && parenthesized) {
-        if (char === '\\' && ['(', ')', '\\'].includes(text[end])) end++;
-        else if (char === '(') depth++;
-        else if (char === ')') {
-          if (depth === 0) break;
-          depth--;
-        }
-      }
-    }
-    cursor = end;
-    urlStart.lastIndex = end;
-  }
-  return parts.join('') + text.slice(cursor);
-}
-
 function evidenceContextWords(line) {
-  return withoutEvidenceUrls(String(line).replace(/^.*?AC\d+\s*✔/i, ' '))
+  return String(line)
+    .replace(/^.*?AC\d+\s*✔/i, ' ')
+    .replace(/https?:\/\/\S+/gi, ' ')
     .replace(/[^A-Za-z0-9_-]+/g, ' ')
     .trim()
     .split(/\s+/)
@@ -113,7 +44,7 @@ export function hasEvidenceContext(line) {
 export function positiveEvidenceProblem(line) {
   // Test subjects and separately stated scope limits are not failed observations.
   // Keep proof gaps fatal even alongside a pass or inside an evidence-limit sentence.
-  const text = withoutEvidenceUrls(line);
+  const text = String(line).replace(/https?:\/\/\S+/gi, ' ');
   const proofGap = text.match(/\b(?:required|acceptance)\b[^.;]*\b(?:missing|unobserved|unverified|no|not|without)\b|\b(?:no|not|without)\b[^.;]*\b(?:required|acceptance)\s+(?:proof|evidence)\b/i);
   if (proofGap) return `required proof gap matched "${proofGap[0]}"`;
   const incomplete = /\b(?:fail(?:ed|ure|ing|s)?|inconclusive|missing|error|broken|blocked|unobserved|unverified|unconfirmed|unchecked|pending|unknown)\b/i;
@@ -168,7 +99,7 @@ export function hasUnsupportedResultModality(text) {
 }
 
 export function positiveSuccessProblem(text) {
-  const value = withoutEvidenceUrls(text);
+  const value = String(text);
   const modality = unsupportedResultModalityMatch(value);
   if (modality) return `conditional or future wording matched "${modality[0]}"`;
   // These zero counts describe an empty planner result, and a zero count of observed

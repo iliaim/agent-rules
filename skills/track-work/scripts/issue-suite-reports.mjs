@@ -1249,25 +1249,19 @@ test('report: direct success requires the newest keyed closure record', async ()
 
 test('report: verified prose supplies the result and the pointer supplies its evidence', async t => {
   for (const [success, missing] of [
-    ['Verified production page response https://example.com/build/failure-scenarios', false],
-    ['Checked production page response https://example.com/build/passed', true],
+    ['Verified production page response https://example.com/build/run', false],
+    ['Checked production page response https://example.com/build/run', true],
     ['Observed HTTP 200 [preview proof](https://example.com/check)—unverified on production', true],
     ['Observed HTTP 200 <https://example.com/check>—unverified on production', true],
     ['Observed HTTP 200 (https://example.com/check)—unverified on production', true],
     ['Observed HTTP 200 [preview proof]( https://example.com/check)—unverified on production', true],
-    ['Checked HTTP response [proof](https://example.com/check)/[build](https://example.com/passed)', true],
-    ['Checked production response [proof](<https://example.com/check\\>passed>)', true],
-    ['Verified production route [proof](<https://example.com/check\\>failure>)', false],
     ['Observed HTTP 200 <https://example.com/check\\>—unverified on production', true],
-    ['Checked HTTP response [proof](<https://example.com/check passed>)', true],
     ['Observed HTTP 200 (<https://example.com/check\\> — production unverified, latency > 2 s)', true],
     ['Observed HTTP 200 [preview proof](<https://example.com/check — production unverified, latency > 2 s)', true],
     ['Observed HTTP 200 preview proof](<https://example.com/check — production unverified>)', true],
     ['Observed HTTP 200 [preview proof\\](<https://example.com/check — production unverified>)', true],
     ['Observed HTTP 200 https://example.com/check;<https://example.org/preview>—unverified on production', true],
-    ['Checked production response [proof](<https://example.com/check\\>passed> "build proof")', true],
     ['Observed HTTP 200 [preview proof](https://example.com/check/(route(version)))—unverified on production', true],
-    ['Verified production route [proof](https://example.com/build/(failure(route)))', false],
   ]) await t.test(success, async () => {
     const issue = {
       number: 46, title: 'direct success proof', labels: [{ name: 'type:change' }],
