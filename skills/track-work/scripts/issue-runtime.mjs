@@ -11,7 +11,13 @@ export function runProcess(cmd, args, opts = {}) {
   const stderrFd = nodeFs.openSync(stderrPath, 'w');
   let result;
   try {
-    result = spawnSync(cmd, args, { input: opts.input, stdio: ['pipe', stdoutFd, stderrFd] });
+    // `timeoutMs` is optional; without it a call waits as long as it always did. A call that outlives it is killed
+    // and comes back with error.code ETIMEDOUT, so callers treat it like any other failed process.
+    result = spawnSync(cmd, args, {
+      input: opts.input,
+      stdio: ['pipe', stdoutFd, stderrFd],
+      ...(opts.timeoutMs ? { timeout: opts.timeoutMs, killSignal: 'SIGKILL' } : {}),
+    });
   } finally {
     nodeFs.closeSync(stdoutFd);
     nodeFs.closeSync(stderrFd);
