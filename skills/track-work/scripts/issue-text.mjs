@@ -20,6 +20,27 @@ const EVIDENCE_SIGNAL_WORDS = new Set([
 ]);
 const EVIDENCE_PLACEHOLDER_WORDS = new Set(['tbd', 'todo', 'unknown', 'placeholder', 'pending', 'n/a', 'na']);
 
+function escapedAt(text, index) {
+  let escapes = 0;
+  while (text[--index] === '\\') escapes++;
+  return escapes % 2 !== 0;
+}
+
+function hasMarkdownLinkLabel(lead) {
+  const labelEnd = lead.length - 2;
+  if (!lead.endsWith('](') || escapedAt(lead, labelEnd)) return false;
+  let depth = 0;
+  for (let i = labelEnd - 1; i >= 0; i--) {
+    const char = lead[i];
+    if (char !== '[' && char !== ']') continue;
+    if (escapedAt(lead, i)) continue;
+    if (char === ']') depth++;
+    else if (depth === 0) return true;
+    else depth--;
+  }
+  return false;
+}
+
 function markdownAngleEnd(text, start) {
   for (let i = start; i < text.length; i++) {
     const char = text[i];
@@ -47,12 +68,12 @@ function withoutEvidenceUrls(value) {
     const lead = before.trimEnd();
     const parenthesized = lead.endsWith('(');
     const start = urlStart.lastIndex;
-    const wrappedEnd = angle && lead.endsWith('](') ? markdownAngleEnd(text, start) : start;
+    const wrappedEnd = angle && hasMarkdownLinkLabel(lead) ? markdownAngleEnd(text, start) : start;
     let depth = 0;
     let end = wrappedEnd;
     // An angle-wrapped Markdown destination may have escaped brackets and spaces. A raw
     // autolink ends at its first closing bracket. Resume after each URL for adjacent links.
-    while (wrappedEnd === start && end < text.length && !/\s/.test(text[end])) {
+    while (wrappedEnd === start && end < text.length && !/[<\s]/.test(text[end])) {
       const char = text[end++];
       if (angle && char === '>') break;
       if (!angle && parenthesized) {
