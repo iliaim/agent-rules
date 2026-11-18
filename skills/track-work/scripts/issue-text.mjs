@@ -161,7 +161,7 @@ export function positiveSuccessProblem(text) {
   const check = /(?:tests?|checks?|probes?|assertions?|verification|validation|audits?|readbacks?)/.source;
   const unperformedCheck = new RegExp(
     `\\b${check}\\s+(?:was|were|is|are|(?:has|have) been)\\s+(?:[\\w-]+ly\\s+)*(?:skipped|omitted)\\b`
-    + `|\\b(?:skipped|omitted)\\s+(?:a|an|the)\\s+(?:[\\w-]+\\s+){0,4}${check}\\b(?=\\s*(?:$|[.,;!?]|(?:in|on|for)\\b))`, 'i',
+    + `|\\b(?:skipped|omitted)\\s+(?:a|an|the)\\s+(?:[\\w-]+\\s+){0,4}${check}\\b(?=\\s*(?:$|[.,;!?<(\\[]|(?:in|on|for)\\b))`, 'i',
   ).exec(withoutObservedCounts);
   if (unperformedCheck) return `negative or unfinished wording matched "${unperformedCheck[0]}"`;
   const negative = /\b(?:no|not|never|without|pending|tbd|todo|unknown|unverified|unconfirmed|unchecked|unvalidated|impossible|unattainable|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|blocked|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.exec(withoutObservedCounts);

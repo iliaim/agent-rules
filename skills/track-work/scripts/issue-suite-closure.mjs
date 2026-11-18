@@ -618,6 +618,8 @@ test('close --done --success: keeps unfinished results visible beside proof link
     ['Confirmed the production payload omitted the retired metadata field https://x/run', EXIT_CODES.OK],
     ['Verified the production smoke test was intentionally skipped https://x/run', EXIT_CODES.INCOMPLETE],
     ['Verified the team skipped the production smoke test https://x/run', EXIT_CODES.INCOMPLETE],
+    ['Verified the team skipped the production smoke test [proof](https://x/check)', EXIT_CODES.INCOMPLETE],
+    ['Verified the team skipped the production smoke test <https://x/check>', EXIT_CODES.INCOMPLETE],
     ['Confirmed preflight checks skipped unchanged jobs as configured https://x/run', EXIT_CODES.OK],
     ['Observed HTTP 200 proof](<https://x/proof\\>—unverified>)', EXIT_CODES.INCOMPLETE],
     ['The check passed [p](https://x/a)—[q](https://x/failure)', EXIT_CODES.OK],

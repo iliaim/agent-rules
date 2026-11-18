@@ -1262,6 +1262,8 @@ test('report: retains unfinished wording beside evidence pointers', async t => {
     ['Confirmed the production payload omitted the retired metadata field https://example.com/run', false],
     ['Verified the production smoke test was intentionally skipped https://example.com/run', true],
     ['Verified the team skipped the production smoke test https://example.com/run', true],
+    ['Verified the team skipped the production smoke test [proof](https://example.com/check)', true],
+    ['Verified the team skipped the production smoke test <https://example.com/check>', true],
     ['Confirmed preflight checks skipped unchanged jobs as configured https://example.com/run', false],
     ['Observed HTTP 200 proof](<https://example.com/proof\\>—unverified>)', true],
     ['The check passed [p](https://example.com/a)—[q](https://example.com/failure)', false],
