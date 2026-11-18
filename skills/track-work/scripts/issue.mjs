@@ -1449,7 +1449,7 @@ function cmdClaim(args, flags, deps) {
     // A label match helps find the holder. Authority still comes from evaluateClaimAvailability.
     if (claimFields.session && claimFields.session === active.fields.session) {
       const target = `--repo ${shQuote(repo)}`;
-      print(deps.stderr, `The claim records the same session label. Inspect lease ${n} --json ${target}. If independent checkout evidence confirms you are the holder, use the documented handoff from the original checkout, then run claim ${n} ${target} here.`);
+      print(deps.stderr, `The claim records the same session label. Inspect lease ${n} --json ${target}. If independent checkout evidence confirms you are the holder, hand off from the original checkout with the inspected --claim-token, then run claim ${n} ${target} here.`);
     }
     // Held at any age: quiet comments, no commits, a missing branch or a failed lookup say nothing about the session.
     print(deps.stderr, msg(

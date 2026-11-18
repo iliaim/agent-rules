@@ -75,9 +75,9 @@
   and checkout-path hash. An explicit `--as` label replaces that identity and must match exactly.
   A label match helps locate the held claim. Confirm the holder using independent session and checkout
   evidence. If the holder wants to move work, inspect `lease N --json`, then use `log N handoff` from
-  the original checkout under its confirmed identity. Record what stopped, the next action and any
-  uncommitted changes. A third party needs evidence that the recorded session ended and the exact
-  `--claim-token` ([Helper audits: claims](helper-audits.md#claims)).
+  the original checkout under its confirmed identity with the inspected `--claim-token`. Record what
+  stopped, the next action and any uncommitted changes. A third party also needs evidence that the
+  recorded session ended ([Helper audits: claims](helper-audits.md#claims)).
   After a verified release, run `claim N` from the current checkout with its real identity.
   A new session uses its own worktree and provider identity.
 - Milestone logs from the current claimant automatically carry its active token and identity. A
