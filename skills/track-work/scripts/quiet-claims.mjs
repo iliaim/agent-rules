@@ -43,12 +43,6 @@ function quietSearchFailureCode(result, parsed) {
   }
 }
 
-function quietCommentFailureCode(result, parsed) {
-  if (!processSucceeded(result)) return quietProcessFailureCode(result);
-  const reason = String(parsed?.reason || '');
-  return /identity/i.test(reason) ? 'identity-mismatch' : 'invalid-comment-response';
-}
-
 async function resolveQuietClaimsRepo(flags, deps) {
   if (flags.repo) return { ok: true, repo: flags.repo };
   let result;
@@ -80,7 +74,7 @@ async function readQuietCandidate(issue, repo, deps, incrementCalls) {
   } catch {
     return { ok: false, code: 'invalid-comment-response' };
   }
-  if (!parsed.ok) return { ok: false, code: quietCommentFailureCode(result, parsed) };
+  if (!parsed.ok) return { ok: false, code: 'invalid-comment-response' };
   if (parsed.value.some((comment) => !hasCanonicalIssueCommentIdentity(comment, repo, issue.number))) {
     return { ok: false, code: 'identity-mismatch' };
   }
