@@ -1711,6 +1711,7 @@ test('report --claims-only: comment pages validate target identity and fail clos
   const malformed = { ...quietClaimComment(18, 118, 'Log · claimed: malformed · checkout'), created_at: 'not-a-date' };
   for (const [name, response, expectedCode] of [
     ['wrong issue', okJson([wrong]), 'identity-mismatch'],
+    ['malformed JSON mentioning identity', { status: 0, stdout: '{"identity": 1, "x": identity}', stderr: '' }, 'invalid-comment-response'],
     ['malformed page', okJson([wrong, [quietClaimComment(18, 118, 'Log · claimed: nested · checkout')]]), 'invalid-comment-response'],
     ['malformed comment', okJson([malformed]), 'invalid-comment-response'],
     ['truncated later array page', { status: 0, stdout: '[][', stderr: '' }, 'invalid-comment-response'],
