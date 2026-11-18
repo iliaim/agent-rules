@@ -20,6 +20,16 @@ const EVIDENCE_SIGNAL_WORDS = new Set([
 ]);
 const EVIDENCE_PLACEHOLDER_WORDS = new Set(['tbd', 'todo', 'unknown', 'placeholder', 'pending', 'n/a', 'na']);
 
+function markdownAngleEnd(text, start) {
+  for (let i = start; i < text.length; i++) {
+    const char = text[i];
+    if (char === '\\' && ['<', '>', '\\'].includes(text[i + 1])) i++;
+    else if (char === '>') return i + 1;
+    else if (char === '<' || char === '\r' || char === '\n') break;
+  }
+  return start;
+}
+
 function withoutEvidenceUrls(value) {
   const text = String(value);
   const urlStart = /<?https?:\/\//gi;
@@ -29,14 +39,17 @@ function withoutEvidenceUrls(value) {
     const before = text.slice(cursor, match.index);
     parts.push(before, ' ');
     const angle = match[0].startsWith('<');
-    const parenthesized = !angle && before.trimEnd().endsWith('(');
+    const parenthesized = before.trimEnd().endsWith('(');
+    const start = urlStart.lastIndex;
+    const wrappedEnd = angle && parenthesized ? markdownAngleEnd(text, start) : start;
     let depth = 0;
-    let end = urlStart.lastIndex;
-    // Resume scanning at the closing delimiter so adjacent links are handled separately.
-    while (end < text.length && !/\s/.test(text[end])) {
+    let end = wrappedEnd;
+    // An angle-wrapped Markdown destination may have escaped brackets and spaces. A raw
+    // autolink ends at its first closing bracket. Resume after each URL for adjacent links.
+    while (wrappedEnd === start && end < text.length && !/\s/.test(text[end])) {
       const char = text[end++];
       if (angle && char === '>') break;
-      if (parenthesized) {
+      if (!angle && parenthesized) {
         if (char === '\\' && ['(', ')', '\\'].includes(text[end])) end++;
         else if (char === '(') depth++;
         else if (char === ')') {
