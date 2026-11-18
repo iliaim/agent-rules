@@ -893,3 +893,95 @@ test('new verify: names who performs the check when none is given (advisory), an
   }
   assert.match(fs.readFileSync(new URL('../templates/verify.md', import.meta.url), 'utf8'), /^## Who checks$/m);
 });
+
+// --- iliaim/agent-rules#85: a Search words line also searches bodies and comments, open and closed, as advice ---
+
+const DECIDE_BODY = (extra) => `## Background
+The odds provider changed its terms.
+${extra}
+## Objective
+Keep spend predictable.
+
+## Decision
+Which monthly cap applies?
+
+## Options
+- A — cap at 50 · cheap · slower refresh · none
+- B — cap at 200 · fast · costs more · none
+
+## Blocked until answered
+#7
+`;
+
+const isWordsSearch = (a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && !a.some((x) => x.includes('in:title'));
+
+function decideHarness({ wordsSearch, titleItems = [] } = {}) {
+  const created = [];
+  const made = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api', '-X', 'GET', 'search/issues') && a.some((x) => x.includes('in:title')), okJson({ items: titleItems })],
+    ...(wordsSearch ? [[isWordsSearch, wordsSearch]] : []),
+    zeroBacklog,
+    [(a) => isCmd(a, 'issue', 'create'), (a) => { created.push(fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8')); return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }; }],
+  ]) });
+  const file = (extra) => writeFixture(made.repoDir, 'decide.md', DECIDE_BODY(extra));
+  const fileDecide = (extra) => run(['new', 'decide', 'Monthly cap for odds spend', '--repo', REPO, '--body-file', file(extra)], made.deps);
+  const wordsCalls = () => made.deps.gh.calls.filter(isWordsSearch);
+  return { ...made, created, fileDecide, wordsCalls };
+}
+
+const related = (number, state, title) => ({ number, state, title, labels: [], html_url: `https://github.com/${REPO}/issues/${number}` });
+
+test('new decide with a Search words line searches bodies and comments, open and closed, and prints the matches as advice', async () => {
+  const h = decideHarness({
+    titleItems: [related(11, 'open', 'Decide: odds spend')],
+    wordsSearch: okJson({ items: [related(11, 'open', 'Decide: odds spend'), related(12, 'closed', 'Decide: provider budget'), related(13, 'open', 'Track provider cost')] }),
+  });
+  assert.equal(await h.fileDecide('Search words: budget, spending limit, cap\n'), EXIT_CODES.OK, h.stdout.text());
+  assert.equal(h.wordsCalls().length, 1);
+  const query = h.wordsCalls()[0].join(' ');
+  assert.match(query, /repo:acme\/widgets is:issue/);
+  assert.match(query, /budget/);
+  assert.match(query, /"spending limit"/);
+  assert.match(query, /OR/);
+  assert.doesNotMatch(query, /in:title|in:body|state:/, 'bodies, comments, open and closed are all searched');
+  const out = h.stdout.text();
+  assert.match(out, /Related issues for your Search words \(open and closed, advice only/);
+  assert.match(out, /#12 \[closed\] Decide: provider budget/);
+  assert.match(out, /#13 \[open\] Track provider cost/);
+  assert.equal((out.match(/#11 /g) || []).length, 1, 'a match the title search already listed is not printed twice');
+  assert.equal(h.created.length, 1, 'filing went ahead');
+});
+
+test('new decide: the Search words matches are advice only and are not written into the filed body', async () => {
+  const h = decideHarness({ wordsSearch: okJson({ items: [related(12, 'closed', 'Decide: provider budget')] }) });
+  assert.equal(await h.fileDecide('Search words: budget\n'), EXIT_CODES.OK);
+  const filed = h.created[0];
+  assert.doesNotMatch(filed, /Possible duplicates:/, 'report reads that line; word matches must not feed it');
+  assert.doesNotMatch(filed, /#12/);
+});
+
+test('new decide: no Search words line, an empty one or the template placeholder makes no extra search', async () => {
+  for (const extra of ['', 'Search words:\n', 'Search words: <keywords and synonyms a later reader would search for>\n', 'search words are budget\n']) {
+    const h = decideHarness();
+    assert.equal(await h.fileDecide(extra), EXIT_CODES.OK, JSON.stringify(extra));
+    assert.equal(h.wordsCalls().length, 0, JSON.stringify(extra));
+    assert.doesNotMatch(h.stdout.text(), /Related issues/, JSON.stringify(extra));
+    assert.equal(h.created.length, 1);
+  }
+});
+
+test('new decide: a failed, incomplete or empty Search words search never blocks filing', async () => {
+  for (const wordsSearch of [{ status: 1, stdout: '', stderr: 'HTTP 502' }, { status: 0, stdout: 'not json', stderr: '' }, okJson({ items: 'nope' }), okJson({ items: [] })]) {
+    const h = decideHarness({ wordsSearch });
+    assert.equal(await h.fileDecide('Search words: budget\n'), EXIT_CODES.OK, h.stderr.text());
+    assert.equal(h.created.length, 1);
+    assert.equal(h.wordsCalls().length, 1);
+  }
+});
+
+test('the decide template and the owner-decisions guide tell a filer to write the Search words line, once each', () => {
+  const template = fs.readFileSync(join(TEMPLATES_DIR, 'decide.md'), 'utf8');
+  assert.equal((template.match(/^Search words:/gm) || []).length, 1);
+  const guide = fs.readFileSync(join(TEMPLATES_DIR, '..', 'references', 'owner-decisions.md'), 'utf8');
+  assert.match(guide, /`Search words:`/);
+});

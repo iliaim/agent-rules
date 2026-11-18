@@ -36,7 +36,8 @@ helper and how to launch it.
    it. An existing answer is reused, never re-asked. If it is partly answered, ask only the missing part and quote the
    earlier answer. Add to a matching open issue rather than asking twice.
 2. Run `new decide "<the one choice>"`, and fill the template so it can be read cold. One outcome per issue. Title it
-   by topic and put the search keywords (synonyms included) in the Background. Mark the waiting work `--blocked-by` it.
+   by topic and put the search keywords (synonyms included) on the template's `Search words:` line in the Background;
+   `new` then also searches open and closed issues, bodies and comments, for them and prints what it finds as advice. Mark the waiting work `--blocked-by` it.
 3. **Ask the whole chain once.** When an outcome needs several owner steps (approval, budget, account, key, visual),
    ask all of them in the first question, chat or issue, so the owner answers once. In an issue, list them as
    numbered parts of that issue. Do not split them across later sessions.
