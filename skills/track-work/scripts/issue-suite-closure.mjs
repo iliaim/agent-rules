@@ -604,6 +604,25 @@ test('close --done --success: appends a Success check line and never prints "see
   assert.doesNotMatch(postedBody, /see verified/);
 });
 
+test('close --done --success: separates verified result prose from its pointer', async t => {
+  for (const [success, expected] of [
+    ['Verified successful issue outcomes and strict standalone audit against stale and inconsistent search fixtures https://x/run', EXIT_CODES.OK],
+    ['Observed the canonical route response HTTP 200 https://x/build/failure-scenarios', EXIT_CODES.OK],
+    ['Checked endpoint response https://x/checks/passed', EXIT_CODES.INCOMPLETE],
+    ['Verified https://x/checks/run', EXIT_CODES.INCOMPLETE],
+    ['Production page not verified https://x/checks/run', EXIT_CODES.INCOMPLETE],
+    ['Verified production page only when logged in https://x/checks/run', EXIT_CODES.INCOMPLETE],
+    ['Verified production page response', EXIT_CODES.INCOMPLETE],
+  ]) await t.test(success, async () => {
+    const { deps, stdout } = closeDeps({
+      issueBody: CLOSE_BODY + '\n## Success criteria\nThe live page passes.\n',
+      comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+    });
+    assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', success, '--repo', REPO], deps), expected, stdout.text());
+    if (expected !== EXIT_CODES.OK) assert.ok(!deps.gh.calls.some(a => isCmd(a, 'issue', 'close')));
+  });
+});
+
 test('close --done --success: rejects a self-referential issue pointer', async () => {
   const { deps, stdout } = closeDeps({
     issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',

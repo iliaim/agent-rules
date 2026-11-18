@@ -1247,6 +1247,34 @@ test('report: direct success requires the newest keyed closure record', async ()
   assert.deepEqual(JSON.parse(stdout.text()).closedWithMissingEvidence, [{ number: 46, missing: ['success criteria evidence'] }]);
 });
 
+test('report: verified prose supplies the result and the pointer supplies its evidence', async t => {
+  for (const [success, missing] of [
+    ['Verified production page response https://example.com/build/failure-scenarios', false],
+    ['Checked production page response https://example.com/build/passed', true],
+  ]) await t.test(success, async () => {
+    const issue = {
+      number: 46, title: 'direct success proof', labels: [{ name: 'type:change' }],
+      body: '## Success criteria\nThe production page passes.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
+    };
+    const key = createHash('sha256').update(`${REPO}\0${46}\0done:shipped\0success:${success}\0deferred:`).digest('hex').slice(0, 16);
+    const { deps, stdout } = reportDeps({ closed: [issue] });
+    const baseGh = deps.gh;
+    deps.gh = routerGh([
+      [(a) => a[1] === `repos/${REPO}/issues/46/comments`, okJson([
+        { body: 'Log · verified: AC1 ✔ observed route result https://example.com/ac1',
+          created_at: '2026-09-23T11:00:00Z', html_url: `https://github.com/${REPO}/issues/46#issuecomment-2` },
+        { body: `Done: shipped\nEvidence: observed route https://example.com/run\nSuccess check: ${success}\nClosure key: ${key}`,
+          created_at: '2026-09-23T12:00:00Z', html_url: `https://github.com/${REPO}/issues/46#issuecomment-1` },
+      ])],
+      [() => true, a => baseGh(a)],
+    ]);
+    await run(['report', '--repo', REPO, '--json'], deps);
+    const report = JSON.parse(stdout.text());
+    assert.equal(report.coverage.closedAsDone.complete, true);
+    assert.deepEqual(report.closedWithMissingEvidence, missing ? [{ number: 46, missing: ['success criteria evidence'] }] : []);
+  });
+});
+
 test('report: an older success cannot survive a newer failed closure', async () => {
   const issue = {
     number: 47,
