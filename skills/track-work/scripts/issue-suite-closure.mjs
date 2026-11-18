@@ -604,9 +604,9 @@ test('close --done --success: appends a Success check line and never prints "see
   assert.doesNotMatch(postedBody, /see verified/);
 });
 
-test('close --done --success: separates verified result prose from its pointer', async t => {
+test('close --done --success: keeps unfinished results visible beside proof links', async t => {
   for (const [success, expected] of [
-    ['Verified successful issue outcomes and strict standalone audit against stale and inconsistent search fixtures https://x/run', EXIT_CODES.OK],
+    ['Verified production test was skipped https://x/check', EXIT_CODES.INCOMPLETE],
     ['Observed the canonical route response HTTP 200 https://x/build/run', EXIT_CODES.OK],
     ['Checked endpoint response https://x/checks/run', EXIT_CODES.INCOMPLETE],
     ['Observed HTTP 200 [preview proof](https://x/check)—unverified on production', EXIT_CODES.INCOMPLETE],

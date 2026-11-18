@@ -13,7 +13,7 @@ const EVIDENCE_STOPWORDS = new Set([
 ]);
 const EVIDENCE_SIGNAL_WORDS = new Set([
   'pass', 'passed', 'passes', 'fail', 'failed', 'fails', 'check', 'checked', 'checks',
-  'observe', 'observed', 'verified', 'confirm', 'confirmed', 'reproduce', 'reproduced', 'render',
+  'observe', 'observed', 'confirm', 'confirmed', 'reproduce', 'reproduced', 'render',
   'renders', 'rendered', 'load', 'loads', 'loaded', 'show', 'shows', 'showed', 'return',
   'returns', 'returned', 'match', 'matches', 'matched', 'run', 'ran', 'measure', 'measured',
   'find', 'found', 'missing', 'blocked', 'inconclusive',
