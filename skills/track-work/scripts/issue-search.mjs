@@ -21,19 +21,20 @@ export function duplicateQuery(repo, title) {
 }
 
 // A body's `Search words:` line (comma-separated words or phrases, synonyms welcome) feeds one extra advisory
-// search over titles, bodies and comments, open and closed. Qualifier characters are dropped so a word cannot
-// add a search qualifier, and a template placeholder or empty line means no search.
+// search over titles, bodies and comments, open and closed. Every term is searched as a quoted literal, so a word
+// cannot add a qualifier or an operator (`repo:x`, `OR`, a leading `-`). Template placeholders (`<...>`, even a
+// part-edited one) are removed first; an empty or placeholder-only line means no search.
 export function parseSearchWords(body) {
   const line = String(body ?? '').match(/^Search words:[ \t]*(.*)$/m)?.[1] ?? '';
-  const terms = line.split(/[,;]/)
-    .map((term) => term.replace(/[:"()<>]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60))
+  return line.replace(/<[^>]*>/g, ' ').split(/[,;]/)
+    .filter((term) => !/[<>]/.test(term))
+    .map((term) => term.replace(/[:"`]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60))
     .filter(Boolean)
     .slice(0, 5);
-  return /^\s*<.*>\s*$/.test(line) ? [] : terms;
 }
 
 export function searchWordsQuery(repo, terms) {
-  return `repo:${repo} is:issue ${terms.map((term) => (/\s/.test(term) ? `"${term}"` : term)).join(' OR ')}`;
+  return `repo:${repo} is:issue ${terms.map((term) => `"${term}"`).join(' OR ')}`;
 }
 
 export function issueSearchArgs(repo, state, since = null) {

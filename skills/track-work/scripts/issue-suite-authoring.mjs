@@ -941,7 +941,7 @@ test('new decide with a Search words line searches bodies and comments, open and
   const query = h.wordsCalls()[0].join(' ');
   assert.match(query, /repo:acme\/widgets is:issue/);
   assert.match(query, /budget/);
-  assert.match(query, /"spending limit"/);
+  assert.match(query, /"budget" OR "spending limit" OR "cap"/);
   assert.match(query, /OR/);
   assert.doesNotMatch(query, /in:title|in:body|state:/, 'bodies, comments, open and closed are all searched');
   const out = h.stdout.text();
@@ -984,4 +984,31 @@ test('the decide template and the owner-decisions guide tell a filer to write th
   assert.equal((template.match(/^Search words:/gm) || []).length, 1);
   const guide = fs.readFileSync(join(TEMPLATES_DIR, '..', 'references', 'owner-decisions.md'), 'utf8');
   assert.match(guide, /`Search words:`/);
+});
+
+test('new decide: search words are literal terms; operators and qualifiers in them do nothing', async () => {
+  const h = decideHarness({ wordsSearch: okJson({ items: [] }) });
+  assert.equal(await h.fileDecide('Search words: OR, -secret, repo:other/x, label:bug, AND\n'), EXIT_CODES.OK);
+  const query = decodeURIComponent(h.wordsCalls()[0].join(' '));
+  assert.match(query, /^api -X GET search\/issues -f q=repo:acme\/widgets is:issue "OR" OR "-secret" OR "repo other\/x" OR "label bug" OR "AND" -f per_page=10$/);
+});
+
+test('new decide: a part-edited template placeholder searches only the real words; the real template line searches nothing', async () => {
+  const partial = decideHarness({ wordsSearch: okJson({ items: [] }) });
+  assert.equal(await partial.fileDecide('Search words: budget, <more words, later>, spend limit\n'), EXIT_CODES.OK);
+  assert.match(partial.wordsCalls()[0].join(' '), /"budget" OR "spend limit" -f/);
+  const templateLine = fs.readFileSync(join(TEMPLATES_DIR, 'decide.md'), 'utf8').split('\n').find((line) => line.startsWith('Search words:'));
+  const untouched = decideHarness();
+  assert.equal(await untouched.fileDecide(`${templateLine}\n`), EXIT_CODES.OK);
+  assert.equal(untouched.wordsCalls().length, 0);
+});
+
+test('new decide: a Search words search that throws never stops filing, including under --dry-run', async () => {
+  for (const extra of [[], ['--dry-run']]) {
+    const h = decideHarness({ wordsSearch: () => { throw new Error('gh exploded'); } });
+    const file = writeFixture(h.repoDir, 'decide.md', DECIDE_BODY('Search words: budget\n'));
+    assert.equal(await run(['new', 'decide', 'Monthly cap for odds spend', '--repo', REPO, '--body-file', file, ...extra], h.deps), EXIT_CODES.OK, h.stderr.text());
+    assert.equal(h.created.length, extra.length ? 0 : 1);
+    assert.match(h.stdout.text(), /the Search words search failed/);
+  }
 });

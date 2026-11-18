@@ -950,7 +950,8 @@ function resolveTextInput(textVal, fileVal, deps, label = 'text') {
 // written into the issue (the `Possible duplicates:` line that `report` reads stays the title search's).
 function printSearchWordMatches(deps, repo, terms, alreadyListed) {
   const args = ['api', '-X', 'GET', 'search/issues', '-f', `q=${searchWordsQuery(repo, terms)}`, '-f', 'per_page=10'];
-  const raw = deps.gh(args);
+  let raw;
+  try { raw = deps.gh(args); } catch { raw = null; }
   if (!processSucceeded(raw)) {
     print(deps.stdout, msg('the Search words search failed', 'it only advises, so filing continues without it',
       'run `gh issue list --state all --search "<search words>"` manually if related issues matter here'));
