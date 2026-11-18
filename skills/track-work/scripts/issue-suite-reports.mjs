@@ -1247,9 +1247,10 @@ test('report: direct success requires the newest keyed closure record', async ()
   assert.deepEqual(JSON.parse(stdout.text()).closedWithMissingEvidence, [{ number: 46, missing: ['success criteria evidence'] }]);
 });
 
-test('report: verified prose supplies the result and the pointer supplies its evidence', async t => {
+test('report: retains unfinished wording beside evidence pointers', async t => {
   for (const [success, missing] of [
-    ['Verified production page response https://example.com/build/run', false],
+    ['Observed production page response https://example.com/build/run', false],
+    ['Verified production test was skipped https://example.com/check', true],
     ['Checked production page response https://example.com/build/run', true],
     ['Observed HTTP 200 [preview proof](https://example.com/check)—unverified on production', true],
     ['Observed HTTP 200 <https://example.com/check>—unverified on production', true],
