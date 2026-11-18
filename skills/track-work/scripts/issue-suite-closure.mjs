@@ -613,6 +613,11 @@ test('close --done --success: separates verified result prose from its pointer',
     ['Production page not verified https://x/checks/run', EXIT_CODES.INCOMPLETE],
     ['Verified production page only when logged in https://x/checks/run', EXIT_CODES.INCOMPLETE],
     ['Verified production page response', EXIT_CODES.INCOMPLETE],
+    ['Observed HTTP 200 [preview proof](https://x/check)—unverified on production', EXIT_CODES.INCOMPLETE],
+    ['Observed HTTP 200 <https://x/check>—unverified on production', EXIT_CODES.INCOMPLETE],
+    ['Observed HTTP 200 (https://x/check)—unverified on production', EXIT_CODES.INCOMPLETE],
+    ['Observed HTTP 200 [preview proof](https://x/check/(route(version)))—unverified on production', EXIT_CODES.INCOMPLETE],
+    ['Verified production route [proof](https://x/build/(failure(route)))', EXIT_CODES.OK],
   ]) await t.test(success, async () => {
     const { deps, stdout } = closeDeps({
       issueBody: CLOSE_BODY + '\n## Success criteria\nThe live page passes.\n',

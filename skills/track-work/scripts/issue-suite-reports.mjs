@@ -1251,6 +1251,11 @@ test('report: verified prose supplies the result and the pointer supplies its ev
   for (const [success, missing] of [
     ['Verified production page response https://example.com/build/failure-scenarios', false],
     ['Checked production page response https://example.com/build/passed', true],
+    ['Observed HTTP 200 [preview proof](https://example.com/check)—unverified on production', true],
+    ['Observed HTTP 200 <https://example.com/check>—unverified on production', true],
+    ['Observed HTTP 200 (https://example.com/check)—unverified on production', true],
+    ['Observed HTTP 200 [preview proof](https://example.com/check/(route(version)))—unverified on production', true],
+    ['Verified production route [proof](https://example.com/build/(failure(route)))', false],
   ]) await t.test(success, async () => {
     const issue = {
       number: 46, title: 'direct success proof', labels: [{ name: 'type:change' }],

@@ -20,10 +20,27 @@ const EVIDENCE_SIGNAL_WORDS = new Set([
 ]);
 const EVIDENCE_PLACEHOLDER_WORDS = new Set(['tbd', 'todo', 'unknown', 'placeholder', 'pending', 'n/a', 'na']);
 
+function withoutEvidenceUrls(text) {
+  return String(text)
+    .replace(/<https?:\/\/[^<>\s]+>/gi, ' ')
+    .replace(/https?:\/\/\S+/gi, (url, offset, source) => {
+      if (source[offset - 1] !== '(') return ' ';
+      // Preserve prose after a Markdown destination, including when its URL has parentheses.
+      let depth = 0;
+      for (let i = 0; i < url.length; i++) {
+        if (url[i] === '\\') i++;
+        else if (url[i] === '(') depth++;
+        else if (url[i] === ')') {
+          if (depth === 0) return ` ${url.slice(i + 1)}`;
+          depth--;
+        }
+      }
+      return ' ';
+    });
+}
+
 function evidenceContextWords(line) {
-  return String(line)
-    .replace(/^.*?AC\d+\s*✔/i, ' ')
-    .replace(/https?:\/\/\S+/gi, ' ')
+  return withoutEvidenceUrls(String(line).replace(/^.*?AC\d+\s*✔/i, ' '))
     .replace(/[^A-Za-z0-9_-]+/g, ' ')
     .trim()
     .split(/\s+/)
@@ -44,7 +61,7 @@ export function hasEvidenceContext(line) {
 export function positiveEvidenceProblem(line) {
   // Test subjects and separately stated scope limits are not failed observations.
   // Keep proof gaps fatal even alongside a pass or inside an evidence-limit sentence.
-  const text = String(line).replace(/https?:\/\/\S+/gi, ' ');
+  const text = withoutEvidenceUrls(line);
   const proofGap = text.match(/\b(?:required|acceptance)\b[^.;]*\b(?:missing|unobserved|unverified|no|not|without)\b|\b(?:no|not|without)\b[^.;]*\b(?:required|acceptance)\s+(?:proof|evidence)\b/i);
   if (proofGap) return `required proof gap matched "${proofGap[0]}"`;
   const incomplete = /\b(?:fail(?:ed|ure|ing|s)?|inconclusive|missing|error|broken|blocked|unobserved|unverified|unconfirmed|unchecked|pending|unknown)\b/i;
@@ -99,7 +116,7 @@ export function hasUnsupportedResultModality(text) {
 }
 
 export function positiveSuccessProblem(text) {
-  const value = String(text).replace(/https?:\/\/\S+/gi, ' ');
+  const value = withoutEvidenceUrls(text);
   const modality = unsupportedResultModalityMatch(value);
   if (modality) return `conditional or future wording matched "${modality[0]}"`;
   // These zero counts describe an empty planner result, and a zero count of observed
