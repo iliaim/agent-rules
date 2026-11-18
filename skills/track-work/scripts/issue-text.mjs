@@ -99,7 +99,7 @@ export function hasUnsupportedResultModality(text) {
 }
 
 export function positiveSuccessProblem(text) {
-  const value = String(text).replace(/https?:\/\/\S+/gi, ' ');
+  const value = String(text);
   const modality = unsupportedResultModalityMatch(value);
   if (modality) return `conditional or future wording matched "${modality[0]}"`;
   // These zero counts describe an empty planner result, and a zero count of observed
