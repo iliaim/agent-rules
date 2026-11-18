@@ -23,18 +23,25 @@ const EVIDENCE_PLACEHOLDER_WORDS = new Set(['tbd', 'todo', 'unknown', 'placehold
 // Classify outcome prose independently of its evidence pointers. An angle bracket or the
 // unmatched closing parenthesis of a delimited destination ends the URL, even without a space.
 function withoutEvidenceUrls(text) {
-  return String(text).replace(/<https?:\/\/(?:\\[<>\\]|[^\s<>\\])+>|https?:\/\/[^\s<>]+/gi, (token, start, source) => {
-    let opening = start - 1;
-    while (opening >= 0 && /\s/.test(source[opening])) opening -= 1;
-    if (token[0] === '<') {
-      // Inline Markdown destinations allow escaped brackets. Ordinary autolinks end at the
-      // first bracket, even after a backslash.
-      const wrappedDestination = source.slice(opening - 1, opening + 1) === ']('
-        && /^\s*\)/.test(source.slice(start + token.length));
-      return wrappedDestination ? ' ' : ` ${token.slice(token.indexOf('>') + 1)}`;
-    }
-    let end = token.length;
-    if (source[opening] === '(') {
+  const value = String(text);
+  const starts = /https?:\/\//gi;
+  const body = /[^\s<>]*/y;
+  const angleDestination = /(?:\\[<>\\]|[^\s<>\\])+>/y;
+  let prose = '';
+  let previous = 0;
+  for (let match; (match = starts.exec(value)); ) {
+    const start = match.index;
+    body.lastIndex = starts.lastIndex;
+    const token = body.exec(value)[0];
+    let end = body.lastIndex;
+    const prefix = value.slice(previous, start).trimEnd();
+    if (prefix.endsWith('<') && /(?<!\\)\[[^\[\]\n]+\]\(\s*<$/.test(prefix)) {
+      // Only a complete Markdown destination can extend past an escaped angle bracket.
+      angleDestination.lastIndex = starts.lastIndex;
+      if (angleDestination.test(value) && /^\s*\)/.test(value.slice(angleDestination.lastIndex))) {
+        end = angleDestination.lastIndex - 1;
+      }
+    } else if (prefix.endsWith('(')) {
       let depth = 0;
       for (let index = 0; index < token.length; index += 1) {
         const char = token[index];
@@ -44,17 +51,20 @@ function withoutEvidenceUrls(text) {
           depth += 1;
         } else if (char === ')') {
           if (depth === 0) {
-            end = index;
+            end = starts.lastIndex + index;
             break;
           }
           depth -= 1;
         }
       }
     }
-    // A malformed URL may not supply an outcome word either. Pointer admission checks the
-    // original record independently.
-    return ` ${token.slice(end)}`;
-  });
+    // Malformed URL-looking tokens cannot supply result words. Pointer admission still evaluates
+    // the original record. Resume at the boundary so an adjacent second URL is masked as well.
+    prose += value.slice(previous, start) + ' ';
+    previous = end;
+    starts.lastIndex = end;
+  }
+  return prose + value.slice(previous);
 }
 
 function evidenceContextWords(line) {
@@ -151,7 +161,7 @@ export function positiveSuccessProblem(text) {
   const check = /(?:tests?|checks?|probes?|assertions?|verification|validation|audits?|readbacks?)/.source;
   const unperformedCheck = new RegExp(
     `\\b${check}\\s+(?:was|were|is|are|(?:has|have) been)\\s+(?:[\\w-]+ly\\s+)*(?:skipped|omitted)\\b`
-    + `|\\b(?:skipped|omitted)\\s+(?:a|an|the)\\s+(?:[\\w-]+\\s+){0,4}${check}\\b`, 'i',
+    + `|\\b(?:skipped|omitted)\\s+(?:a|an|the)\\s+(?:[\\w-]+\\s+){0,4}${check}\\b(?=\\s*(?:$|[.,;!?]|(?:in|on|for)\\b))`, 'i',
   ).exec(withoutObservedCounts);
   if (unperformedCheck) return `negative or unfinished wording matched "${unperformedCheck[0]}"`;
   const negative = /\b(?:no|not|never|without|pending|tbd|todo|unknown|unverified|unconfirmed|unchecked|unvalidated|impossible|unattainable|fail(?:ure|ed|ing|s)?|inconclusive|error|missing|blocked|did(?:n't| not)|does(?:n't| not)|do(?:n't| not)|is(?:n't| not)|are(?:n't| not)|was(?:n't| not)|were(?:n't| not)|would(?:n't| not)|won(?:'t| not)|could(?:n't| not)|should(?:n't| not)|has(?:n't| not)|have(?:n't| not)|cannot|can't|unable|unavailable|broken|zero)\b/i.exec(withoutObservedCounts);
