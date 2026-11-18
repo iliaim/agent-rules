@@ -24,7 +24,12 @@ function markdownAngleEnd(text, start) {
   for (let i = start; i < text.length; i++) {
     const char = text[i];
     if (char === '\\' && ['<', '>', '\\'].includes(text[i + 1])) i++;
-    else if (char === '>') return i + 1;
+    else if (char === '>') {
+      // A prospective destination must actually close the Markdown link. Otherwise a
+      // later bracket may belong to the surrounding observation prose.
+      const closing = /^(?:[ \t]+(?:"(?:\\[^\r\n]|[^"\\\r\n])*"|'(?:\\[^\r\n]|[^'\\\r\n])*'|\((?:\\[^\r\n]|[^()\\\r\n])*\)))?[ \t]*\)/;
+      return closing.test(text.slice(i + 1)) ? i + 1 : start;
+    }
     else if (char === '<' || char === '\r' || char === '\n') break;
   }
   return start;
@@ -39,9 +44,10 @@ function withoutEvidenceUrls(value) {
     const before = text.slice(cursor, match.index);
     parts.push(before, ' ');
     const angle = match[0].startsWith('<');
-    const parenthesized = before.trimEnd().endsWith('(');
+    const lead = before.trimEnd();
+    const parenthesized = lead.endsWith('(');
     const start = urlStart.lastIndex;
-    const wrappedEnd = angle && parenthesized ? markdownAngleEnd(text, start) : start;
+    const wrappedEnd = angle && lead.endsWith('](') ? markdownAngleEnd(text, start) : start;
     let depth = 0;
     let end = wrappedEnd;
     // An angle-wrapped Markdown destination may have escaped brackets and spaces. A raw
