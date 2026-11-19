@@ -121,13 +121,6 @@ export function canonicalTimelineUrl(issue, repo) {
   return canonical;
 }
 
-export function evidenceAfterEpoch(comments, epoch, until = Infinity) {
-  return comments.filter((comment) => {
-    const time = Date.parse(comment.created_at);
-    return time > epoch && time < until;
-  });
-}
-
 function commentNumericId(comment) {
   if (Number.isInteger(comment?.id)) return comment.id;
   const match = String(comment?.html_url || '').match(/#issuecomment-(\d+)$/);

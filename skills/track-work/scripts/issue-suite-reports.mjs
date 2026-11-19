@@ -122,6 +122,7 @@ test('report: exposes an actionable repair for a complete quiet-claim audit', as
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('in%3Acomments'), validSearchEnvelope([issue])],
     [(a) => isCmd(a, 'api') && a[1].includes('state%3Aclosed'), validSearchEnvelope([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/commits?'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([
       { body: 'Log · claimed: someone · repo', created_at: '2026-09-15T00:00:00Z' },
     ])],
@@ -754,6 +755,7 @@ test('report: lists open issues whose active claim has been quiet for staleClaim
     ])],
     [(a) => isCmd(a, 'api') && a[1].includes('/commits?'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([
       { body: 'Log · claimed: someone · repo', created_at: '2026-09-15T00:00:00Z' },
     ])],
@@ -761,6 +763,23 @@ test('report: lists open issues whose active claim has been quiet for staleClaim
   const code = await run(['report', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.match(stdout.text(), /Claimed but quiet 3\+ days: 1 . #8\(10\.5d\)/);
+});
+
+test('report marks quiet-claim coverage incomplete when reopen history is unavailable', async () => {
+  const { deps, stdout } = reportDeps({ open: [{ number: 8, title: 'quiet work' }] });
+  const base = deps.gh;
+  deps.gh = (args, opts) => {
+    if (isCmd(args, 'api') && String(args[1]).endsWith('/timeline')) return { status: 1, stdout: '', stderr: 'temporary timeline failure' };
+    if (isCmd(args, 'api') && String(args[1]).endsWith('/comments')) return okJson([
+      { body: 'Log · claimed: worker · repo\nClaim token: 11111111-1111-4111-8111-111111111111', created_at: '2026-09-15T00:00:00Z' },
+    ]);
+    return base(args, opts);
+  };
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
+  const data = JSON.parse(stdout.text());
+  assert.equal(data.coverage.quietClaims.complete, false);
+  assert.deepEqual(data.truncatedSections, ['quiet-claims review']);
+  assert.deepEqual(data.repairableFindings, []);
 });
 
 test('report compares a fractional stale threshold before rounding display age', async () => {
@@ -856,18 +875,18 @@ for (const json of [false, true]) {
     const { deps, stdout } = report59Candidates();
     const code = await run(['report', '--repo', REPO, ...(json ? ['--json'] : [])], deps);
     assert.equal(code, EXIT_CODES.OK);
-    assert.equal(deps.gh.calls.length, 62); // Three searches, plus 59 comment reads; a quiet label reads no branch.
+    assert.equal(deps.gh.calls.length, 121); // Three searches, 59 comment reads and 59 reopen-history reads.
     assert.equal(deps.gh.calls.filter((a) => a[1].endsWith('/comments')).length, 59);
     assert.equal(deps.gh.calls.some((a) => a[1].endsWith('/issues/60/comments')), false);
     if (json) {
       const data = JSON.parse(stdout.text());
-      assert.deepEqual(data.coverage.quietClaims, { eligible: 59, examined: 59, callsUsed: 60, complete: true });
+      assert.deepEqual(data.coverage.quietClaims, { eligible: 59, examined: 59, callsUsed: 119, complete: true });
       assert.deepEqual(data.coverage.closedAsDone, { eligible: 0, examined: 0, callsUsed: 1, complete: true });
       assert.equal(data.claimedButQuiet.length, 59);
       assert.equal(data.repairableFindings.length, 59);
       assert.deepEqual(data.truncatedSections, []);
     } else {
-      assert.match(stdout.text(), /Quiet-claims review coverage: 59\/59 examined \(60 gh invocations, complete\)/);
+      assert.match(stdout.text(), /Quiet-claims review coverage: 59\/59 examined \(119 gh invocations, complete\)/);
       assert.match(stdout.text(), /Repair #59:/);
       assert.doesNotMatch(stdout.text(), /Note: some sections were incomplete|cap reached/);
     }
@@ -884,8 +903,8 @@ for (const [name, failure] of [
     const { deps, stdout } = report59Candidates({ failure });
     assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
     const data = JSON.parse(stdout.text());
-    assert.equal(deps.gh.calls.length, 62);
-    assert.deepEqual(data.coverage.quietClaims, { eligible: 59, examined: 58, callsUsed: 60, complete: false });
+    assert.equal(deps.gh.calls.length, 120);
+    assert.deepEqual(data.coverage.quietClaims, { eligible: 59, examined: 58, callsUsed: 118, complete: false });
     assert.equal(data.coverage.closedAsDone.complete, true);
     assert.deepEqual(data.truncatedSections, ['quiet-claims review']);
     assert.equal(data.claimedButQuiet.length, 58);
@@ -901,9 +920,9 @@ test('report: closed audit does not exhaust the 59-candidate quiet-claim workloa
   const { deps, stdout } = report59Candidates({ closed });
   assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.OK);
   const data = JSON.parse(stdout.text());
-  assert.equal(deps.gh.calls.length, 64); // Three searches, 59 comments, one closed comment and timeline.
+  assert.equal(deps.gh.calls.length, 123); // Three searches, comments, and reopen-history reads for active claims.
   assert.deepEqual(data.coverage.closedAsDone, { eligible: 1, examined: 1, callsUsed: 3, complete: true });
-  assert.deepEqual(data.coverage.quietClaims, { eligible: 59, examined: 59, callsUsed: 60, complete: true });
+  assert.deepEqual(data.coverage.quietClaims, { eligible: 59, examined: 59, callsUsed: 119, complete: true });
   assert.equal(data.repairableFindings.length, 59);
   assert.deepEqual(data.truncatedSections, []);
 });
@@ -1626,7 +1645,7 @@ test('report --claims-only: four-worker queue fully accounts for canonical candi
   assert.equal(await run(['report', '--claims-only', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
   const data = JSON.parse(stdout.text());
   assert.equal(data.auditScope, 'quiet-claims');
-  assert.deepEqual(data.coverage.quietClaims, { eligible: 7, examined: 7, callsUsed: 8, complete: true });
+  assert.deepEqual(data.coverage.quietClaims, { eligible: 7, examined: 7, callsUsed: 15, complete: true });
   assert.equal(calls.filter((args) => args[0] === 'api' && /\/issues\/\d+\/comments$/.test(args[1])).length, 7);
   assert.equal(peak > 1, true);
   assert.equal(peak <= 4, true);
@@ -1638,6 +1657,37 @@ test('report --claims-only: four-worker queue fully accounts for canonical candi
   }
 });
 
+test('report --claims-only filters claims from before reopen and keeps current claims', async () => {
+  const issues = [quietClaimIssue(41), quietClaimIssue(42)];
+  const comments = new Map([
+    [41, okJson([quietClaimComment(41, 141, 'Log · claimed: old-worker\nClaim token: 11111111-1111-4111-8111-111111111111', '2026-09-10T11:00:00Z')])],
+    [42, okJson([
+      quietClaimComment(42, 241, 'Log · claimed: old-worker\nClaim token: 11111111-1111-4111-8111-111111111111', '2026-09-10T11:00:00Z'),
+      quietClaimComment(42, 242, 'Log · claimed: new-worker\nClaim token: 22222222-2222-4222-8222-222222222222', '2026-09-21T12:00:00Z'),
+    ])],
+  ]);
+  const timelines = new Map([[41, [{ event: 'reopened', created_at: '2026-09-20T11:30:00Z' }]], [42, [{ event: 'reopened', created_at: '2026-09-20T11:30:00Z' }]]]);
+  const { deps, stdout } = claimsOnlyDeps({ issues, comments, timelines });
+  assert.equal(await run(['report', '--claims-only', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.claimedButQuiet.map((claim) => claim.number), [42]);
+  assert.deepEqual(data.coverage.quietClaims, { eligible: 2, examined: 2, callsUsed: 5, complete: true });
+});
+
+test('report --claims-only withholds results when a claim timeline is unreadable', async () => {
+  const issue = quietClaimIssue(43);
+  const { deps, stdout } = claimsOnlyDeps({
+    issues: [issue],
+    comments: new Map([[43, okJson([quietClaimComment(43, 143, 'Log · claimed: worker · checkout')])]]),
+    failTimeline: new Set([43]),
+  });
+  assert.equal(await run(['report', '--claims-only', '--json', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.coverage.quietClaims, { eligible: 1, examined: 1, callsUsed: 3, complete: false });
+  assert.deepEqual(data.failedCandidates, [{ number: 43, code: 'request-failed' }]);
+  assert.deepEqual(data.claimedButQuiet, []);
+});
+
 test('report --claims-only: text output names its limited audit scope', async () => {
   const issue = quietClaimIssue(31);
   const { deps, stdout } = claimsOnlyDeps({
@@ -1647,7 +1697,7 @@ test('report --claims-only: text output names its limited audit scope', async ()
   assert.equal(await run(['report', '--claims-only', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.match(stdout.text(), /quiet-claims only/);
   assert.match(stdout.text(), /not a full backlog or closure audit/);
-  assert.match(stdout.text(), /Quiet-claims review coverage: 1\/1 examined \(2 gh invocations, complete\)/);
+  assert.match(stdout.text(), /Quiet-claims review coverage: 1\/1 examined \(3 gh invocations, complete\)/);
   assert.doesNotMatch(stdout.text(), /Backlog:|Closed-as-done review coverage/);
 });
 
@@ -1697,7 +1747,7 @@ test('report --claims-only: a failed candidate drains the queue and withholds al
   const { deps, stdout, stderr, calls } = claimsOnlyDeps({ issues, comments });
   assert.equal(await run(['report', '--claims-only', '--json', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   const data = JSON.parse(stdout.text());
-  assert.deepEqual(data.coverage.quietClaims, { eligible: 3, examined: 2, callsUsed: 4, complete: false });
+  assert.deepEqual(data.coverage.quietClaims, { eligible: 3, examined: 2, callsUsed: 6, complete: false });
   assert.deepEqual(data.failedCandidates, [{ number: 1, code: 'request-failed' }]);
   assert.deepEqual(data.claimedButQuiet, []);
   assert.deepEqual(data.repairableFindings, []);

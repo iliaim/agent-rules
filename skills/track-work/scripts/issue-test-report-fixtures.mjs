@@ -9,7 +9,8 @@ const { claimGitMock } = claimFixtures;
 function claimsScenario(entries) {
   const issues = entries.map((entry) => completeSearchIssue({ number: entry.number, title: entry.title, labels: [], body: '' }));
   const comments = new Map(entries.map((entry) => [entry.number, okJson(entry.comments)]));
-  return claimsOnlyDeps({ issues, comments });
+  const timelines = new Map(entries.filter((entry) => entry.timeline).map((entry) => [entry.number, entry.timeline]));
+  return claimsOnlyDeps({ issues, comments, timelines });
 }
 
 function reportDeps({ open = [], closed = [], settingsJson, legacyFile } = {}) {
@@ -130,7 +131,7 @@ function quietClaimIssue(number) {
   return completeSearchIssue({ number, title: `quiet ${number}`, labels: [], body: '' });
 }
 
-function claimsOnlyDeps({ issues = [], searchResult, comments = new Map(), repoResult } = {}) {
+function claimsOnlyDeps({ issues = [], searchResult, comments = new Map(), repoResult, timelines = new Map(), failTimeline = new Set() } = {}) {
   const { deps, stdout, stderr } = makeDeps();
   const calls = [];
   deps.gh = () => { throw new Error('synchronous gh must not be used by claims-only report'); };
@@ -144,6 +145,11 @@ function claimsOnlyDeps({ issues = [], searchResult, comments = new Map(), repoR
       return searchResult === undefined ? validSearchEnvelope(issues) : searchResult;
     }
     if (args[0] === 'api' && String(args[1]).includes('/commits?')) return okJson([]);
+    const timeline = String(args[1] || '').match(/\/issues\/(\d+)\/timeline$/);
+    if (timeline) {
+      const number = Number(timeline[1]);
+      return failTimeline.has(number) ? { status: 1, stdout: '', stderr: 'boom' } : okJson(timelines.get(number) || []);
+    }
     const match = String(args[1] || '').match(/\/issues\/(\d+)\/comments$/);
     if (match) {
       const response = comments.get(Number(match[1]));
@@ -182,7 +188,7 @@ const lbl = (...names) => names.map((name) => ({ name }));
 
 // --- sweep: list held quiet claims (never releases, fightcardai#17685) and finished parents (FightCard #17250 slice 2) ---
 
-function sweepDeps({ claims = new Map(), parents = [], subIssues = new Map(), commits = [], parentBodies = new Map() } = {}) {
+function sweepDeps({ claims = new Map(), parents = [], subIssues = new Map(), commits = [], parentBodies = new Map(), timelines = new Map(), failTimeline = new Set() } = {}) {
   const issues = [...claims.keys()].map((number) => quietClaimIssue(number));
   const openAll = [...issues, ...parents.map((parent) => completeSearchIssue(parent))];
   const comments = new Map([...claims].map(([number, list]) => [number, [...list]]));
@@ -196,7 +202,10 @@ function sweepDeps({ claims = new Map(), parents = [], subIssues = new Map(), co
       const number = Number(a[1].match(/issues\/(\d+)$/)[1]);
       return okJson({ number, state: 'open', title: `parent ${number}`, labels: [{ name: 'type:change' }], body: parentBodies.get(number).body, html_url: `https://github.com/${REPO}/issues/${number}`, url: `https://api.github.com/repos/${REPO}/issues/${number}`, created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' });
     }],
-    [(a) => isCmd(a, 'api') && /issues\/\d+\/timeline/.test(a[1]), okJson([])],
+    [(a) => isCmd(a, 'api') && /issues\/(\d+)\/timeline/.test(a[1]), (a) => {
+      const number = Number(a[1].match(/issues\/(\d+)\/timeline/)[1]);
+      return failTimeline.has(number) ? { status: 1, stdout: '', stderr: 'boom' } : okJson(timelines.get(number) || []);
+    }],
     [(a) => isCmd(a, 'api') && /issues\/\d+\/comments/.test(a[1]) && parentBodies.has(Number(a[1].match(/issues\/(\d+)\//)[1])), (a) => rawArrayPages([parentBodies.get(Number(a[1].match(/issues\/(\d+)\//)[1])).comments || []])],
     [(a) => isCmd(a, 'api') && /\/sub_issues$/.test(a[1]), (a) => okJson(subIssues.get(Number(a[1].match(/issues\/(\d+)\//)[1])) || [])],
     [(a) => isCmd(a, 'api') && /\/comments$/.test(a[1]), (a) => rawArrayPages([comments.get(Number(a[1].match(/issues\/(\d+)\//)[1])) || []])],

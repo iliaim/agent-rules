@@ -13,6 +13,7 @@ const {
   EXIT_CODES,
   REPO,
   readyIssue,
+  quietClaimComment,
   lbl,
   sweepClaim,
   SWEEP_PARENT,
@@ -43,6 +44,32 @@ test('ready lists eligible issues P0 first, then P1, then oldest, and skips owne
   assert.deepEqual(data.ready.map((item) => item.number), [3, 2, 8, 1]);
   assert.deepEqual(data.ready.map((item) => item.priority), ['P0', 'P1', null, null]);
   assert.equal(data.complete, true);
+});
+
+test('ready offers work whose only claim predates the latest reopen', async () => {
+  const issue = readyIssue(20);
+  const ready = readyDeps({
+    issues: [issue],
+    comments: new Map([[20, [quietClaimComment(20, 120, 'Log · claimed: previous-worker\nClaim token: 11111111-1111-4111-8111-111111111111', '2026-09-25T11:00:00Z')]]]),
+    timelines: new Map([[20, [{ event: 'reopened', created_at: '2026-09-25T11:30:00Z' }]]]),
+  });
+  assert.equal(await run(['ready', '--json', '--repo', REPO], ready.deps), EXIT_CODES.OK);
+  const data = JSON.parse(ready.stdout.text());
+  assert.deepEqual(data.ready.map((candidate) => candidate.number), [20]);
+  assert.deepEqual(data.unknown, []);
+});
+
+test('ready marks a candidate unknown when its claim reopen history cannot be read', async () => {
+  const issue = readyIssue(21);
+  const ready = readyDeps({
+    issues: [issue],
+    comments: new Map([[21, [quietClaimComment(21, 121, 'Log · claimed: previous-worker\nClaim token: 11111111-1111-4111-8111-111111111111')]]]),
+    failTimeline: new Set([21]),
+  });
+  assert.equal(await run(['ready', '--json', '--repo', REPO], ready.deps), EXIT_CODES.INCOMPLETE);
+  const data = JSON.parse(ready.stdout.text());
+  assert.deepEqual(data.ready, []);
+  assert.deepEqual(data.unknown, [21]);
 });
 
 test('ready stops reading once it has enough, so calls stay bounded by the limit', async () => {
@@ -111,6 +138,17 @@ test('sweep --dry-run lists quiet claims as held and finished parents with the o
   assert.equal(data.dryRun, true);
   assert.equal(posted.length, 0);
   assert.equal(calls.some((a) => a[0] === 'issue' && a[1] !== 'comment'), false);
+});
+
+test('sweep omits a claim from before the latest reopen', async () => {
+  const { deps, stdout } = sweepDeps({
+    claims: new Map([[1, [sweepClaim(1, 101, 'previous-worker · x', '11111111-1111-4111-8111-111111111111', '2026-09-01T00:00:00Z')]]]),
+    timelines: new Map([[1, [{ event: 'reopened', created_at: '2026-09-02T00:00:00Z' }]]]),
+  });
+  assert.equal(await run(['sweep', '--dry-run', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.heldClaims, []);
+  assert.deepEqual(data.releasedClaims, []);
 });
 
 test('sweep lists a finished parent only when it would pass the close gate: unproven criteria of its own keep it off the list', async () => {

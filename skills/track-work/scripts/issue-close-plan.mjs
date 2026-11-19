@@ -3,10 +3,10 @@ import { hasLabel, labelName } from './issue-backlog.mjs';
 import {
   canonicalTimelineUrl,
   closureCommentMatches,
-  evidenceAfterEpoch,
   extractVerifiedEvidence,
   findLatestClosureComment,
 } from './closure-evidence.mjs';
+import { evidenceAfterEpoch } from './issue-history.mjs';
 import {
   evidenceContextProblem,
   hasDurablePointer,
