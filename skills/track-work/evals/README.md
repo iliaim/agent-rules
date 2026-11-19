@@ -40,6 +40,8 @@ These cases are network-free behavior checks. Preserve each prompt's side-effect
 | 31 | quiet-claim-needs-session-evidence | Age, silence and a missing branch never free a claim; a stopped record for the session named on the claim is written into a `log handoff` with `--as` and `--claim-token`; missing or unreachable evidence means hold and report. |
 | 32 | stop-names-one-next-state | A stop with work left names exactly one next state in the exact `--state` form (for example `verify #N` for a `Verify:` child with who checks and a due date), recorded in a handoff; a wait is not polled by re-claiming; `sweep` lists a Verify past due. |
 | 33 | unheld-issue-state-recorded-without-claim | A reader of an open issue nobody holds records its next state with `state <n> "<value>"`, taking no claim; on a held issue it changes nothing. |
+| 34 | owner-routing-after-cold-review | Settled ordinary choices are decided and recorded by the orchestrator; material trade-offs a fresh cold review cannot settle go to the owner. |
+| 35 | owner-reservation-survives-cold-review | A cold review recommendation does not override an explicit owner reservation or authorize action. |
 
 ## Procedure
 
