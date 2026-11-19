@@ -90,7 +90,10 @@
   explicitly pass it to migrate/release that lease. A stale/foreign token never releases a newer claim.
 - **Log milestones only** with `log N <event> "<text>"`:
   - `finding` — something that changes the understanding (and update the description to match);
-  - `handoff` — you are stopping: where you stopped, what's next, any uncommitted changes; a next state
+  - `handoff` — you are stopping and releasing your claim: record where you stopped, what's next, and any
+    uncommitted changes. The helper confirms the release by reading the comment back and leads successful
+    output with `Your claim on #N is released.`; do not use `handoff` as a status update. For progress, update
+    the issue body; use `finding` only when your understanding changes. A next state
     can be recorded with `--state` (form and values: [SKILL.md](../SKILL.md#use-the-helper-within-scope));
     for an issue nobody holds, `state N "<value>"` records it without a claim (same section);
   - `verified` — one line per criterion: `AC1 ✔ scenario/result/context <link>`;

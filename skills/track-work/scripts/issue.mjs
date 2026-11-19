@@ -1639,12 +1639,20 @@ function cmdLog(args, flags, deps) {
     return EXIT_CODES.USAGE_ERROR;
   }
   if (!LOG_EVENTS.has(event)) {
-    printUsage(deps, `'${event ?? ''}' is not a loggable event`,
-      "'claimed' goes through `issue.mjs claim`; only finding, handoff, verified and blocked are logged directly",
-      `use one of: ${[...LOG_EVENTS].join(', ')}`);
+    if (event === 'progress' || event === 'status') {
+      printUsage(deps, `'${event}' is not a loggable event`,
+        'progress belongs in the issue body; use `finding` for changed understanding; `handoff` releases your claim',
+        'record progress in the issue body, log a finding for changed understanding, or use handoff only when stopping');
+    } else {
+      printUsage(deps, `'${event ?? ''}' is not a loggable event`,
+        "'claimed' goes through `issue.mjs claim`; only finding, handoff, verified and blocked are logged directly",
+        `use one of: ${[...LOG_EVENTS].join(', ')}`);
+    }
     return EXIT_CODES.USAGE_ERROR;
   }
   let nextState = null;
+  let handoffNote = null;
+  let handoffNotesStream = deps.stdout;
   const text = resolveTextInput(args[2], flags['text-file'], deps, 'log');
   if (text === null) return EXIT_CODES.USAGE_ERROR;
   if (!text || !text.trim()) {
@@ -1653,14 +1661,15 @@ function cmdLog(args, flags, deps) {
     return EXIT_CODES.USAGE_ERROR;
   }
 
-  for (const warning of lintLogText(event, text)) print(deps.stdout, warning);
+  const lintWarningsStream = event === 'handoff' ? deps.stderr : deps.stdout;
+  for (const warning of lintLogText(event, text)) print(lintWarningsStream, warning);
   if (event === 'handoff') {
-    const notes = flags.json ? deps.stderr : deps.stdout;
+    handoffNotesStream = flags.json ? deps.stderr : deps.stdout;
     const state = flags.state === undefined ? null : parseNextState(flags.state);
     nextState = state;
     if (state) { /* written last, see readNextState */ }
-    else if (flags.state === undefined) print(notes, NO_NEXT_STATE_ADVICE);
-    else print(notes, `Note: ${JSON.stringify(String(flags.state).slice(0, 60))} is not a valid next state (${NEXT_STATE_FORMS}); the handoff is posted without one.`);
+    else if (flags.state === undefined) handoffNote = NO_NEXT_STATE_ADVICE;
+    else handoffNote = `Note: ${JSON.stringify(String(flags.state).slice(0, 60))} is not a valid next state (${NEXT_STATE_FORMS}); the handoff is posted without one.`;
   }
 
   const repo = repoOrFail(flags, deps);
@@ -1690,6 +1699,15 @@ function cmdLog(args, flags, deps) {
     const leaseActive = active?.token ? active : null;
 
     const commentsList = parsedComments.value || [];
+    const identity = computeIdentity(flags, deps);
+    const priorHandoff = event === 'handoff' ? commentsList.find((comment) => {
+      const body = comment.body || '';
+      return body.startsWith(`Log · handoff: ${text}\n`)
+        && body.split(/\r?\n/).includes(`Log key: ${logKey}`)
+        && body.split(/\r?\n/).includes(`Claim identity: ${identity}`)
+        && Boolean(body.match(/^Claim token: ([^\s]+)/m))
+        && (!claimToken || body.split(/\r?\n/).includes(`Claim token: ${claimToken}`));
+    }) : null;
     const latestLogComment = [...commentsList].reverse().find((c) => /^\s*Log · [a-z]+:/im.test(c.body || ''));
     const targetComment = latestLogComment || commentsList[commentsList.length - 1];
     if (targetComment) {
@@ -1708,12 +1726,17 @@ function cmdLog(args, flags, deps) {
 
         if (isTextMatch || isBlockerMatch || isWaitMatch) {
           if (event !== 'handoff' || !leaseActive) {
-            const dupResult = { issue: n, event, deduplicated: true, posted: false, message: 'Duplicate consecutive log suppressed.' };
-            if (flags.json) {
-              print(deps.stdout, JSON.stringify(dupResult));
+            if (event === 'handoff' && !leaseActive && priorHandoff) {
+              print(deps.stdout, `Your claim on #${n} is released. Handoff already recorded; Current claim: none; next claimant confirmation remains separate.`);
             } else {
-              print(deps.stdout, `Duplicate consecutive log suppressed on #${n} for ${event}.`);
+              const dupResult = { issue: n, event, deduplicated: true, posted: false, message: 'Duplicate consecutive log suppressed.' };
+              if (flags.json) {
+                print(deps.stdout, JSON.stringify(dupResult));
+              } else {
+                print(deps.stdout, `Duplicate consecutive log suppressed on #${n} for ${event}.`);
+              }
             }
+            if (handoffNote) print(handoffNotesStream, handoffNote);
             return EXIT_CODES.OK;
           }
         }
@@ -1724,20 +1747,12 @@ function cmdLog(args, flags, deps) {
       print(deps.stderr, msg(`no active claim exists on #${n}`, 'claim activity cannot be recorded against a released lease', 're-read current eligibility and claim the issue before logging activity'));
       return EXIT_CODES.CLAIM_LOST;
     }
-    const identity = computeIdentity(flags, deps);
     if (event === 'handoff') {
-      const prior = parsedComments.value.find((comment) => {
-        const body = comment.body || '';
-        return body.startsWith(`Log · handoff: ${text}\n`)
-          && body.split(/\r?\n/).includes(`Log key: ${logKey}`)
-          && body.split(/\r?\n/).includes(`Claim identity: ${identity}`)
-          && Boolean(body.match(/^Claim token: ([^\s]+)/m))
-          && (!claimToken || body.split(/\r?\n/).includes(`Claim token: ${claimToken}`));
-      });
-      if (prior) {
-        const priorToken = prior.body.match(/^Claim token: ([^\s]+)/m)?.[1];
+      if (priorHandoff) {
+        const priorToken = priorHandoff.body.match(/^Claim token: ([^\s]+)/m)?.[1];
         if (!leaseActive || (leaseActive.token !== priorToken && leaseActive.identity !== identity)) {
-          print(deps.stdout, `Handoff already recorded on #${n}; prior claim token is released. Current claim: ${leaseActive ? leaseActive.identity : 'none'}; next claimant confirmation remains separate.`);
+          print(deps.stdout, `Your claim on #${n} is released. Handoff already recorded; Current claim: ${leaseActive ? leaseActive.identity : 'none'}; next claimant confirmation remains separate.`);
+          if (handoffNote) print(handoffNotesStream, handoffNote);
           return EXIT_CODES.OK;
         }
       }
@@ -1760,6 +1775,7 @@ function cmdLog(args, flags, deps) {
   const commentArgs = ['issue', 'comment', String(n), '--repo', repo, '--body', commentBody];
 
   if (flags['dry-run']) {
+    if (handoffNote) print(handoffNotesStream, handoffNote);
     printDryRun(deps, [commentArgs]);
     return EXIT_CODES.OK;
   }
@@ -1803,7 +1819,8 @@ function cmdLog(args, flags, deps) {
       return EXIT_CODES.MUTATION_RECONCILE_REQUIRED;
     }
     const currentClaim = after?.token ? after.identity : 'none';
-    print(deps.stdout, `Handoff comment recorded on #${n}; old claim token released. Current claim: ${currentClaim}; next claimant confirmation remains separate.`);
+    print(deps.stdout, `Your claim on #${n} is released. Handoff comment recorded; Current claim: ${currentClaim}; next claimant confirmation remains separate.`);
+    if (handoffNote) print(handoffNotesStream, handoffNote);
     return EXIT_CODES.OK;
   }
   print(deps.stdout, `Logged on #${n}: ${posted.result.stdout.trim()}`);
