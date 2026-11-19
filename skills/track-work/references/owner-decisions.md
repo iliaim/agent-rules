@@ -13,7 +13,7 @@ helper and how to launch it.
 
 ## Ask in chat or file an issue
 
-- **Look first, chat or issue.** Check for an existing answer before asking (step 1 under
+- **Look first, chat or issue.** Check for an existing answer before asking (step 2 under
   [File a question](#file-a-question)).
 - **Chat** when the owner is in this session now and the answer only steers this session's own work.
 - **`Decide:` issue** for everything else: the owner is away or has not answered by the end of the turn, the
@@ -27,7 +27,13 @@ helper and how to launch it.
 
 ## File a question
 
-1. **Look before asking.** Search closed and open `Decide:` issues, not only `needs:owner`, with synonyms (budget, cap,
+1. **Check who owns the choice.** Check the repository's applicable list of decisions reserved for the owner and any
+   explicit reservation for this choice. For an unreserved choice, research the relevant requirements, evidence, and
+   repository direction. When uncertainty remains, get a fresh independent cold review against that material. If the
+   evidence, rules, or review settle the choice, the orchestrator decides and records the rationale without asking the
+   owner. Ask the owner only when the choice is reserved or a fresh review cannot settle a material choice. A reviewer's
+   recommendation does not override an owner reservation.
+2. **Look before asking.** Search closed and open `Decide:` issues, not only `needs:owner`, with synonyms (budget, cap,
    limit, spend). Leave out any `in:title,body` qualifier: it skips comments, and owner answers often sit in comments.
    `gh issue list --state all --limit 100 --search "<topic words>"`. Also search any older decision notes the
    repository keeps (for example with `git grep -n -i "<topic>" -- <notes folder>`); they can name an answer but are
@@ -35,16 +41,16 @@ helper and how to launch it.
    repository has (`gh issue view <n> --comments`). Search results do not show comment text, so open a hit when its title does not settle
    it. An existing answer is reused, never re-asked. If it is partly answered, ask only the missing part and quote the
    earlier answer. Add to a matching open issue rather than asking twice.
-2. Run `new decide "<the one choice>"`, and fill the template so it can be read cold. One outcome per issue. Title it
+3. Run `new decide "<the one choice>"`, and fill the template so it can be read cold. One outcome per issue. Title it
    by topic and put the search keywords (synonyms included) on the template's `Search words:` line in the Background;
    `new` then also searches open and closed issues, bodies and comments, for them and prints what it finds as advice. Mark the waiting work `--blocked-by` it.
-3. **Ask the whole chain once.** When an outcome needs several owner steps (approval, budget, account, key, visual),
+4. **Ask the whole chain once.** When an outcome needs several owner steps (approval, budget, account, key, visual),
    ask all of them in the first question, chat or issue, so the owner answers once. In an issue, list them as
    numbered parts of that issue. Do not split them across later sessions.
-4. Agents post as the owner's GitHub account, so GitHub sends the owner no notification. In an interactive session,
+5. Agents post as the owner's GitHub account, so GitHub sends the owner no notification. In an interactive session,
    tell the owner the question was filed and link it.
-5. With more than about seven questions open, merge or defer one before adding another.
-6. **Visuals, only when the choice is visual.** Link a preview URL for UI or code changes. For a comparison, link a
+6. With more than about seven questions open, merge or defer one before adding another.
+7. **Visuals, only when the choice is visual.** Link a preview URL for UI or code changes. For a comparison, link a
    screenshot or a small throwaway HTML page: a private Claude Artifact when a Claude session asks, otherwise a file
    committed to the question's branch. Put the link in the issue body. Do not rely on an image showing inline, and
    keep the text complete without it.
