@@ -17,10 +17,15 @@ export function parseSections(body) {
   return sections;
 }
 
+const SUBMISSION_KEY_COMMENT = /^<!-- track-work submission-key: [A-Za-z0-9-]{16,128} -->$/;
+
 // A section is unfilled when empty or when any prose line still contains a template placeholder.
 // Angle brackets inside inline or fenced code remain valid content.
 export function isEmptyOrPlaceholder(content) {
-  const text = (content || '').trim();
+  const text = (content || '').split(/\r?\n/)
+    .filter((line) => !SUBMISSION_KEY_COMMENT.test(line.trim()))
+    .join('\n')
+    .trim();
   if (!text) return true;
   const prose = text.replace(/```[\s\S]*?```/g, '').replace(/`[^`\n]*`/g, '');
   return prose.split('\n').some((line) => /<[^<>\n]{3,}>/.test(line));
