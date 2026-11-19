@@ -274,6 +274,32 @@ test('close: Decide and Investigate issues require their outcome contract', asyn
   assert.match(investigate.stdout.text(), /incomplete findings/);
 });
 
+test('close: a trailing submission-key comment does not make filled Investigate Follow-ups a placeholder', async () => {
+  const issueBody = [
+    '## Findings', 'The reported behavior was reproduced.',
+    '## Recommendation', 'No code change is needed.',
+    '## Follow-ups', 'No further investigation is required.',
+    '<!-- track-work submission-key: 0123456789abcdef -->',
+  ].join('\n');
+  const { deps, stdout } = closeDeps({ issueTitle: 'Investigate: check the reported behavior', issueBody, comments: [] });
+  assert.equal(await run(['close', '7', '--done', 'investigation complete', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment')).length, 1);
+  assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'close')).length, 1);
+});
+
+test('close: a real placeholder in Investigate Follow-ups still refuses with a trailing submission-key comment', async () => {
+  const issueBody = [
+    '## Findings', 'The reported behavior was reproduced.',
+    '## Recommendation', 'No code change is needed.',
+    '## Follow-ups', '<name the next follow-up>',
+    '<!-- track-work submission-key: 0123456789abcdef -->',
+  ].join('\n');
+  const { deps, stdout } = closeDeps({ issueTitle: 'Investigate: check the reported behavior', issueBody, comments: [] });
+  assert.equal(await run(['close', '7', '--done', 'investigation complete', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.match(stdout.text(), /required sections are missing or placeholders: Follow-ups/);
+  assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment') || isCmd(args, 'issue', 'close')).length, 0);
+});
+
 test('close --done: refuses an already-closed issue without issuing writes', async () => {
   const { deps, stdout } = closeDeps({ issueBody: CLOSE_BODY, issueState: 'closed', comments: [] });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
