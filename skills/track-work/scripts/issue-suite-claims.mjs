@@ -137,7 +137,7 @@ test('eligible reports malformed issue metadata as unknown without writing', asy
   const { deps, stdout } = claimDeps({ comments: [] });
   const base = deps.gh;
   deps.gh = (args, opts) => isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/5`
-    ? okJson({ number: 5, state: 'open', title: 'missing body', labels: [] })
+    ? okJson({ number: 5, state: 'open', title: 'missing body', labels: [], html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` })
     : base(args, opts);
   assert.equal(await run(['eligible', '5', '--json', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   assert.deepEqual(JSON.parse(stdout.text()), { number: 5, eligible: false, issueEligible: false, claimable: null, claimStatus: 'issue-state-unknown', reasons: ['unknown-metadata'], detail: 'issue metadata was incomplete', reviewDue: false });
@@ -161,6 +161,57 @@ test('lease is a read-only current identity and token lookup', async () => {
     active: { identity: 'current-worker · widgets', token, lastActivityAt: '2026-09-25T11:30:00.000Z', owner: null, ownerStatus: 'legacy' },
   });
   assert.equal(writes, 0);
+});
+
+test('lease returns no active claim for a closed issue', async () => {
+  const { deps, stdout } = claimDeps({
+    issueState: 'closed',
+    issueBody: null,
+    issueLabels: null,
+    comments: [{ body: 'Log · claimed: previous-worker · widgets\nClaim token: 11111111-1111-4111-8111-111111111111', created_at: '2026-09-25T11:00:00Z' }],
+  });
+  assert.equal(await run(['lease', '5', '--json', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.deepEqual(JSON.parse(stdout.text()), { number: 5, active: null });
+  assert.equal(deps.gh.calls.some((args) => isCmd(args, 'api') && args[1].endsWith('/comments')), false);
+});
+
+test('lease excludes a same-second claim timeline event that precedes reopen', async () => {
+  const at = '2026-09-25T11:30:00Z';
+  const { deps, stdout } = claimDeps({
+    comments: [{ id: 50, body: 'Log · claimed: previous-worker · widgets\nClaim token: 11111111-1111-4111-8111-111111111111', created_at: at, html_url: `https://github.com/${REPO}/issues/5#issuecomment-50` }],
+    timelines: [
+      { event: 'commented', id: 50, created_at: at },
+      { event: 'reopened', id: 51, created_at: at },
+    ],
+  });
+  assert.equal(await run(['lease', '5', '--json', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.deepEqual(JSON.parse(stdout.text()), { number: 5, active: null });
+});
+
+test('claim and eligible ignore an old lease after reopen, while a new lease remains active', async () => {
+  const oldToken = '11111111-1111-4111-8111-111111111111';
+  // GitHub timestamps have one-second precision; the timeline's commented event orders a fresh
+  // claim posted in the same second as reopen.
+  const timeline = [{ event: 'reopened', created_at: '2026-09-25T12:00:01Z' }];
+  const { deps, stdout } = claimDeps({
+    comments: [{ body: `Log · claimed: previous-worker · widgets\nClaim token: ${oldToken}`, created_at: '2026-09-25T11:00:00Z' }],
+    timelines: timeline,
+  });
+  assert.equal(await run(['eligible', '5', '--json', '--repo', REPO, '--as', 'new-worker · widgets'], deps), EXIT_CODES.OK);
+  assert.equal(JSON.parse(stdout.text()).claimStatus, 'unclaimed');
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'new-worker · widgets'], deps), EXIT_CODES.OK, stdout.text());
+  assert.match(stdout.text(), /Claimed #5/);
+  assert.equal(await run(['lease', '5', '--json', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.equal(JSON.parse(stdout.text().trim().split('\n').at(-1)).active.identity, 'new-worker · widgets');
+});
+
+test('claim refuses to write when reopen history is unreadable', async () => {
+  const { deps } = claimDeps({
+    comments: [{ body: 'Log · claimed: previous-worker · widgets\nClaim token: 11111111-1111-4111-8111-111111111111', created_at: '2026-09-25T11:00:00Z' }],
+    timelineResult: { status: 1, stdout: '', stderr: 'temporary timeline failure' },
+  });
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'new-worker · widgets'], deps), EXIT_CODES.INCOMPLETE);
+  assert.equal(deps.gh.calls.some((args) => isCmd(args, 'issue', 'comment')), false);
 });
 
 test('claim: a recorded wait blocks every execution write even after its review date', async () => {
@@ -210,9 +261,10 @@ test('claim: a due review cannot clear a waiting label without explicit time-onl
 test('claim fetches the named wait dependency even after it leaves the native blocker list', async () => {
   const comments = [];
   const { deps } = makeDeps({ git: claimGitMock(), gh: routerGh([
-    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', labels: ['waiting'], body: '<!-- track-work:wait\nreason: prerequisite\nresolution: prerequisite result\ndependency: 9\n-->' })],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', labels: ['waiting'], body: '<!-- track-work:wait\nreason: prerequisite\nresolution: prerequisite result\ndependency: 9\n-->', html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` })],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5/dependencies/blocked_by`, okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, okJson({ number: 9, state: 'closed', title: 'resolved prerequisite', body: '', labels: [] })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => {
       comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:01Z' });
@@ -356,8 +408,9 @@ test('claim: a foreign claim on a later array page blocks the write', async () =
   const { deps, stderr } = makeDeps({
     git: claimGitMock(),
     gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [] })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [], html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` })],
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5/dependencies/blocked_by`, okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), rawArrayPages([[], [foreign]])],
       [(a) => isCmd(a, 'issue', 'comment'), () => { throw new Error('must not write after a foreign claim'); }],
     ]),
@@ -632,6 +685,8 @@ test('log: a handoff missing "uncommitted" warns for that word only', async () =
   const token = '11111111-1111-4111-8111-111111111111';
   const comments = [{ body: `Log · claimed: ${identity}\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' }];
   const { deps, stdout, stderr } = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [], html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => {
       comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
@@ -667,8 +722,9 @@ test('handoff comment cannot release another claimant and owner handoff carries 
   const token = '11111111-1111-4111-8111-111111111111';
   const comments = [{ body: `Log · claimed: other-branch · other-repo\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' }];
   const { deps, stdout } = makeDeps({ git: claimGitMock(), gh: routerGh([
-    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [] })],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [], html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` })],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5/dependencies/blocked_by`, okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => {
       comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
@@ -694,6 +750,8 @@ test('handoff already recorded leads with the released claim state', async () =>
     { body: `Log · claimed: next-worker · widgets\nClaim token: ${nextToken}`, created_at: '2026-09-25T11:45:00Z' },
   ];
   const { deps, stdout } = makeDeps({ git: claimGitMock(), gh: routerGh([
+    [(args) => isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [], html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` })],
+    [(args) => isCmd(args, 'api') && args[1].includes('/timeline'), okJson([])],
     [(args) => isCmd(args, 'api') && args[1].includes('/comments'), () => okJson(comments)],
   ]) });
   assert.equal(await run(['log', '5', 'handoff', text, '--as', identity, '--repo', REPO], deps), EXIT_CODES.OK);
@@ -724,6 +782,8 @@ test('handoff retries an unbound same-key comment and confirms the bound token i
     { body: `Log · handoff: ${text}\nLog key: ${key}`, created_at: '2026-09-25T11:30:00Z' },
   ];
   const { deps, stdout } = makeDeps({ git: claimGitMock(), gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [], html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => {
       comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
@@ -740,10 +800,34 @@ test('handoff write without a confirming readback does not report success', asyn
   const token = '11111111-1111-4111-8111-111111111111';
   const comments = [{ body: `Log · claimed: feature-x · widgets\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' }];
   const { deps } = makeDeps({ git: claimGitMock(), gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [], html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
     [(a) => isCmd(a, 'issue', 'comment'), () => ({ status: 0, stdout: 'https://x/2\n', stderr: '' })],
   ]) });
   assert.equal(await run(['log', '5', 'handoff', 'stopped; next step is review; no uncommitted work', '--as', 'feature-x · widgets', '--repo', REPO], deps), EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+});
+
+test('old claim tokens cannot append activity after the issue reopens', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  const { deps } = claimDeps({
+    comments: [{ body: `Log · claimed: previous-worker · widgets\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' }],
+    timelines: [{ event: 'reopened', created_at: '2026-09-25T11:30:00Z' }],
+  });
+  assert.equal(await run(['log', '5', 'finding', 'old session activity', '--as', 'previous-worker · widgets', '--claim-token', token, '--repo', REPO], deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(deps.gh.calls.some((args) => isCmd(args, 'issue', 'comment')), false);
+});
+
+test('state may be recorded when the only claim predates the latest reopen', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  const harness = stateHarness(
+    [{ body: `Log · claimed: previous-worker · widgets\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' }],
+    'open',
+    [{ event: 'reopened', created_at: '2026-09-25T11:30:00Z' }],
+  );
+  assert.equal(await harness.state('ready'), EXIT_CODES.OK, harness.stdout.text());
+  assert.equal(harness.posted.length, 1);
+  assert.match(harness.posted[0], /Next state: ready/);
 });
 
 test('log: a verified line naming an AC with no URL warns', async () => {
@@ -948,8 +1032,9 @@ test('claim owner: confirmation still requires our token and matching tuple', as
       const ctx = claimDeps();
       let reads = 0;
       ctx.deps.gh = routerGh([
-        [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [] })],
+        [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [], html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` })],
         [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5/dependencies/blocked_by`, okJson([])],
+        [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
         [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => {
           if (++reads === 1) return okJson([]);
           if (mode === 'read-failure') return { status: 1, stdout: '', stderr: 'network failed' };
@@ -1290,10 +1375,24 @@ test('claims --json lists every active claim with identity, claimedAt, lastActiv
   assert.equal(data.claims[0].ageHours, 1);
   assert.equal('fields' in data.claims[0], false);
   assert.deepEqual(data.claims[2].fields, { host: 'mini' });
-  // one search + exactly one comments call per candidate; no per-issue state or branch calls
-  assert.deepEqual(data.coverage, { scope: 'all-open', eligible: 4, examined: 4, callsUsed: 5, complete: true });
+  // One timeline read per candidate with a raw active claim; no branch lookups.
+  assert.deepEqual(data.coverage, { scope: 'all-open', eligible: 4, examined: 4, callsUsed: 8, complete: true });
   assert.equal(claimsCommentsCalls(calls).length, 4);
+  assert.equal(calls.filter((args) => String(args[1]).endsWith('/timeline')).length, 3);
   assert.equal(calls.some((args) => String(args[1]).includes('/commits?')), false);
+});
+
+test('claims excludes pre-reopen claims and keeps post-reopen claims', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  const { deps, stdout } = claimsScenario([
+    { number: 1, title: 'old claim', comments: [quietClaimComment(1, 101, `Log · claimed: old-worker\nClaim token: ${token}`, '2026-09-25T11:00:00Z')], timeline: [{ event: 'reopened', created_at: '2026-09-25T11:30:00Z' }] },
+    { number: 2, title: 'new claim', comments: [
+      quietClaimComment(2, 201, `Log · claimed: old-worker\nClaim token: ${token}`, '2026-09-25T11:00:00Z'),
+      quietClaimComment(2, 202, 'Log · claimed: new-worker\nClaim token: 22222222-2222-4222-8222-222222222222', '2026-09-25T12:00:00Z'),
+    ], timeline: [{ event: 'reopened', created_at: '2026-09-25T11:30:00Z' }] },
+  ]);
+  assert.equal(await run(['claims', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  assert.deepEqual(JSON.parse(stdout.text()).claims.map((claim) => [claim.number, claim.identity]), [[2, 'new-worker']]);
 });
 
 test('claims: a released claim is not active, and a claim that was handed off is omitted', async () => {

@@ -96,6 +96,7 @@ import {
   findLatestClosureComment,
   verifyClosureEvidence,
 } from './closure-evidence.mjs';
+import { currentClaimComments as filterCurrentClaimComments, latestReopenEpoch } from './issue-history.mjs';
 import {
   extractBlockerKey,
   extractLogEvent,
@@ -786,7 +787,8 @@ function latestReopenTime(issue, deps, request = deps.gh, repo = null) {
   }
   // No --slurp: gh 2.46 merges paginated arrays itself; readPaginated handles both shapes.
   const args = ['api', timelineUrl, '--paginate'];
-  const result = request(args);
+  let result;
+  try { result = request(args); } catch { result = null; }
   if (!processSucceeded(result)) {
     reportGhFailure(deps, args, result);
     return { ok: false };
@@ -796,11 +798,49 @@ function latestReopenTime(issue, deps, request = deps.gh, repo = null) {
     print(deps.stderr, msg('issue timeline returned incomplete data', parsed.reason, 'repair the GitHub response and retry'));
     return { ok: false };
   }
-  const reopenTimes = parsed.value
-    .filter((event) => event.event.toLowerCase() === 'reopened')
-    .map((event) => Date.parse(event.created_at))
-    .filter(Number.isFinite);
-  return { ok: true, time: reopenTimes.length ? Math.max(...reopenTimes) : -Infinity, count: reopenTimes.length };
+  return { ok: true, ...latestReopenEpoch(parsed.value), events: parsed.value };
+}
+
+function resolveCurrentClaimComments(issue, comments, deps, repo, request = deps.gh) {
+  const current = filterCurrentClaimComments(issue, comments);
+  if (current.ok || current.reason !== 'timeline-required') return current;
+  const reopen = latestReopenTime(issue, deps, request, repo);
+  return reopen.ok
+    ? filterCurrentClaimComments(issue, comments, reopen.events)
+    : { ok: false };
+}
+
+async function currentClaimCommentsAsync(issue, comments, deps, repo, countCall = () => {}) {
+  const current = filterCurrentClaimComments(issue, comments);
+  if (current.ok || current.reason !== 'timeline-required') {
+    return current.ok ? current : { ...current, code: 'identity-mismatch' };
+  }
+
+  const timelineUrl = canonicalTimelineUrl(issue, repo);
+  if (!timelineUrl) {
+    print(deps.stderr, msg('issue timeline identity is invalid', 'reopen history cannot be checked safely', 'repair the GitHub issue identity and retry'));
+    return { ok: false, code: 'identity-mismatch' };
+  }
+  const args = ['api', timelineUrl, '--paginate'];
+  countCall();
+  let result;
+  try { result = await deps.ghAsync(args); } catch { result = null; }
+  if (!processSucceeded(result)) {
+    reportGhFailure(deps, args, result);
+    return { ok: false, code: 'request-failed' };
+  }
+  const parsed = readPaginated(result, 'issue timeline', isTimelineEvent);
+  if (!parsed.ok) {
+    print(deps.stderr, msg('issue timeline returned incomplete data', parsed.reason, 'repair the GitHub response and retry'));
+    return { ok: false, code: 'invalid-comment-response' };
+  }
+  const resolved = filterCurrentClaimComments(issue, comments, parsed.value);
+  return resolved.ok ? resolved : { ...resolved, code: 'invalid-comment-response' };
+}
+
+async function activeClaimForIssueAsync(issue, comments, deps, repo, countCall) {
+  const current = await currentClaimCommentsAsync(issue, comments, deps, repo, countCall);
+  return current.ok ? { ok: true, active: activeClaimStatus(current.comments) } : current;
 }
 
 function isValidDeferredVerify(issue, repo, parentNumber, successText, missingACs = [], deps) {
@@ -877,6 +917,15 @@ function cmdLease(args, flags, deps) {
   }
   const repo = repoOrFail(flags, deps);
   if (!repo) return EXIT_CODES.GH_FAILURE;
+  const issueRead = loadClaimIssue(deps, repo, number);
+  if (!issueRead.ok) {
+    print(deps.stderr, msg(`issue state for #${number} could not be confirmed`, issueRead.reason, 'repair issue access and re-run this read-only lookup'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  if (issueRead.issue.state === 'closed') {
+    print(deps.stdout, JSON.stringify({ number, active: null }));
+    return EXIT_CODES.OK;
+  }
   const commentsArgs = ['api', `repos/${repo}/issues/${number}/comments`, '--paginate'];
   let result;
   try { result = execGh(deps, commentsArgs); } catch { result = null; }
@@ -889,7 +938,9 @@ function cmdLease(args, flags, deps) {
     print(deps.stderr, msg(`claim state for #${number} could not be confirmed`, parsed.reason, 'repair the comments response and re-run this read-only lookup'));
     return EXIT_CODES.INCOMPLETE;
   }
-  const lease = activeClaimStatus(parsed.value);
+  const current = resolveCurrentClaimComments(issueRead.issue, parsed.value, deps, repo);
+  if (!current.ok) return EXIT_CODES.INCOMPLETE;
+  const lease = activeClaimStatus(current.comments);
   const active = lease?.token ? lease : null;
   print(deps.stdout, JSON.stringify({ number, active: active ? {
     identity: active.identity,
@@ -1185,20 +1236,30 @@ function cmdNew(args, flags, deps) {
   return EXIT_CODES.OK;
 }
 
-function loadClaimEligibility(deps, repo, issueNumber) {
+function loadClaimIssue(deps, repo, issueNumber) {
   const issueArgs = ['api', `repos/${repo}/issues/${issueNumber}`];
   let issueResult;
   try { issueResult = deps.gh(issueArgs); } catch { return { ok: false, reason: 'issue metadata could not be read' }; }
   if (!processSucceeded(issueResult)) return { ok: false, reason: 'issue metadata could not be read' };
   let issue;
   try { issue = JSON.parse(issueResult.stdout); } catch { return { ok: false, reason: 'issue metadata was malformed' }; }
-  if (!issue || issue.number !== issueNumber || !['open', 'closed'].includes(issue.state)
-      || typeof issue.body !== 'string' || !Array.isArray(issue.labels)
+  if (!issue || issue.number !== issueNumber || !hasCanonicalIssueIdentity(issue, repo, issueNumber)
+      || !['open', 'closed'].includes(issue.state)) {
+    return { ok: false, reason: 'issue metadata was incomplete' };
+  }
+  return { ok: true, issue };
+}
+
+function loadClaimEligibility(deps, repo, issueNumber) {
+  const loaded = loadClaimIssue(deps, repo, issueNumber);
+  if (!loaded.ok) return loaded;
+  const { issue } = loaded;
+  if (typeof issue.body !== 'string' || !Array.isArray(issue.labels)
       || issue.labels.some((label) => (typeof label === 'string' && !label)
         || (typeof label !== 'string' && (typeof label?.name !== 'string' || !label.name)))) {
     return { ok: false, reason: 'issue metadata was incomplete' };
   }
-  return loadEligibilityFromIssue(deps, repo, issue);
+  return { ...loadEligibilityFromIssue(deps, repo, issue), issue };
 }
 
 // Reads the native blocked-by list and dependency states for an issue already in hand.
@@ -1272,14 +1333,22 @@ function cmdEligible(args, flags, deps) {
   const identity = computeIdentity(flags, deps);
   const ownerRead = readClaimOwnerFile(flags, deps);
   if (!ownerRead.ok) return EXIT_CODES.USAGE_ERROR;
-  const commentsArgs = ['api', `repos/${repo}/issues/${number}/comments`, '--paginate'];
-  const commentsResult = execGh(deps, commentsArgs);
-  if (!commentsResult) availability = { claimable: null, status: 'claim-comments-unknown' };
-  else {
-    const parsedComments = readPaginated(commentsResult, 'claim comments', isIssueComment);
-    availability = parsedComments.ok
-      ? evaluateClaimAvailability({ identity, owner: ownerRead.owner, comments: parsedComments.value })
-      : { claimable: null, status: 'claim-comments-unknown' };
+  if (loaded.issue.state === 'closed') {
+    availability = { claimable: false, status: 'issue-not-open' };
+  } else {
+    const commentsArgs = ['api', `repos/${repo}/issues/${number}/comments`, '--paginate'];
+    const commentsResult = execGh(deps, commentsArgs);
+    if (!commentsResult) availability = { claimable: null, status: 'claim-comments-unknown' };
+    else {
+      const parsedComments = readPaginated(commentsResult, 'claim comments', isIssueComment);
+      if (!parsedComments.ok) availability = { claimable: null, status: 'claim-comments-unknown' };
+      else {
+        const current = resolveCurrentClaimComments(loaded.issue, parsedComments.value, deps, repo);
+        availability = current.ok
+          ? evaluateClaimAvailability({ identity, owner: ownerRead.owner, comments: current.comments })
+          : { claimable: null, status: 'issue-timeline-unknown' };
+      }
+    }
   }
   const eligible = base.eligible && availability.claimable === true;
   const result = { number, ...base, issueEligible: base.eligible, claimable: availability.claimable, claimStatus: availability.status, eligible };
@@ -1472,7 +1541,9 @@ function cmdClaim(args, flags, deps) {
     print(deps.stderr, msg('claim comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
     return EXIT_CODES.INCOMPLETE;
   }
-  const availability = evaluateClaimAvailability({ identity, owner, comments: parsedComments.value });
+  const current = resolveCurrentClaimComments(admission.issue, parsedComments.value, deps, repo);
+  if (!current.ok) return EXIT_CODES.INCOMPLETE;
+  const availability = evaluateClaimAvailability({ identity, owner, comments: current.comments });
   const active = availability.active;
 
   const claimToken = randomUUID();
@@ -1522,7 +1593,17 @@ function cmdClaim(args, flags, deps) {
     print(deps.stdout, 'Claim succeeded, but ownership confirmation is incomplete; do not retry the claim. Re-run claim after the issue is readable.');
     return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
   }
-  const winner = activeClaimStatus(confirmed.value);
+  const issueNow = loadClaimIssue(deps, repo, n);
+  if (!issueNow.ok) {
+    print(deps.stdout, 'Claim succeeded, but the issue state could not be confirmed; do not retry the claim. Re-read the issue before continuing.');
+    return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
+  }
+  const winnerComments = resolveCurrentClaimComments(issueNow.issue, confirmed.value, deps, repo);
+  if (!winnerComments.ok) {
+    print(deps.stdout, 'Claim succeeded, but the current reopen epoch could not be confirmed; do not retry the claim. Re-read the issue before continuing.');
+    return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
+  }
+  const winner = activeClaimStatus(winnerComments.comments);
   const winnerActive = winner?.token ? winner : null;
   const ownClaim = winnerActive?.latest?.body.includes(`Claim token: ${claimToken}`) || false;
   if (!winnerActive) {
@@ -1695,12 +1776,23 @@ function cmdLog(args, flags, deps) {
       print(deps.stderr, msg('log comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
       return EXIT_CODES.INCOMPLETE;
     }
-    const active = activeClaimStatus(parsedComments.value);
-    const leaseActive = active?.token ? active : null;
-
     const commentsList = parsedComments.value || [];
     const identity = computeIdentity(flags, deps);
-    const priorHandoff = event === 'handoff' ? commentsList.find((comment) => {
+    let claimComments = commentsList;
+    if (event === 'handoff' || activeClaimStatus(commentsList)?.token) {
+      const issueRead = loadClaimIssue(deps, repo, n);
+      if (!issueRead.ok) {
+        print(deps.stderr, msg(`claim state for #${n} could not be confirmed`, issueRead.reason, 'repair issue access and retry the log'));
+        return EXIT_CODES.INCOMPLETE;
+      }
+      const current = resolveCurrentClaimComments(issueRead.issue, commentsList, deps, repo);
+      if (!current.ok) return EXIT_CODES.INCOMPLETE;
+      claimComments = current.comments;
+    }
+    const active = activeClaimStatus(claimComments);
+    const leaseActive = active?.token ? active : null;
+    const handoffComments = event === 'handoff' ? claimComments : commentsList;
+    const priorHandoff = event === 'handoff' ? handoffComments.find((comment) => {
       const body = comment.body || '';
       return body.startsWith(`Log · handoff: ${text}\n`)
         && body.split(/\r?\n/).includes(`Log key: ${logKey}`)
@@ -1708,8 +1800,8 @@ function cmdLog(args, flags, deps) {
         && Boolean(body.match(/^Claim token: ([^\s]+)/m))
         && (!claimToken || body.split(/\r?\n/).includes(`Claim token: ${claimToken}`));
     }) : null;
-    const latestLogComment = [...commentsList].reverse().find((c) => /^\s*Log · [a-z]+:/im.test(c.body || ''));
-    const targetComment = latestLogComment || commentsList[commentsList.length - 1];
+    const latestLogComment = [...handoffComments].reverse().find((c) => /^\s*Log · [a-z]+:/im.test(c.body || ''));
+    const targetComment = latestLogComment || handoffComments[handoffComments.length - 1];
     if (targetComment) {
       const targetEvent = extractLogEvent(targetComment.body);
       if (targetEvent === event) {
@@ -1813,7 +1905,17 @@ function cmdLog(args, flags, deps) {
       print(deps.stdout, 'Handoff comment is not present in the post-write read; reconcile before retrying.');
       return EXIT_CODES.MUTATION_RECONCILE_REQUIRED;
     }
-    const after = activeClaimStatus(verified.value);
+    const issueNow = loadClaimIssue(deps, repo, n);
+    if (!issueNow.ok) {
+      print(deps.stdout, 'Handoff comment is recorded, but current issue state is unknown; re-read before relying on claim release.');
+      return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
+    }
+    const currentAfter = resolveCurrentClaimComments(issueNow.issue, verified.value, deps, repo);
+    if (!currentAfter.ok) {
+      print(deps.stdout, 'Handoff comment is recorded, but the current reopen epoch is unknown; re-read before relying on claim release.');
+      return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
+    }
+    const after = activeClaimStatus(currentAfter.comments);
     if (after?.token === claimToken) {
       print(deps.stdout, 'Handoff comment is recorded, but its claim token remains active; reconcile before retrying.');
       return EXIT_CODES.MUTATION_RECONCILE_REQUIRED;
@@ -1871,7 +1973,9 @@ function cmdState(args, flags, deps) {
     return { comments: parsed.value };
   };
   const refuseIfHeld = (comments) => {
-    const active = activeClaimStatus(comments);
+    const current = resolveCurrentClaimComments(issue.value, comments, deps, repo);
+    if (!current.ok) return EXIT_CODES.INCOMPLETE;
+    const active = activeClaimStatus(current.comments);
     if (!active) return null;
     print(deps.stderr, msg(`#${n} is claimed by ${active.identity}, so nothing was recorded`,
       'the holder records the next state; a claim is never taken or moved by this command',
@@ -1904,7 +2008,12 @@ function cmdState(args, flags, deps) {
     print(deps.stdout, `Next state "${state}" was posted on #${n}, but the check for a claim that landed meanwhile could not be completed; re-read the issue before relying on it.`);
     return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
   }
-  const claimedMeanwhile = activeClaimStatus(after.comments);
+  const currentAfter = resolveCurrentClaimComments(issue.value, after.comments, deps, repo);
+  if (!currentAfter.ok) {
+    print(deps.stdout, `Next state "${state}" was posted on #${n}, but the current claim epoch could not be checked; re-read the issue before relying on it.`);
+    return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
+  }
+  const claimedMeanwhile = activeClaimStatus(currentAfter.comments);
   if (claimedMeanwhile) {
     print(deps.stdout, `Recorded next state "${state}" on #${n}, but ${claimedMeanwhile.identity} claimed the issue at the same moment; the comment does not change that claim. The holder records its own state with its handoff.`);
     return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
@@ -2438,6 +2547,7 @@ async function cmdReportClaimsOnly(args, flags, deps) {
     scan = await scanQuietClaimCandidates(flags, deps, {
       loadSettingsForRepo,
       defaultSettings: DEFAULT_SETTINGS,
+      resolveActiveClaim: (issue, comments, countCall, repo) => activeClaimForIssueAsync(issue, comments, deps, repo, countCall),
     });
   } catch {
     scan = {
@@ -2461,7 +2571,7 @@ async function cmdReportClaimsOnly(args, flags, deps) {
   const callsUsed = scan.callsUsed;
   try {
     const { failedCandidates, claimedButQuiet } = await classifyQuietClaims(scan);
-    const complete = failedCandidates.length === 0 && callsUsed === 1 + candidates.length && examined === candidates.length;
+    const complete = failedCandidates.length === 0 && examined === candidates.length;
     const repairableFindings = complete
       ? claimedButQuiet.map((finding) => ({
         kind: 'quiet-claim',
@@ -2488,7 +2598,8 @@ async function cmdReportClaimsOnly(args, flags, deps) {
 }
 
 // Read-only list of every active claim. Cost: one search plus one comments call per open issue, and
-// no per-issue state or branch call. Candidates are the same as the quiet-claim audit's: open issues
+// a timeline read only when comments contain a raw active claim. Candidates are the same as the
+// quiet-claim audit's: open issues
 // minus the pinned report issue and automation-prefixed ones. State is a read-only label by age: live < 6h <= idle < staleClaimDays <= stale;
 // no label moves a claim.
 async function cmdClaims(args, flags, deps) {
@@ -2512,6 +2623,7 @@ async function cmdClaims(args, flags, deps) {
     loadSettingsForRepo,
     defaultSettings: DEFAULT_SETTINGS,
     withinHours,
+    resolveActiveClaim: (issue, comments, countCall, repo) => activeClaimForIssueAsync(issue, comments, deps, repo, countCall),
   });
   const scanFailure = scan.stop?.kind === 'exception'
     ? { kind: 'search', code: 'request-failed', callsUsed: scan.callsUsed }
@@ -2649,7 +2761,9 @@ function cmdReady(args, flags, deps) {
     const commentsResult = execGh(deps, ['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate']);
     const comments = commentsResult ? readPaginated(commentsResult, `claim comments for #${issue.number}`, isIssueComment) : null;
     if (!comments?.ok) { unknown.push(issue.number); continue; }
-    const lease = activeClaimStatus(comments.value);
+    const current = resolveCurrentClaimComments(issue, comments.value, deps, repo);
+    if (!current.ok) { unknown.push(issue.number); continue; }
+    const lease = activeClaimStatus(current.comments);
     if (lease?.token) {
       // Any active claim holds the issue; a quiet one is listed so held work stays visible, not offered.
       const age = evaluateLeaseAge({ lastActivityAt: lease.lastActivityAt, nowMs, staleDays: settings.staleClaimDays });
@@ -2687,6 +2801,7 @@ async function cmdSweep(args, flags, deps) {
   const scan = await scanQuietClaimCandidates(flags, deps, {
     loadSettingsForRepo,
     defaultSettings: DEFAULT_SETTINGS,
+    resolveActiveClaim: (issue, comments, countCall, repo) => activeClaimForIssueAsync(issue, comments, deps, repo, countCall),
   });
   if (scan.stop?.kind === 'exception') throw scan.error || new Error('quiet-claim scan failed unexpectedly');
   if (scan.stop) {
@@ -3113,7 +3228,12 @@ function cmdReport(args, flags, deps) {
       continue;
     }
     quietExamined++;
-    const lease = activeClaimStatus(commentsParsed.value);
+    const current = resolveCurrentClaimComments(issue, commentsParsed.value, deps, repo, callGh);
+    if (!current.ok) {
+      truncated.add('quiet-claims review');
+      continue;
+    }
+    const lease = activeClaimStatus(current.comments);
     const active = lease?.token ? lease : null;
     if (!active) continue;
     activeClaims.push({ number: issue.number, identity: active.identity, owner: active.owner, ownerStatus: active.ownerStatus });

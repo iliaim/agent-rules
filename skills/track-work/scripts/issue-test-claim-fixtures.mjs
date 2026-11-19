@@ -16,17 +16,23 @@ function claimGitMock({ branch = 'feature-x', toplevel = '/repo/widgets', fail =
   };
 }
 
-function claimDeps({ comments, ourUrl = 'https://github.com/acme/widgets/issues/5#issuecomment-100', git } = {}) {
+function claimDeps({ comments, ourUrl = 'https://github.com/acme/widgets/issues/5#issuecomment-100', git, issueState = 'open', issueBody = '', issueLabels = [], timelines = [], timelineResult } = {}) {
   const currentComments = [...(comments || [])];
+  const initialCommentCount = currentComments.length;
   return makeDeps({
     git: git || claimGitMock(),
     gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [] })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: issueState, title: 'task', body: issueBody, labels: issueLabels, html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` })],
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5/dependencies/blocked_by`, okJson([])],
       [(a) => isCmd(a, 'api') && a[1].startsWith(`repos/${REPO}/commits?`), okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), timelineResult ?? (() => okJson([
+        ...timelines,
+        ...currentComments.slice(initialCommentCount).map((comment) => ({ ...comment, event: 'commented' })),
+      ]))],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(currentComments)],
       [(a) => isCmd(a, 'issue', 'comment'), (a) => {
-        currentComments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:01Z', html_url: ourUrl });
+        const id = 1000 + currentComments.length;
+        currentComments.push({ id, body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:01Z', html_url: `https://github.com/${REPO}/issues/5#issuecomment-${id}` });
         return { status: 0, stdout: ourUrl + '\n', stderr: '' };
       }],
     ]),
@@ -62,8 +68,9 @@ async function runClaimRace(order) {
     const ctx = makeDeps({
       git: claimGitMock(),
       gh: routerGh([
-        [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [] })],
+        [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [], html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` })],
         [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5/dependencies/blocked_by`, okJson([])],
+        [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
         [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => {
           commentReads += 1;
           return okJson(visibleBefore(order.indexOf(`${name}.${commentReads === 1 ? 'read' : 'confirm'}`)));
@@ -173,6 +180,8 @@ function handoffHarness() {
   const comments = [{ body: `Log · claimed: ${identity}\nClaim token: 11111111-1111-4111-8111-111111111111`, created_at: '2026-09-25T11:00:00Z' }];
   const posted = [];
   const made = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [], html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => {
       const body = a[a.indexOf('--body') + 1];
@@ -201,11 +210,12 @@ const HOSTILE_PROSE = [
 
 const STATE_VALUES = ['ready', 'waiting #43', 'waiting until 2026-12-01', 'owner', 'verify #99'];
 
-function stateHarness(initialComments = [], issueState = 'open') {
+function stateHarness(initialComments = [], issueState = 'open', timeline = []) {
   const comments = [...initialComments];
   const posted = [];
   const made = makeDeps({ gh: routerGh([
-    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, () => okJson({ number: 5, title: 'A started issue', labels: [], body: '', state: issueState })],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, () => okJson({ number: 5, title: 'A started issue', labels: [], body: '', state: issueState, html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson(timeline)],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => {
       const body = a[a.indexOf('--body') + 1];
@@ -228,7 +238,8 @@ function racingStateHarness(claimAppearsOnRead, failReadFrom = Infinity) {
   const posted = [];
   let reads = 0;
   const made = makeDeps({ gh: routerGh([
-    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, () => okJson({ number: 5, title: 'A started issue', labels: [], body: '', state: 'open' })],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, () => okJson({ number: 5, title: 'A started issue', labels: [], body: '', state: 'open', html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => { reads += 1; if (reads >= failReadFrom) return { status: 1, stdout: '', stderr: 'HTTP 502' }; return okJson(reads >= claimAppearsOnRead ? [claim, ...posted.map((body) => ({ body, created_at: '2026-09-25T12:00:00Z' }))] : posted.map((body) => ({ body, created_at: '2026-09-25T12:00:00Z' }))); }],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => { posted.push(a[a.indexOf('--body') + 1]); return { status: 0, stdout: 'https://github.com/acme/widgets/issues/5#issuecomment-1\n', stderr: '' }; }],
   ]) });

@@ -8,7 +8,7 @@ import {
 } from './github-response.mjs';
 import { countedOpenIssues } from './issue-backlog.mjs';
 import { quietClaimSearchArgs } from './issue-search.mjs';
-import { activeClaimStatus, evaluateLeaseAge } from './lease.mjs';
+import { evaluateLeaseAge } from './lease.mjs';
 
 const QUIET_FAILURE_CODES = new Set([
   'capture-failed', 'cleanup-failed', 'identity-mismatch', 'incomplete-results',
@@ -57,7 +57,7 @@ async function resolveQuietClaimsRepo(flags, deps) {
   return { ok: true, repo };
 }
 
-async function readQuietCandidate(issue, repo, deps, incrementCalls) {
+async function readQuietCandidate(issue, repo, deps, incrementCalls, resolveActiveClaim) {
   const args = ['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate'];
   incrementCalls();
   let result;
@@ -84,8 +84,9 @@ async function readQuietCandidate(issue, repo, deps, incrementCalls) {
     ids.add(comment.id);
   }
   try {
-    const lease = activeClaimStatus(parsed.value);
-    return { ok: true, comments: parsed.value, active: lease?.token ? lease : null };
+    const claim = await resolveActiveClaim(issue, parsed.value, incrementCalls, repo);
+    if (!claim?.ok) return { ok: false, code: normalizeQuietFailureCode(claim?.code), examined: true };
+    return { ok: true, comments: parsed.value, active: claim.active?.token ? claim.active : null };
   } catch {
     return { ok: false, code: 'invalid-comment-response', examined: true };
   }
@@ -112,6 +113,7 @@ export async function scanQuietClaimCandidates(flags, deps, {
   loadSettingsForRepo,
   defaultSettings,
   withinHours = null,
+  resolveActiveClaim,
 } = {}) {
   const progress = emptyScan();
   const stop = (kind, code, callsUsed = progress.callsUsed) => {
@@ -178,7 +180,7 @@ export async function scanQuietClaimCandidates(flags, deps, {
         const index = nextIndex++;
         if (index >= progress.candidates.length) return;
         try {
-          const outcome = await readQuietCandidate(progress.candidates[index], progress.repo, deps, incrementCalls);
+          const outcome = await readQuietCandidate(progress.candidates[index], progress.repo, deps, incrementCalls, resolveActiveClaim);
           progress.outcomes[index] = outcome;
           if (outcome.ok || outcome.examined) progress.examined++;
         } catch {

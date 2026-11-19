@@ -57,13 +57,22 @@ const {
   issue18NoWrites
 } = support;
 
+const claimContextRoutes = () => [
+  [(args) => isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/5`, okJson({
+    number: 5, state: 'open', title: 'task', body: '', labels: [],
+    html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5`,
+  })],
+  [(args) => isCmd(args, 'api') && String(args[1]).endsWith('/timeline'), okJson([])],
+];
+
 test('50 unchanged wait checks write nothing; one resolved dependency admits one claim', async () => {
-  let issue = { number: 5, state: 'open', title: 'task', labels: ['waiting'], body: '<!-- track-work:wait\nreason: waiting for prerequisite\nresolution: prerequisite result\ndependency: 9\n-->' };
+  let issue = { number: 5, state: 'open', title: 'task', labels: ['waiting'], body: '<!-- track-work:wait\nreason: waiting for prerequisite\nresolution: prerequisite result\ndependency: 9\n-->', html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` };
   let dependencyState = 'open';
   const comments = [];
   let writes = 0;
   const { deps } = makeDeps({ git: claimGitMock(), gh: routerGh([
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, () => okJson(issue)],
+    [(a) => isCmd(a, 'api') && String(a[1]).endsWith('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5/dependencies/blocked_by`, okJson([{ number: 9 }])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/9`, () => okJson({ number: 9, state: dependencyState, title: 'prerequisite', body: '', labels: [] })],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
@@ -106,6 +115,7 @@ test('legacy claim: lease reports a synthetic token and only the exact identity 
   assert.match(synthetic, /^legacy:[0-9a-f]{16}$/);
   assert.equal(activeClaimStatus(comments).token, synthetic, 'the token is deterministic');
   const makeLog = () => makeDeps({ git: claimGitMock(), gh: routerGh([
+    ...claimContextRoutes(),
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => {
       comments.push({ id: 200 + comments.length, body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
@@ -139,6 +149,7 @@ test('legacy claim: the current owner hands off without passing the token, and a
   const synthetic = activeClaimStatus(comments).token;
   assert.match(synthetic, /^legacy:/, 'a handoff without the token and identity lines is not an exact match');
   const { deps } = makeDeps({ git: claimGitMock(), gh: routerGh([
+    ...claimContextRoutes(),
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => {
       comments.push({ id: 300, body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
@@ -175,6 +186,7 @@ test('a previous handoff does not suppress the same identity handing off a newer
     { body: `Log · claimed: feature-x · widgets\nClaim token: ${newToken}`, created_at: '2026-09-25T11:00:00Z' },
   ];
   const { deps } = makeDeps({ git: claimGitMock(), gh: routerGh([
+    ...claimContextRoutes(),
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => {
       comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
@@ -191,6 +203,7 @@ test('default claimant milestone log binds its active lease; foreign logs do not
   const identity = 'feature-x · widgets';
   const comments = [{ body: `Log · claimed: ${identity}\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' }];
   const { deps } = makeDeps({ gh: routerGh([
+    ...claimContextRoutes(),
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => {
       comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T11:30:00Z' });
@@ -800,6 +813,7 @@ test('F002: log suppresses consecutive duplicate blocked comment with matching t
   const { deps, stdout } = makeDeps({
     git: claimGitMock(),
     gh: routerGh([
+      ...claimContextRoutes(),
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
       [(a) => isCmd(a, 'issue', 'comment'), () => { throw new Error('must not write duplicate comment'); }],
     ]),
@@ -825,6 +839,7 @@ test('F002: log suppresses duplicate consecutive handoff when lease is already r
   const { deps, stdout } = makeDeps({
     git: claimGitMock(),
     gh: routerGh([
+      ...claimContextRoutes(),
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
       [(a) => isCmd(a, 'issue', 'comment'), () => { writes++; return { status: 0, stdout: '', stderr: '' }; }],
     ]),
@@ -839,6 +854,7 @@ test('F002: log suppresses duplicate consecutive handoff when lease is already r
   const jsonDeps = makeDeps({
     git: claimGitMock(),
     gh: routerGh([
+      ...claimContextRoutes(),
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
       [(a) => isCmd(a, 'issue', 'comment'), () => { writes++; return { status: 0, stdout: '', stderr: '' }; }],
     ]),
