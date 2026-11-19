@@ -631,7 +631,7 @@ test('log: a handoff missing "uncommitted" warns for that word only', async () =
   const identity = 'feature-x · widgets';
   const token = '11111111-1111-4111-8111-111111111111';
   const comments = [{ body: `Log · claimed: ${identity}\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' }];
-  const { deps, stdout } = makeDeps({ gh: routerGh([
+  const { deps, stdout, stderr } = makeDeps({ gh: routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => {
       comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:00:00Z' });
@@ -640,10 +640,10 @@ test('log: a handoff missing "uncommitted" warns for that word only', async () =
   ]) });
   const code = await run(['log', '5', 'handoff', 'I stopped after the fix; next agent should verify it', '--as', identity, '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
-  const text = stdout.text();
-  assert.match(text, /doesn't mention "uncommitted"/);
-  assert.doesNotMatch(text, /doesn't mention "stopped"/);
-  assert.doesNotMatch(text, /doesn't mention "next"/);
+  assert.ok(stdout.text().startsWith('Your claim on #5 is released.'), stdout.text());
+  assert.match(stderr.text(), /doesn't mention "uncommitted"/);
+  assert.doesNotMatch(stderr.text(), /doesn't mention "stopped"/);
+  assert.doesNotMatch(stderr.text(), /doesn't mention "next"/);
 });
 
 test('log: stable blocker key deduplicates reworded comments across workers', async () => {
@@ -666,7 +666,7 @@ test('log: stable blocker key deduplicates reworded comments across workers', as
 test('handoff comment cannot release another claimant and owner handoff carries the current token', async () => {
   const token = '11111111-1111-4111-8111-111111111111';
   const comments = [{ body: `Log · claimed: other-branch · other-repo\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' }];
-  const { deps } = makeDeps({ git: claimGitMock(), gh: routerGh([
+  const { deps, stdout } = makeDeps({ git: claimGitMock(), gh: routerGh([
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [] })],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5/dependencies/blocked_by`, okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
@@ -679,6 +679,40 @@ test('handoff comment cannot release another claimant and owner handoff carries 
   comments[0] = { body: `Log · claimed: feature-x · widgets\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' };
   assert.equal(await run(['log', '5', 'handoff', 'stopped; next step is review; no uncommitted work', '--as', 'feature-x · widgets', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.match(comments.at(-1).body, new RegExp(`Claim token: ${token}`));
+  assert.ok(stdout.text().startsWith('Your claim on #5 is released.'));
+});
+
+test('handoff already recorded leads with the released claim state', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  const nextToken = '22222222-2222-4222-8222-222222222222';
+  const identity = 'feature-x · widgets';
+  const text = 'stopped; next step is review; no uncommitted work';
+  const key = createHash('sha256').update(`${REPO}\0${5}\0handoff\0${text}`).digest('hex').slice(0, 16);
+  const comments = [
+    { body: `Log · claimed: ${identity}\nClaim token: ${token}`, created_at: '2026-09-25T11:00:00Z' },
+    { body: `Log · handoff: ${text}\nLog key: ${key}\nClaim token: ${token}\nClaim identity: ${identity}`, created_at: '2026-09-25T11:30:00Z' },
+    { body: `Log · claimed: next-worker · widgets\nClaim token: ${nextToken}`, created_at: '2026-09-25T11:45:00Z' },
+  ];
+  const { deps, stdout } = makeDeps({ git: claimGitMock(), gh: routerGh([
+    [(args) => isCmd(args, 'api') && args[1].includes('/comments'), () => okJson(comments)],
+  ]) });
+  assert.equal(await run(['log', '5', 'handoff', text, '--as', identity, '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.ok(stdout.text().startsWith('Your claim on #5 is released.'), stdout.text());
+  assert.match(stdout.text(), /Current claim: next-worker · widgets/);
+  assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment')).length, 0);
+});
+
+test('log progress/status are refused with routing guidance and no GitHub calls', async (t) => {
+  for (const event of ['progress', 'status']) {
+    await t.test(event, async () => {
+      const { deps, stderr } = makeDeps({ gh: routerGh([]) });
+      assert.equal(await run(['log', '5', event, 'I am making progress', '--repo', REPO], deps), EXIT_CODES.USAGE_ERROR);
+      assert.match(stderr.text(), /progress belongs in the issue body/);
+      assert.match(stderr.text(), /`finding` for changed understanding/);
+      assert.match(stderr.text(), /`handoff` releases your claim/);
+      assert.equal(deps.gh.calls.length, 0);
+    });
+  }
 });
 
 test('handoff retries an unbound same-key comment and confirms the bound token is released', async () => {
@@ -698,7 +732,7 @@ test('handoff retries an unbound same-key comment and confirms the bound token i
   ]) });
   assert.equal(await run(['log', '5', 'handoff', text, '--as', 'feature-x · widgets', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.match(comments.at(-1).body, new RegExp(`Claim token: ${token}`));
-  assert.match(stdout.text(), /old claim token released/);
+  assert.ok(stdout.text().startsWith('Your claim on #5 is released.'));
   assert.equal(activeClaimStatus(comments)?.token, undefined);
 });
 
