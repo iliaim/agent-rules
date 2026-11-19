@@ -1,6 +1,6 @@
 ---
 name: track-work
-description: "Track issues/PRs, claims, triage, handoffs, evidence/closure. Not for implementation/delivery."
+description: "Record issue/PR ownership, claims, triage, handoffs, evidence and closure. Not for implementation or delivery (deliver-change), worker launch (dispatch-workers) or coordination (orchestrate-agents)."
 ---
 
 # Track work
