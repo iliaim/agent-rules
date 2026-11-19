@@ -1,12 +1,5 @@
 import { activeClaimStatus } from './lease.mjs';
 
-export function evidenceAfterEpoch(comments, epoch, until = Infinity) {
-  return comments.filter((comment) => {
-    const time = Date.parse(comment.created_at);
-    return time > epoch && time < until;
-  });
-}
-
 export function latestReopenEpoch(events) {
   let latest = null;
   events.forEach((event, index) => {

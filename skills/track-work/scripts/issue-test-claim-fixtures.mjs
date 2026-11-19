@@ -16,13 +16,13 @@ function claimGitMock({ branch = 'feature-x', toplevel = '/repo/widgets', fail =
   };
 }
 
-function claimDeps({ comments, ourUrl = 'https://github.com/acme/widgets/issues/5#issuecomment-100', git, issueState = 'open', timelines = [], timelineResult } = {}) {
+function claimDeps({ comments, ourUrl = 'https://github.com/acme/widgets/issues/5#issuecomment-100', git, issueState = 'open', issueBody = '', issueLabels = [], timelines = [], timelineResult } = {}) {
   const currentComments = [...(comments || [])];
   const initialCommentCount = currentComments.length;
   return makeDeps({
     git: git || claimGitMock(),
     gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: issueState, title: 'task', body: '', labels: [], html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: issueState, title: 'task', body: issueBody, labels: issueLabels, html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` })],
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5/dependencies/blocked_by`, okJson([])],
       [(a) => isCmd(a, 'api') && a[1].startsWith(`repos/${REPO}/commits?`), okJson([])],
       [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), timelineResult ?? (() => okJson([

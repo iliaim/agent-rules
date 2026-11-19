@@ -8,7 +8,7 @@ import {
 } from './github-response.mjs';
 import { countedOpenIssues } from './issue-backlog.mjs';
 import { quietClaimSearchArgs } from './issue-search.mjs';
-import { activeClaimStatus, evaluateLeaseAge } from './lease.mjs';
+import { evaluateLeaseAge } from './lease.mjs';
 
 const QUIET_FAILURE_CODES = new Set([
   'capture-failed', 'cleanup-failed', 'identity-mismatch', 'incomplete-results',
@@ -84,9 +84,7 @@ async function readQuietCandidate(issue, repo, deps, incrementCalls, resolveActi
     ids.add(comment.id);
   }
   try {
-    const claim = resolveActiveClaim
-      ? await resolveActiveClaim(issue, parsed.value, incrementCalls, repo)
-      : { ok: true, active: activeClaimStatus(parsed.value) };
+    const claim = await resolveActiveClaim(issue, parsed.value, incrementCalls, repo);
     if (!claim?.ok) return { ok: false, code: normalizeQuietFailureCode(claim?.code), examined: true };
     return { ok: true, comments: parsed.value, active: claim.active?.token ? claim.active : null };
   } catch {

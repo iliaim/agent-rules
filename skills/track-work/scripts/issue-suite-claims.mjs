@@ -137,7 +137,7 @@ test('eligible reports malformed issue metadata as unknown without writing', asy
   const { deps, stdout } = claimDeps({ comments: [] });
   const base = deps.gh;
   deps.gh = (args, opts) => isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/5`
-    ? okJson({ number: 5, state: 'open', title: 'missing body', labels: [] })
+    ? okJson({ number: 5, state: 'open', title: 'missing body', labels: [], html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` })
     : base(args, opts);
   assert.equal(await run(['eligible', '5', '--json', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   assert.deepEqual(JSON.parse(stdout.text()), { number: 5, eligible: false, issueEligible: false, claimable: null, claimStatus: 'issue-state-unknown', reasons: ['unknown-metadata'], detail: 'issue metadata was incomplete', reviewDue: false });
@@ -166,6 +166,8 @@ test('lease is a read-only current identity and token lookup', async () => {
 test('lease returns no active claim for a closed issue', async () => {
   const { deps, stdout } = claimDeps({
     issueState: 'closed',
+    issueBody: null,
+    issueLabels: null,
     comments: [{ body: 'Log · claimed: previous-worker · widgets\nClaim token: 11111111-1111-4111-8111-111111111111', created_at: '2026-09-25T11:00:00Z' }],
   });
   assert.equal(await run(['lease', '5', '--json', '--repo', REPO], deps), EXIT_CODES.OK);

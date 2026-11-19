@@ -90,12 +90,13 @@ import {
   closureCommentMatches,
   deferredVerifyNumber,
   deterministicClosureKey,
+  evidenceAfterEpoch,
   extractVerifiedEvidence,
   hasSuccessEvidence,
   findLatestClosureComment,
   verifyClosureEvidence,
 } from './closure-evidence.mjs';
-import { currentClaimComments as filterCurrentClaimComments, evidenceAfterEpoch, latestReopenEpoch } from './issue-history.mjs';
+import { currentClaimComments as filterCurrentClaimComments, latestReopenEpoch } from './issue-history.mjs';
 import {
   extractBlockerKey,
   extractLogEvent,
@@ -1242,10 +1243,8 @@ function loadClaimIssue(deps, repo, issueNumber) {
   if (!processSucceeded(issueResult)) return { ok: false, reason: 'issue metadata could not be read' };
   let issue;
   try { issue = JSON.parse(issueResult.stdout); } catch { return { ok: false, reason: 'issue metadata was malformed' }; }
-  if (!issue || issue.number !== issueNumber || !hasCanonicalIssueIdentity(issue, repo, issueNumber) || !['open', 'closed'].includes(issue.state)
-      || typeof issue.body !== 'string' || !Array.isArray(issue.labels)
-      || issue.labels.some((label) => (typeof label === 'string' && !label)
-        || (typeof label !== 'string' && (typeof label?.name !== 'string' || !label.name)))) {
+  if (!issue || issue.number !== issueNumber || !hasCanonicalIssueIdentity(issue, repo, issueNumber)
+      || !['open', 'closed'].includes(issue.state)) {
     return { ok: false, reason: 'issue metadata was incomplete' };
   }
   return { ok: true, issue };
@@ -1254,7 +1253,13 @@ function loadClaimIssue(deps, repo, issueNumber) {
 function loadClaimEligibility(deps, repo, issueNumber) {
   const loaded = loadClaimIssue(deps, repo, issueNumber);
   if (!loaded.ok) return loaded;
-  return { ...loadEligibilityFromIssue(deps, repo, loaded.issue), issue: loaded.issue };
+  const { issue } = loaded;
+  if (typeof issue.body !== 'string' || !Array.isArray(issue.labels)
+      || issue.labels.some((label) => (typeof label === 'string' && !label)
+        || (typeof label !== 'string' && (typeof label?.name !== 'string' || !label.name)))) {
+    return { ok: false, reason: 'issue metadata was incomplete' };
+  }
+  return { ...loadEligibilityFromIssue(deps, repo, issue), issue };
 }
 
 // Reads the native blocked-by list and dependency states for an issue already in hand.
