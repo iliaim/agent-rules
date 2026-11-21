@@ -138,15 +138,16 @@ one `Related: #N` line.
   before you edit (`gh issue view N`), then `gh issue edit N --body-file <file>` — two writers editing
   from stale copies overwrite each other. GitHub keeps every earlier version.
 - **Comments are the log**, dated by GitHub, never edited afterwards.
-- **Keep current progress and next action visible.** Use the existing native/project status field when
-  available; otherwise keep a short progress/next-action note in the issue body. Do not introduce a
-  parallel status system or infer progress from bot activity, a push or a live process. Distinguish
-  implementation, deployment and verified acceptance when relevant. GitHub supplies event timestamps.
+- **Keep current progress and next action in the description.** Existing native or project fields
+  carry structured status. Record observed progress and distinguish implementation, deployment and
+  verified acceptance when relevant. GitHub supplies event timestamps.
 - **No duplicate report files.** Plans, findings and summaries belong in the issue unless the result is
   reusable operational knowledge, an ADR, a runbook, or a versioned research artifact; then create the
   canonical document and link it from the issue.
-- **No requirement lives only in a comment.** A new ask goes into the acceptance criteria (and gets a
-  `log finding` line) or into a new linked issue.
+- **Requirements live in the issue.** Add a new numbered acceptance criterion for a new in-scope
+  obligation, or create a linked issue for independently owned work. Link existing evidence from the
+  owning issue. Use `log finding` for a distinct finding and the [existing verification
+  route](evidence-and-closure.md#proving-its-done) for acceptance proof.
 - Decisions that shape the system go in the repo's decision records (ADRs); the issue links to them.
 
 Why: file-based trackers and parallel status fields drift apart — IDs collide, copies fork per branch,
