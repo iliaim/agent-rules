@@ -145,8 +145,9 @@ one `Related: #N` line.
 - **No duplicate report files.** Plans, findings and summaries belong in the issue unless the result is
   reusable operational knowledge, an ADR, a runbook, or a versioned research artifact; then create the
   canonical document and link it from the issue.
-- **No requirement lives only in a comment.** A new ask goes into the acceptance criteria (and gets a
-  `log finding` line) or into a new linked issue.
+- **Requirements live in the issue.** Add a new numbered acceptance criterion for a new in-scope
+  obligation, or create a linked issue for independently owned work. Link existing evidence from the
+  owning issue. Use `log finding` when a comment preserves a distinct finding or evidence.
 - Decisions that shape the system go in the repo's decision records (ADRs); the issue links to them.
 
 Why: file-based trackers and parallel status fields drift apart — IDs collide, copies fork per branch,

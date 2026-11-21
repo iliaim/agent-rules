@@ -45,10 +45,10 @@ uncertain prior mutation before retrying. Do not create another tracker, outbox 
 confirmed conflicting writer or unresolved authority/mutation stops only the affected action; record
 its achievable exit and continue independent work. Quiet activity alone does not prove a writer stopped.
 
-Update at meaningful milestones: completed work, changed scope, a new blocker, review/verification
-results or a handoff. Keep the current progress and next action easy to find. GitHub supplies event
-timestamps; do not require typed clock times, completion estimates, heartbeat comments or invented
-percentages. Existing safety, claim, evidence and delivery requirements still apply.
+When an issue's scope, progress, blocker, or next action changes, update its description in place.
+Use comments for distinct findings, decisions, verification evidence, and actual handoffs. Link evidence
+already recorded in an issue or PR. GitHub supplies event timestamps. Report observed progress at
+meaningful milestones. Existing safety, claim, evidence and delivery requirements still apply.
 
 ## Load the applicable guide
 
