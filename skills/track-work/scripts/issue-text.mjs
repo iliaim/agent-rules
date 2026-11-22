@@ -91,7 +91,7 @@ export function explicitlyFailedCheck(line) {
   const observation = withoutEvidenceUrls(line).replace(/^.*?AC\d+\s*✔\s*/i, '').trim();
   // Only explicit result clauses update the verdict. Diagnostic and historical prose leaves it alone.
   const clauses = observation.split(/[.;]\s+|,?\s+(?:and|but)\s+/i);
-  const result = /^(?:the\s+)?(?:candidate|(?:(?:required|candidate|current|production|live|smoke|regression)\s+)*(?:regression|checks?|tests?|probes?|assertions?|verification))\s+(?:has\s+|have\s+)?(passed|failed)\b(?=\s*(?:[.!]?$|:)|\s+after\s+retry\b)/i;
+  const result = /^(?:the\s+)?(?:candidate|(?:(?:required|candidate|current|production|live|smoke|regression)\s+)*(?:regression|checks?|tests?|probes?|assertions?|verification))\s+(?:has\s+|have\s+)?(passed|failed)\b(?=\s*(?:[.!]?$|[:(<\[])|\s+(?:after|with|because|due to)\b)/i;
   let verdict;
   for (const clause of clauses) {
     const match = result.exec(clause.trim());

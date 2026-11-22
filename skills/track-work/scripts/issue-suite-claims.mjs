@@ -205,6 +205,23 @@ test('claim and eligible ignore an old lease after reopen, while a new lease rem
   assert.equal(JSON.parse(stdout.text().trim().split('\n').at(-1)).active.identity, 'new-worker · widgets');
 });
 
+test('a delayed handoff from before reopen cannot release the current claim', async () => {
+  const oldToken = '11111111-1111-4111-8111-111111111111';
+  const currentToken = '22222222-2222-4222-8222-222222222222';
+  const { deps, stdout } = claimDeps({
+    comments: [
+      { body: `Log · claimed: previous-worker\nClaim token: ${oldToken}\nClaim rule: first-holds`, created_at: '2026-09-25T11:00:00Z' },
+      { body: `Log · claimed: current-worker\nClaim token: ${currentToken}\nClaim rule: first-holds`, created_at: '2026-09-25T11:30:02Z' },
+      { body: `Log · handoff: old work\nClaim token: ${oldToken}\nClaim identity: previous-worker`, created_at: '2026-09-25T11:30:03Z' },
+    ],
+    timelines: [{ event: 'reopened', created_at: '2026-09-25T11:30:00Z' }],
+  });
+  assert.equal(await run(['lease', '5', '--json', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.equal(JSON.parse(stdout.text()).active?.identity, 'current-worker');
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'third-worker'], deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(deps.gh.calls.some((args) => isCmd(args, 'issue', 'comment')), false);
+});
+
 test('claim refuses to write when reopen history is unreadable', async () => {
   const { deps } = claimDeps({
     comments: [{ body: 'Log · claimed: previous-worker · widgets\nClaim token: 11111111-1111-4111-8111-111111111111', created_at: '2026-09-25T11:00:00Z' }],
