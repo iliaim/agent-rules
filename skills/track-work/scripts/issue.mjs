@@ -1579,7 +1579,7 @@ function cmdClaim(args, flags, deps) {
 
   if (owner) {
     const { model: fileModel, ...ownerTuple } = owner;
-    const selectedModel = (deps.env || process.env).TRACK_WORK_CLAIM_MODEL;
+    const selectedModel = deps.env?.TRACK_WORK_CLAIM_MODEL;
     let model = fileModel;
     if (selectedModel !== undefined) model = validClaimModel(selectedModel) ? selectedModel : 'unknown';
     body += `\nClaim owner: ${JSON.stringify(ownerTuple)}`;
@@ -3470,6 +3470,7 @@ function isMainModule(moduleUrl, invokedPath) {
 if (isMainModule(import.meta.url, process.argv[1])) {
   const ghBin = resolveGhBin();
   const realDeps = {
+    env: process.env,
     gh: (args, opts) => runProcess(ghBin, args, opts),
     ghAsync: (args) => runProcessAsync(ghBin, args),
     git: (args, opts) => runProcess('git', args, opts),
