@@ -142,6 +142,9 @@ test('ambiguous model metadata preserves the valid owner tuple', async () => {
   const { claimOwnerFromBody } = await import('./lease.mjs');
   const owner = { version: 1, provider: 'codex', nativeId: 'chat', host: 'host', cwd: '/tmp/example' };
   const body = `Log · claimed: example\nClaim owner: ${JSON.stringify(owner)}`;
+  const inlineModel = `Log · claimed: example\nClaim owner: ${JSON.stringify({ ...owner, model: 'unknown' })}`;
+  assert.deepEqual(claimOwnerFromBody(inlineModel), { owner: null, ownerStatus: 'invalid' });
+  assert.deepEqual(claimOwnerFromBody(inlineModel + '\nClaim model: known'), { owner: null, ownerStatus: 'invalid' });
   for (const suffix of ['', '\nClaim model: not a model', '\nClaim model: model-a\nClaim model: model-b']) {
     assert.deepEqual(claimOwnerFromBody(body + suffix), { owner, ownerStatus: 'valid' });
   }

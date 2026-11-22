@@ -70,11 +70,11 @@ export function claimOwnerFromBody(body) {
   if (lines.length !== 1 || !lines[0].startsWith('Claim owner: ')) return { owner: null, ownerStatus: 'invalid' };
   try {
     const owner = JSON.parse(lines[0].slice('Claim owner: '.length));
-    if (validClaimOwner(owner, true)) {
+    if (validClaimOwner(owner, true) && !hasOwn(owner, 'model')) {
       const modelLines = bodyLines.filter((line) => /^\s*Claim\s+model\s*:/i.test(line));
       const model = modelLines.length === 1 && modelLines[0].startsWith('Claim model: ')
         ? modelLines[0].slice('Claim model: '.length).replace(/\r$/, '') : null;
-      if (!hasOwn(owner, 'model') && validClaimModel(model)) owner.model = model;
+      if (validClaimModel(model)) owner.model = model;
       return { owner, ownerStatus: 'valid' };
     }
   } catch { /* Invalid metadata must not acquire legacy same-display privileges. */ }
