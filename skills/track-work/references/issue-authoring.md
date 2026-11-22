@@ -51,7 +51,8 @@ gap and how to find it. Distinguish reported, observed and assumed facts. Summar
 decision and link its source when available.
 Remove empty sections, repeated history and details that do not affect execution or verification.
 
-A small task can be this short at filing. Before editing, record the working details in the claim or linked work record.
+A small task can be this short at filing. Before editing, add any working details the claim or
+linked work record does not already carry.
 
 ```markdown
 ## Objective
