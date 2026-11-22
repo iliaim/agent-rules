@@ -89,15 +89,22 @@ export function hasEvidenceContext(line) {
 
 export function explicitlyFailedCheck(line) {
   const observation = withoutEvidenceUrls(line).replace(/^.*?AC\d+\s*✔\s*/i, '').trim();
-  // Only explicit result clauses update the verdict. Diagnostic and historical prose leaves it alone.
+  // Keep explicit failures by check. A pass only resolves that check or one explicit candidate retry.
   const clauses = observation.split(/[.;]\s+|,?\s+(?:and|but)\s+/i);
-  const result = /^(?:the\s+)?(?:candidate|(?:(?:required|candidate|current|production|live|smoke|regression)\s+)*(?:regression|checks?|tests?|probes?|assertions?|verification))\s+(?:has\s+|have\s+)?(passed|failed)\b(?=\s*(?:[.!]?$|[:(<\[])|\s+(?:after|with|because|due to)\b)/i;
-  let verdict;
+  const result = /^(?:the\s+)?(candidate|(?:(?:required|candidate|current|production|live|smoke|regression)\s+)*(?:regression|checks?|tests?|probes?|assertions?|verification))\s+(?:has\s+|have\s+)?(passed|failed)\b(?=\s*(?:[.!]?$|[:(<\[])|\s+(?:after|with|because|due to)\b)/i;
+  const failedChecks = new Set();
   for (const clause of clauses) {
     const match = result.exec(clause.trim());
-    if (match) verdict = match[1].toLowerCase();
+    if (!match) continue;
+    const check = match[1].toLowerCase().replace(/\s+/g, ' ');
+    if (match[2].toLowerCase() === 'failed') {
+      failedChecks.add(check);
+    } else if (!failedChecks.delete(check) && check === 'candidate' && failedChecks.size === 1
+      && /^\s+after\s+retry\b/i.test(clause.trim().slice(match[0].length))) {
+      failedChecks.clear();
+    }
   }
-  return verdict === 'failed';
+  return failedChecks.size > 0;
 }
 
 export function positiveEvidenceProblem(line) {
