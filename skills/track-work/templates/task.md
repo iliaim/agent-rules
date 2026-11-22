@@ -14,7 +14,8 @@ Executor: <provider, exact session and host when available; never invent an iden
 Approach / next action: <one short line; update at meaningful milestones, no approval or clock wait>
 
 ## Context
-<relevant facts and source links, plus the known file, route, fixture or owning record to start from>
+Files: <known file or folder to start from, if useful>
+<relevant facts and source links, such as the route, fixture or owning record>
 
 ## Steps
 - [ ] 1. <optional when obvious; required when order matters; tick each step when it lands>
@@ -24,7 +25,7 @@ Approach / next action: <one short line; update at meaningful milestones, no app
 - [ ] AC2: <additional applicable risk criterion; remove this example if none applies and record excluded cases with a reason under Out of scope>
 
 ## Verification
-<name the command, URL or manual check and expected result. If unknown, name the discovery step>
+<exact command, URL or named manual check and expected result. If unknown, name the discovery step>
 
 ## Epistemic status (only if applicable)
 Assumed: <assumption, owner and consequence if false>

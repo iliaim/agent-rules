@@ -17,7 +17,7 @@ required: ["What is wrong", "Expected", "Impact", "Acceptance criteria", "Verifi
 
 ## Evidence
 Checked by me: <time (UTC), exact page/command, and what I saw — or "Not reproduced by me">
-<material environment/version, inputs and ordered reproduction steps when known; observed frequency if intermittent; a known file, route or fixture to start from; links to retained evidence. Mark unavailable details unverified; omit irrelevant fields>
+<material environment/version, inputs and ordered reproduction steps when known; observed frequency if intermittent; the route or fixture to reproduce it; links to retained evidence. Mark unavailable details unverified; omit irrelevant fields>
 
 ## Epistemic status (only if applicable)
 Verified: <fact, source and observation time>
@@ -30,6 +30,7 @@ Executor: <provider, exact session and host when available; never invent an iden
 Approach / next action: <one short line; update at meaningful milestones, no approval or clock wait>
 
 ## Root cause
+Files: <known file or folder to start from, if useful>
 <supported cause and source, if known>
 
 ## Acceptance criteria

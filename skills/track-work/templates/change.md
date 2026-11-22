@@ -14,7 +14,8 @@ Executor: <provider, exact session and host when available; never invent an iden
 Approach / next action: <one short line; update at meaningful milestones, no approval or clock wait>
 
 ## Proposed change
-<what changes for users or operators; name the known file, folder, route or owning record when it helps locate the work>
+Files: <known file or folder to start from, if useful>
+<what changes for users or operators; include a relevant route or owning record when it helps locate the work>
 
 ## Success criteria
 <target or explicit decision rule, evidence source, observation window and when it will be checked. Keep later proof as an unchecked criterion with its review trigger; create a `Verify:` child only when it needs its own owner, worker or independently managed check, following deliver-change>
@@ -24,7 +25,7 @@ Approach / next action: <one short line; update at meaningful milestones, no app
 - [ ] AC2: <additional applicable risk criterion; remove this example if none applies and record excluded cases with a reason under Out of scope>
 
 ## Verification
-<name the command, URL or manual check and expected result. If unknown, name the discovery step>
+<exact command, URL or named manual check and expected result. If unknown, name the discovery step>
 
 ## Risk and rollback
 <what could go wrong; rollback trigger and exact mechanism, including data/configuration implications and the forward-fix path. A PR revert is not universal>

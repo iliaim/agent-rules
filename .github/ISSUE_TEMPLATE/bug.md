@@ -17,7 +17,7 @@ required: ["What is wrong", "Expected", "Impact", "Acceptance criteria", "Verifi
 
 ## Evidence
 Checked by me: <time (UTC), exact page/command, and what I saw — or "Not reproduced by me">
-<material environment/version, inputs and ordered reproduction steps when known; observed frequency if intermittent; a known file, route or fixture to start from; links to retained evidence. Mark unavailable details unverified; omit irrelevant fields>
+<material environment/version, inputs and ordered reproduction steps when known; observed frequency if intermittent; the route or fixture to reproduce it; links to retained evidence. Mark unavailable details unverified; omit irrelevant fields>
 
 ## Epistemic status (only if applicable)
 Verified: <fact, source and observation time>
@@ -26,6 +26,7 @@ Open: <question or blocker and resolution trigger>
 Evidence limits: <what the current evidence cannot establish>
 
 ## Root cause
+Files: <known file or folder to start from, if useful>
 <supported cause and source, if known>
 
 ## Working (omit facts already in the claim or linked work record)
