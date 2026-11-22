@@ -5,53 +5,35 @@ description: "Record issue/PR ownership, claims, triage, handoffs, evidence and 
 
 # Track work
 
-Keep one current work record that another person or agent can pick up cold. Issues hold requirements,
-ownership and unresolved work; PRs hold implementation and review records. Link authoritative ADRs,
-runbooks, deployment records and runtime receipts rather than duplicating their facts.
+Keep one current record a cold reader can use. Issues hold requirements, ownership and unresolved work.
+PRs hold implementation and review. Link authoritative decisions and runtime evidence.
 
-Where a repository documents self-service completion authority, it applies to claims, resolved waits and
-delivery-owner records; an absent previous owner is not an approval queue.
-
-This skill owns tracking records, relationships, claims and evidence-backed closure. Repository
-workflows own implementation, review, merge, deployment and checkout cleanup. Tracking instructions
-never grant permission to publish, message reviewers, merge or deploy.
+Track Work owns records, claims and evidence-backed closure. Repository rules own implementation,
+review, merging, deployment and cleanup. Use their self-service authority where it applies.
 
 ## Choose the record
 
 Follow the repository's `AGENTS.md` and canonical delivery workflow. Tracking records intent and
 progress; it does not grant authority or add an approval, acknowledgement, clock wait or execution gate.
 
-Before the first implementation edit, announce the outcome, scope, exact executor (provider, session
-and host when available), intended approach and next action. Reuse a current issue or PR covering the
-outcome; otherwise create a short issue. For an obvious small change, a task with a one-sentence
-objective, one real acceptance criterion, the named check and working note is enough; omit inapplicable
-optional sections. Read the helper's duplicate-search results and reuse a matching outcome; the search
-is advisory and a failed or empty search adds no filing gate. Use the existing claim mechanism for an issue and a compact
-comment/body update for a PR; the helper has no PR-claim command. Do not repeat facts already in the
-claim or linked record, invent missing identities, or expose private data. Separate the accountable
-delivery owner only when it differs from the executor.
+Before editing, use the existing issue or PR to record the outcome, scope, executor (provider,
+session and host when known), approach and next action. Claim the issue or update the PR. Reuse an
+existing record across branches and sessions. File a short issue for fresh work or independent queue
+and later acceptance work. A small task needs one outcome, one criterion and a check. Pure review
+needs no record unless it finds work to track. Reuse any matching result from advisory duplicate search.
+Report known facts once and keep private data out of work records. Name a separate delivery owner only
+when they differ from the executor.
 
-Proceed immediately within existing authority after announcing. No new issue is needed merely for a
-new PR, branch or session. Issues hold outcome requirements and unresolved acceptance; PRs hold
-implementation and review. An existing standalone PR can remain the complete record across sessions
-when its scope and remaining work fit there. Changes to Track Work itself or its helper use an issue
-in the source repository (`iliaim/agent-rules` today). Close that issue with its merged PR and proof.
-A repository that copies the skill tracks its refresh with its own issue and PR.
-Dispatched queue work and independently owned later
-acceptance keep their issue records. Pure read-only review needs no bookkeeping unless it finds work
-that needs tracking.
+Track Work changes use an issue in the source repository (currently `iliaim/agent-rules`). A vendor
+refresh has its own issue and PR in the consuming repository.
 
-If GitHub is temporarily unavailable, put the announcement or handoff in the existing session
-checkpoint, mark shared visibility pending, and continue authorized independent work where ownership
-and safety are clear. Synchronize to the canonical GitHub record when access returns, reconciling any
-uncertain prior mutation before retrying. Do not create another tracker, outbox or polling loop. A
-confirmed conflicting writer or unresolved authority/mutation stops only the affected action; record
-its achievable exit and continue independent work. Quiet activity alone does not prove a writer stopped.
+Proceed immediately within existing authority. Keep the body's current scope, progress and next action
+up to date. Use comments for findings, decisions, proof and handoffs.
 
-When an issue's scope, progress, blocker, or next action changes, update its description in place.
-Use comments for distinct findings, decisions, verification evidence, and actual handoffs. Link evidence
-already recorded in an issue or PR. GitHub supplies event timestamps. Report observed progress at
-meaningful milestones. Existing safety, claim, evidence and delivery requirements still apply.
+If GitHub is unavailable, record the work in the existing checkpoint and mark shared visibility
+pending. Continue independent work where safe. Reconcile any uncertain mutation before retrying.
+A conflicting writer or uncertainty about authority stops the affected action. Quiet alone proves
+nothing about the writer.
 
 ## Load the applicable guide
 
@@ -110,36 +92,16 @@ coverage; see [Helper audits](references/helper-audits.md).
 
 To see every active claim, use read-only `claims [--json]`; optional `--provider/--host/--session/--orchestrator` on `claim` are informational labels only. See [issue operations](references/issue-operations.md).
 
-A stop with work left names exactly one next state, given to the helper as `log <n> handoff "<text>" --state
-"<value>"` (quote it) with one of: `ready`, `waiting #N` (waiting on another issue), `waiting until YYYY-MM-DD` (a dated
-event; the date belongs only here), `owner` (an owner decision) or `verify #N` (a `Verify:` child). Each
-value names a record that already exists (`Needs: #N` in the body, `Review by:`, the `needs:owner` label,
-the child issue); `--state` does not create it. The helper checks only that exact value and records it as one
-`Next state:` line, the last line of the hand-off comment; it reads no prose. A hand-off without a valid `--state` still posts and
-prints one advisory line. A wait is not polled by re-claiming the issue; the recorded dependency, date or
-`Verify:` due date brings it back.
-
-Anyone who reads an open issue nobody holds can record its state without a claim: `state <n> "<value>"`
-takes the same exact values and writes the same last `Next state:` line. On an issue someone holds it posts
-nothing and names the holder, who records the state with the hand-off. It takes and releases no claim.
-
-`log <n> finding` and `log <n> blocked` are for milestone findings or new blocker transitions only—never post per-URL HTTP probe loops or unchanged waits.
-
-Owner metadata supplied through `claim --owner-file` is a correlation lead, not current native
-route, liveness, authorization or provider ownership proof. `report --json` exposes observed
-`activeClaims` with the display identity, exact owner record and `ownerStatus` (`valid`, `legacy` or
-`invalid`); interpret it within `coverage.quietClaims`. Incomplete coverage cannot establish the full
-owner population. Read the issue guide for the schema and legacy reconciliation path.
+When pausing claimed work, use `log N handoff` with an existing next state. Use `state N` on
+unheld work. The [operations guide](references/issue-operations.md#working-an-issue) gives the values
+and their prerequisites. Use `log N finding` or `blocked` only for material changes.
 
 ## Preserve the completion contract
 
-A merge alone does not establish production or business success. Required proof must be observed
-at the relevant revision/environment and current reopen epoch. Leave missing proof open, or explicitly
-transfer the exact remaining verification through a valid `Verify:` child; a transfer is not a pass.
-Read the evidence guide for the helper's exact closure path and limits. Read the PR guide when choosing
-reference/automatic-closing relationships; helper-managed auto-closure can bypass its required record.
+Use [Evidence and closure](references/evidence-and-closure.md) to prove each criterion in the
+current reopen epoch and environment. A merge proves integration. Later proof stays open or goes
+to a valid `Verify:` child. Close completed work yourself with `close N --done`. If it stays open,
+record the missing proof, active wait or owner decision.
 
-The agent that did the work closes the issue with `close N --done` (never bare `gh issue close`, which
-skips the proof check) once its criteria are verified; do not hand
-closing to the owner. An issue stays open only for a named reason (missing proof, an active wait, or a decision
-that is truly the owner's), stated in a comment.
+When changing this skill, use the [evaluation procedure](evals/README.md) and run
+`node --test <track-work-directory>/scripts/*.test.mjs`.

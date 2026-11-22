@@ -2,22 +2,18 @@
 
 ## Working an issue
 
-- **Find work and check admission:** `ready [--limit N] [--json]` lists issues you can start now, P0 then P1 then
-  oldest (ties by number), skipping epic, owner-needed, waiting, blocked and claimed ones; a claim quiet for
-  `staleClaimDays` stays held and is listed apart (`quietClaims`), not offered. Each listed issue says whether it
-  was started before (`startedBefore`, with `startedBy`: an earlier `claim` and/or `merged PR #N` that references it;
-  `null` when the pull-request read failed and no claim shows it), so started work can be taken first. `eligible N --json` snapshots the gate `claim N` applies (`issueEligible`, `claimable`,
-  `claimStatus`); pass the same `--as` and `--owner-file` to both. Unknown state fails closed; `claim N` rechecks.
-  Waiting labels/records, open native dependencies and unknown dependency state prevent a claim. A bare `Review by:` line outside a `## Review by` section does not clear
-  an unspecified `waiting` label or an external wait (one naming an owner, provider, artifact, credential, or open `Needs: #N` dependency). A review date admits time-only work when due if (a) a canonical `track-work:wait` block has `condition: time` (or a scheduled/soak time reason without external/owner/dependency blockers), (b) `Review by:` is in a dedicated `## Review by` section per `deliver-change`, or (c) a `Waiting:` + `Review by:` pair records a time/cadence wait without naming an owner, external provider/artifact, or open dependency. Resolve an external
-  wait by updating its canonical issue body/label after the artifact or prerequisite changes. An
-  authorized agent observing resolution makes that update itself: re-read the issue, retain unrelated
-  criteria/evidence, use `gh issue edit N --body-file <file>` and remove only the obsolete label/wait,
-  then rerun `eligible`. The helper needs no separate body-edit command or desk acknowledgment.
-  A future date, missing owner response or label removal alone never proves an external wait resolved.
-  The shared evaluator at `scripts/eligibility.mjs --batch-json` in this skill accepts complete issue metadata and
-  complete dependency-state arrays; missing or malformed fields remain unknown and fail closed.
-  Date-only time waits use UTC midnight; timestamp waits compare the full instant.
+- **Find work:** `ready [--limit N] [--json]` orders eligible work by P0, P1, then oldest (ties by
+  number). It excludes epics, owner decisions, waits, blockers and claims. It shows quiet claims
+  separately and reports prior starts from claim or merged-PR evidence. A failed PR read without
+  claim evidence gives unknown prior-start status.
+- **Check admission:** `eligible N --json` snapshots `issueEligible`, `claimable` and `claimStatus`
+  with the same `--as` and `--owner-file` as `claim N`. The claim rechecks. Waits, open dependencies and
+  incomplete state hold admission, including in `scripts/eligibility.mjs --batch-json`.
+  A due UTC date admits time-only work when recorded in a time `track-work:wait` block, a dedicated
+  `## Review by` section, or a time-only `Waiting:` and `Review by:` pair. Date-only means UTC midnight.
+  Due dates and removed labels alone cannot clear an external wait. On verified resolution, re-read
+  the issue, remove only the obsolete wait or label, and rerun `eligible`.
+
 - **Claim before you start:** `claim N` from your own worktree with its default identity, and with
   `--owner-file` when the host can name the session (that record is what lets anyone later show the
   session has ended). Exit 4 means the issue is ineligible or another agent holds the claim; do not continue.
@@ -41,9 +37,10 @@
   An owner-less (legacy) claim is not adopted by an owner-file claimant: it needs the claimant's own
   matching handoff or an evidence handoff. A malformed or duplicate `Claim owner:` record is never anyone's
   own claim, and age does not free it; it moves by the same handoff routes. Owner metadata is only a
-  correlation lead; the helper reads no provider cache. `lease N --json` returns it (`active.owner`,
+  correlation lead, distinct from current native routing, liveness and authorization. The helper reads
+  no provider cache. `lease N --json` returns it (`active.owner`,
   `active.ownerStatus`) with the token. `report --json` lists `activeClaims` with each owner
-  record and `ownerStatus` (`valid`, `legacy` or `invalid`).
+  record and `ownerStatus` (`valid`, `legacy` or `invalid`), scoped to `coverage.quietClaims`.
 - **Optional claim labels:** `claim N` accepts `--provider`, `--host`, `--session` and `--orchestrator` (or
   `TRACK_WORK_PROVIDER`, `TRACK_WORK_HOST`, `TRACK_WORK_SESSION`, `TRACK_WORK_ORCHESTRATOR`; a flag wins, and an
   invalid environment value makes every `claim` fail until it is fixed). Each is
@@ -90,12 +87,14 @@
   explicitly pass it to migrate/release that lease. A stale/foreign token never releases a newer claim.
 - **Log milestones only** with `log N <event> "<text>"`:
   - `finding` — something that changes the understanding (and update the description to match);
-  - `handoff` — you are stopping and releasing your claim: record where you stopped, what's next, and any
-    uncommitted changes. The helper confirms the release by reading the comment back and leads successful
-    output with `Your claim on #N is released.`; do not use `handoff` as a status update. For progress, update
-    the issue body; use `finding` only when your understanding changes. A next state
-    can be recorded with `--state` (form and values: [SKILL.md](../SKILL.md#use-the-helper-within-scope));
-    for an issue nobody holds, `state N "<value>"` records it without a claim (same section);
+  - `handoff` — release a claim and record done, left, checkout/revision, checks and next action.
+    Record the location of any preserved uncommitted work. Expect `Your claim on #N is released.`
+    Give `--state "<value>"` one existing state: `ready`, `waiting #N` (recorded dependency),
+    `waiting until YYYY-MM-DD` (recorded review date), `owner` (`needs:owner`), or `verify #N` (existing child).
+    It writes the final `Next state:` line. A missing/invalid state emits an advisory.
+    `state N "<value>"` logs the same state without taking a claim. It leaves held issues alone.
+    Revisit waiting work when its dependency, date or check trigger occurs.
+
   - `verified` — one line per criterion: `AC1 ✔ scenario/result/context <link>`;
   - `blocked` — only for blockers outside GitHub (a third party, an owner action). When the same
     blocker is rechecked or reworded, pass the same `--blocker-key` so the helper deduplicates its
