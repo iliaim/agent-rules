@@ -43,7 +43,7 @@ const isRecord = (value) => value !== null && typeof value === 'object' && !Arra
 const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 
 // Model is claim-time metadata. Keep it out of the stable owner line for older readers.
-function validClaimModel(value) {
+export function validClaimModel(value) {
   return typeof value === 'string' && value.trim() === value && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(value);
 }
 

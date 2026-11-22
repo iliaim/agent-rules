@@ -134,6 +134,7 @@ import {
   FIRST_HOLDS_CLAIM_LINE,
   isClaimComment,
   isOwnClaim,
+  validClaimModel,
   validClaimOwner,
 } from './lease.mjs';
 export { activeClaimStatus, claimFieldsFromBody, claimOwnerFromBody, evaluateClaimAvailability, isOwnClaim, sameClaimOwner, validClaimOwner } from './lease.mjs';
@@ -1577,7 +1578,10 @@ function cmdClaim(args, flags, deps) {
   }
 
   if (owner) {
-    const { model, ...ownerTuple } = owner;
+    const { model: fileModel, ...ownerTuple } = owner;
+    const selectedModel = deps.env?.TRACK_WORK_CLAIM_MODEL;
+    let model = fileModel;
+    if (selectedModel !== undefined) model = validClaimModel(selectedModel) ? selectedModel : 'unknown';
     body += `\nClaim owner: ${JSON.stringify(ownerTuple)}`;
     if (model !== undefined) body += `\nClaim model: ${model}`;
   }
@@ -3466,6 +3470,7 @@ function isMainModule(moduleUrl, invokedPath) {
 if (isMainModule(import.meta.url, process.argv[1])) {
   const ghBin = resolveGhBin();
   const realDeps = {
+    env: process.env,
     gh: (args, opts) => runProcess(ghBin, args, opts),
     ghAsync: (args) => runProcessAsync(ghBin, args),
     git: (args, opts) => runProcess('git', args, opts),
