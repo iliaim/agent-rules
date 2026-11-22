@@ -2,6 +2,11 @@
 
 These cases are network-free behavior checks. Preserve each prompt's side-effect limits; placeholder exercises forbid GitHub calls. `expectations` are the grading contract.
 
+When changing the skill or helper, review the [behavioral cases](evals.json), the [rubric](rubric.md)
+and the procedure below. Run `node --test <track-work-directory>/scripts/*.test.mjs`. Keep
+repository-specific authority in `AGENTS.md` and the delivery workflow. Reserve these materials
+for work on the skill or helper.
+
 ## Coverage
 
 <!-- coverage: exhaustive -->
