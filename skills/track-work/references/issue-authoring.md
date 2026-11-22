@@ -79,6 +79,21 @@ Priority follows the best evidence you have:
 - you cannot check (no access to that system) and the report says users are affected now → trust it:
   `--priority P0`, with "Not reproduced by me: no access" in Evidence.
 
+For example, a bug record for an empty export can say:
+
+```markdown
+## What is wrong
+Export on /reports returns a header-only CSV when the report has one row. Observed
+on the current preview with the one-row fixture. Expected one data row.
+
+## Acceptance criteria
+- [ ] AC1: Exporting the one-row fixture returns a CSV with its one data row.
+
+## Verification
+Run reports-export.test.mjs on the baseline and the proposed fix. Expect the
+row-count assertion to catch the original failure and pass after the fix.
+```
+
 **Acceptance criteria** are numbered, atomic pass/fail claims. Name the relevant precondition,
 scope, action and observable result. Define population membership from its source and state the count
 when it is part of the contract. A cold checker can set up, run and grade the check independently.
