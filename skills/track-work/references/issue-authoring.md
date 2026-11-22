@@ -83,8 +83,16 @@ For example, a bug record for an empty export can say:
 
 ```markdown
 ## What is wrong
-Export on /reports returns a header-only CSV when the report has one row. Observed
-on the current preview with the one-row fixture. Expected one data row.
+Export on /reports returns a header-only CSV when the report has one row.
+
+## Expected
+The CSV includes the header and one data row.
+
+## Impact
+A reader loses the report row when exporting it.
+
+## Evidence
+Checked the test preview at 14:05 UTC with the one-row fixture. The CSV had zero data rows.
 
 ## Acceptance criteria
 - [ ] AC1: Exporting the one-row fixture returns a CSV with its one data row.
