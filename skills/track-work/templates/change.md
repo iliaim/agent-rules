@@ -3,7 +3,7 @@ name: Change request
 about: A new capability, improvement, removal or refactor with a real outcome
 title: ""
 labels: ["type:change"]
-required: ["Objective", "Proposed change", "Success criteria", "Acceptance criteria"]
+required: ["Objective", "Proposed change", "Success criteria", "Acceptance criteria", "Verification"]
 ---
 
 ## Objective
@@ -14,8 +14,8 @@ Executor: <provider, exact session and host when available; never invent an iden
 Approach / next action: <one short line; update at meaningful milestones, no approval or clock wait>
 
 ## Proposed change
-Files: <paths or folder it touches>
-<what changes for users or operators — not how to build it>
+Files: <known file or folder to start from, if useful>
+<what changes for users or operators; include a relevant route or owning record when it helps locate the work>
 
 ## Success criteria
 <target or explicit decision rule, evidence source, observation window and when it will be checked. Keep later proof as an unchecked criterion with its review trigger; create a `Verify:` child only when it needs its own owner, worker or independently managed check, following deliver-change>
@@ -25,7 +25,7 @@ Files: <paths or folder it touches>
 - [ ] AC2: <additional applicable risk criterion; remove this example if none applies and record excluded cases with a reason under Out of scope>
 
 ## Verification
-<exact command, URL or named manual check; "the relevant test" is not a check>
+<exact command, URL or named manual check and expected result. If unknown, name the discovery step>
 
 ## Risk and rollback
 <what could go wrong; rollback trigger and exact mechanism, including data/configuration implications and the forward-fix path. A PR revert is not universal>

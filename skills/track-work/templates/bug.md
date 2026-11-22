@@ -17,7 +17,7 @@ required: ["What is wrong", "Expected", "Impact", "Acceptance criteria", "Verifi
 
 ## Evidence
 Checked by me: <time (UTC), exact page/command, and what I saw — or "Not reproduced by me">
-<material environment/version, inputs and ordered reproduction steps when known; observed frequency if intermittent; links to retained page/log/run/screenshot evidence. Mark unavailable details unverified; omit irrelevant fields>
+<material environment/version, inputs and ordered reproduction steps when known; observed frequency if intermittent; the route or fixture to reproduce it; links to retained evidence. Mark unavailable details unverified; omit irrelevant fields>
 
 ## Epistemic status (only if applicable)
 Verified: <fact, source and observation time>
@@ -30,8 +30,8 @@ Executor: <provider, exact session and host when available; never invent an iden
 Approach / next action: <one short line; update at meaningful milestones, no approval or clock wait>
 
 ## Root cause
-Files: <paths or folder involved, when known>
-<supported cause and source; "unknown yet" is fine when filing. Expand trigger/enabling condition/systemic gap only when useful>
+Files: <known file or folder to start from, if useful>
+<supported cause and source, if known>
 
 ## Acceptance criteria
 - [ ] AC1: <one atomic observable claim with material input/scope and a pass rule; use plain prose or Given/When/Then>.

@@ -43,15 +43,18 @@ Scale the record to the change and reuse the repository's template. Give a cold 
 - The concrete problem and resulting behavior, including why the change is needed.
 - The issue reference and implemented criteria/slice, or enough context to stand alone without an issue.
 - Material exclusions and remaining work, with links and an owner/next action where needed.
-- Verification: commands/checks, observed results, durable run links where available, and the tested
-  revision/environment. Identify pending or unavailable proof explicitly.
+- Verification: name the check or scenario, its observed result, the tested revision and environment
+  when they affect interpretation, and a direct link to retained evidence when available. State any
+  missing check and its next action or trigger. Keep planned, candidate and deployed checks distinct.
 - Material risks and rollout/recovery considerations when they affect this change.
 
-Keep the title and description about the final implementation as scope changes. New requirements
-belong in the issue criteria, or the current PR body when the PR is the complete work record;
-independently owned work gets a linked issue. Discussion must not be their only home.
-Explain what changed and why, following [Google's description guidance](https://google.github.io/eng-practices/review/developer/cl-descriptions.html).
-Do not add empty ceremony to a typo PR or paste logs that belong in retained check artifacts.
+Before opening or updating the PR, read the description without the issue thread or author chat.
+A reviewer should be able to identify the change, why it matters, what the evidence covers and what
+is still open. When pending proof resolves, replace the stale status in the body with the result and
+link the evidence. Keep the title and description aligned with the final scope. New requirements
+belong in the issue criteria or the standalone PR body. Give independently owned work a linked issue.
+Keep small changes brief and link logs from retained check artifacts.
+See [Google's change description guidance](https://google.github.io/eng-practices/review/developer/cl-descriptions.html).
 
 For example, a partial delivery can say:
 
