@@ -634,7 +634,7 @@ test('issue18 Verify: instruction modality and fails across close, reconciliatio
 Evidence: ${options.success ? 'observed proof https://x/proof' : 'none recorded'}
 Verification deferred to #99
 Closure key: ${key}`, created_at: '2026-09-25T11:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-9` };
-    const verify = { number: 99, state: 'open', title: 'Verify: latency samples', labels: [], body, parent: { number: 7, html_url: `https://github.com/${REPO}/issues/7` } };
+    const verify = { number: 99, state: 'open', title: 'Verify: latency samples', labels: [], body: body + '\n## Who checks\nThe release operator.\n', parent: { number: 7, html_url: `https://github.com/${REPO}/issues/7` } };
     if (mode === 'report') {
       const { deps, stdout } = reportDeps({ closed: [{ number: 7, title: 'Delivered fix', labels: [{ name: 'type:bug' }], body: parentBody }] });
       closure.created_at = '2026-09-23T11:00:00Z';
@@ -992,7 +992,7 @@ test('regression #27 diagnostics: advisory evidence warnings explain missing sig
   for (const [text, reason] of [
     ["live https://example.com/event noscript now reads '10 Oct 2026, 20:00 ET'; deployed 1cde5ac", /no recognized observation or result word/],
     ['same-date caption unchanged, test keeps UTC-only text https://example.com/event', /no recognized observation or result word/],
-    ['regression failed https://example.com/event', /matched "failed"/],
+    ['regression failed before another check https://example.com/event', /matched "failed"/],
   ]) {
     await t.test(text, async () => {
       const ctx = closeDeps({ issueBody: CLOSE_BODY, comments: [{ body: `Log · verified: AC1 ✔ ${text}\nAC2 ✔ regression passed https://example.com/test`, created_at: '2026-09-25T12:00:00Z' }] });

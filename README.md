@@ -28,11 +28,12 @@ ln -s ~/agent-rules/engineering.md "${CODEX_HOME:-$HOME/.codex}/AGENTS.md"
 ```
 
 Then add the line `@~/agent-rules/engineering.md` to `~/.claude/CLAUDE.md`. A skill added later is linked
-the same two ways. Pull with `git -C ~/agent-rules pull` to pick up changes.
+the same two ways. For automatic Track Work updates, install the [Mac updater](scripts/macos/README.md).
+It follows upstream `main` in its own Git store and supplies the same release to both clients.
 
 Rules:
 
-- Edit files here. The symlinks point here; never keep a second copy elsewhere. One rule lives in exactly one file.
+- Edit canonical skills here. The Mac updater's release directories are generated from this repository.
 - Project-specific rules belong in each project's own `AGENTS.md`, not here.
 - Never commit secrets, tokens or personal data.
 

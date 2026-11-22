@@ -8,7 +8,7 @@ function closeDeps({ repo = REPO, issueNumber = 7, issueBody, comments, deferred
     number: 99,
     state: 'open',
     title: 'Verify: post-deploy check',
-    body: '## What to confirm\nAC1 and AC2 for #' + issueNumber + '\n\n## Check when\n2026-10-01\n\n## How to check\nCheck revision `3e584da` and record pass, fail or inconclusive.\n',
+    body: '## What to confirm\nAC1 and AC2 for #' + issueNumber + '\n\n## Check when\n2026-10-01\n\n## How to check\nCheck revision `3e584da` and record pass, fail or inconclusive.\n\n## Who checks\nThe release operator.\n',
     parent: { number: issueNumber, html_url: `https://github.com/${REPO}/issues/${issueNumber}`, url: `https://api.github.com/repos/${REPO}/issues/${issueNumber}` },
     }),
     parent: deferredIssue?.parent || { number: issueNumber, html_url: `https://github.com/${REPO}/issues/${issueNumber}`, url: `https://api.github.com/repos/${REPO}/issues/${issueNumber}` },

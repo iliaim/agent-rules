@@ -5,6 +5,7 @@ import {
   isHttpUrl,
 } from './github-response.mjs';
 import {
+  explicitlyFailedCheck,
   hasDurableEvidenceUrl,
   hasDurablePointer,
   hasEvidenceContext,
@@ -121,10 +122,17 @@ export function canonicalTimelineUrl(issue, repo) {
   return canonical;
 }
 
-export function evidenceAfterEpoch(comments, epoch, until = Infinity) {
+export function evidenceAfterEpoch(comments, { time: epoch, index: reopenIndex = -1, events = [] }, until = Infinity) {
+  const closeIndex = events.findLastIndex((event) => event.event === 'closed' && Date.parse(event.created_at) === until);
   return comments.filter((comment) => {
     const time = Date.parse(comment.created_at);
-    return time > epoch && time < until;
+    if (!(time >= epoch && time <= until)) return false;
+    if (time > epoch && time < until) return true;
+    // GitHub timestamps have second precision. A tie needs matching comment and boundary events.
+    const id = commentNumericId(comment);
+    if (id === null) return false;
+    const index = events.findIndex((event) => event.event === 'commented' && event.id === id && Date.parse(event.created_at) === time);
+    return index >= 0 && (time > epoch || index > reopenIndex) && (time < until || index < closeIndex);
   });
 }
 
@@ -185,9 +193,9 @@ export function extractVerifiedEvidence(comments) {
       // record a known gap, so they are never evidence that the criterion is met. Even a later
       // gap without a URL invalidates an older pass.
       if (!m) continue;
-      // Wording is lint, not a gate: a line whose text reads as unfinished ("failed", "unknown",
-      // "missing", ...) still counts, and is returned as a warning for the closer to see.
-      const passed = Boolean(pass && hasDurableEvidenceUrl(line));
+      // Reserve rejection for an explicit failed check. Broader wording diagnostics stay advisory.
+      const failedCheck = Boolean(pass && explicitlyFailedCheck(line));
+      const passed = Boolean(pass && !failedCheck && hasDurableEvidenceUrl(line));
       states.set(m[1], {
         passed,
         comment: c,

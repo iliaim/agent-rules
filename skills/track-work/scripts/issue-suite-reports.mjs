@@ -1399,6 +1399,7 @@ test('report: a deferred Verify may close later when its terminal result passes'
     parent: { number: 7, html_url: `https://github.com/${REPO}/issues/7`, url: `https://api.github.com/repos/${REPO}/issues/7` },
   };
   const childComment = { body: 'Done: pass: production check passed https://example.com/proof\nEvidence: canonical live check https://example.com/proof\nClosure key: 50a16cbb6a4359cc', created_at: '2026-09-30T12:00:00Z', html_url: `https://github.com/${REPO}/issues/99#issuecomment-3` };
+  let childTimeline = [];
   const { deps, stdout } = reportDeps({ closed: [parent] });
   deps.gh = routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
@@ -1409,13 +1410,22 @@ test('report: a deferred Verify may close later when its terminal result passes'
       { body: 'Done: shipped\nEvidence: none recorded\nClosure key: caab6fd6285cbfba\nVerification deferred to #99', created_at: '2026-09-23T12:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-2` },
     ])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99`, () => okJson(verify)],
-    [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/99/timeline`, okJson([])],
+    [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/99/timeline`, () => okJson(childTimeline)],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99/comments`, () => okJson([childComment])],
   ]);
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
   childComment.html_url = 'https://github.com/other/widgets/issues/99#issuecomment-3';
   assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
   childComment.html_url = `https://github.com/${REPO}/issues/99#issuecomment-3`;
+  childComment.created_at = verify.closed_at;
+  const commentEvent = { id: 3, event: 'commented', created_at: verify.closed_at };
+  const closeEvent = { event: 'closed', created_at: verify.closed_at };
+  childTimeline = [commentEvent, closeEvent];
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
+  childTimeline = [closeEvent, commentEvent];
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
+  childTimeline = [commentEvent];
+  assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
   delete verify.closed_at;
   assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);
 });
@@ -1434,13 +1444,18 @@ test('report: a deferred Verify can carry unresolved acceptance criteria consist
   const { deps } = reportDeps({ closed: [parent] });
   deps.gh = routerGh([
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aopen'), validSearchEnvelope([])],
-    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([completeSearchIssue({ ...parent, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` }, true)])],
+    [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), () => validSearchEnvelope([completeSearchIssue({ ...parent, state_reason: 'completed', closed_at: '2026-09-24T00:00:00Z', events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` }, true)])],
     [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/7/timeline`, okJson([])],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7/comments`, okJson([
       { body: 'Done: shipped\nEvidence: none recorded\nClosure key: caab6fd6285cbfba\nVerification deferred to #99', created_at: '2026-09-23T12:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-2` },
     ])],
-    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99`, okJson(verify)],
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99`, () => okJson(verify)],
   ]);
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
+  const successTarget = 'Seven consecutive production refreshes show the source for every market.';
+  parent.body += `\n## Success criteria\n${successTarget}\n`;
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  verify.body = verify.body.replace('AC1 and AC2 for #7', `AC1 and AC2 for #7\n${successTarget}`);
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
 });
 

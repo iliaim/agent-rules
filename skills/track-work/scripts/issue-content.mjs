@@ -31,6 +31,22 @@ export function isEmptyOrPlaceholder(content) {
   return prose.split('\n').some((line) => /<[^<>\n]{3,}>/.test(line));
 }
 
+export function isVerifyTitle(title) {
+  return /^Verify:\s+\S/i.test(title || '');
+}
+
+export function isUnspecifiedVerifyField(content) {
+  return isEmptyOrPlaceholder(content)
+    || /^(?:[-*+]\s+)?[*_`]*(?:TBD|TODO)[.!]?[*_`]*[.!]?$/i.test(content.trim());
+}
+
+export function verifyDueDate(checkWhen) {
+  const date = checkWhen?.match(/^(\d{4}-\d{2}-\d{2})(?=$|[\s,.;:]|T\d)/)?.[1];
+  if (!date) return null;
+  const parsed = new Date(date);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date ? date : null;
+}
+
 // Whether `close --done` holds an issue to numbered acceptance criteria. `new` uses the same rule
 // to warn about a body that closure will later require.
 export function expectsAcceptanceCriteria(title, labelNames, sections) {

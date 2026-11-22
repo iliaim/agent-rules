@@ -281,6 +281,7 @@ test('new: Verify trigger lint accepts a named event and warns on TBD', async (t
     ['the first production deploy after #42 merges', false],
     ['2026-10-01', false],
     ['TBD', true],
+    ['- **TODO**', true],
   ]) {
     await t.test(trigger, async () => {
       const { deps, repoDir, stdout } = makeDeps({

@@ -87,6 +87,12 @@ export function hasEvidenceContext(line) {
   return evidenceContextProblem(line) === null;
 }
 
+export function explicitlyFailedCheck(line) {
+  const observation = withoutEvidenceUrls(line).replace(/^.*?AC\d+\s*✔\s*/i, '').trim();
+  // A standalone final result contradicts the pass mark. Leave historical and scoped prose to lint.
+  return /(?:^|[.;]\s+|\band\s+)(?:the\s+)?(?:(?:candidate|current|production|live|smoke|regression)\s+)*(?:regression|checks?|tests?|probes?|assertions?|verification)\s+(?:has\s+|have\s+)?failed[.!]?$/i.test(observation);
+}
+
 export function positiveEvidenceProblem(line) {
   // Test subjects and separately stated scope limits are not failed observations.
   // Keep proof gaps fatal even alongside a pass or inside an evidence-limit sentence.

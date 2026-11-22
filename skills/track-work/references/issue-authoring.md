@@ -118,9 +118,15 @@ observation window, expected signal, minimum sample when material, and what coun
 inconclusive. Name the check owner or canonical assignment. When an event may not occur or a check
 may be inconclusive, carry a concrete next check/review trigger and action; add a deadline or escalation
 when material. Do not invent an owner or date to make the record look complete.
+For a dated check, start "Check when" with the due date. For a check that must stay out of `ready`,
+use the existing [wait or dependency record](issue-operations.md#working-an-issue). Put a fallback
+`Review by: <UTC timestamp>` on its own line and keep instructions on a separate line. An event wait
+resolves when its prerequisite occurs. The fallback date prompts a review of the wait.
 Its "What to confirm" names the exact missing criterion or concrete success target, and "How to
 check" names an actionable check plus its concrete target (such as a command, URL, page, revision,
 deployment, log or metric), not only the words pass/fail/inconclusive.
+When both acceptance proof and a success observation remain, put the AC numbers and the distinct
+success target on separate lines in "What to confirm".
 
 For material uncertainty, add a compact epistemic-status block (only non-empty lines):
 

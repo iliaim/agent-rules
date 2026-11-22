@@ -69,7 +69,9 @@ a status-zero API response alone is not proof.
 - `close N --done "<implementation result>" --deferred-to M` transfers missing AC proof and/or success
   observation to a valid open `Verify:` child in the same repository. The child must identify this
   parent canonically and name the exact obligation, target/version, recognizable check trigger,
-  observation window, actionable check and pass/fail/inconclusive rule. Transfer later verification;
+  checker, observation window, actionable check and pass/fail/inconclusive rule. Cover each outstanding
+  AC and any outstanding success observation. Put the success target on its own line in "What to confirm".
+  An observed success can be recorded with `--success` while missing AC proof is transferred. Transfer later verification;
   do not hide unfinished implementation in a Verify task or mark the deferred criterion as passed.
   Create the child with `new verify ... --parent N --body-file <file>` before using its returned number.
 - Before accepting a deferred success transfer or reconciling a closure, read the structured-record
@@ -83,9 +85,9 @@ a status-zero API response alone is not proof.
   `answer N --said "<owner words>" --read-as "<what it decides>"` (or `--source <owner comment link>`) records
   the answer, fills `Answer:`, removes `needs:owner` and closes in one step. An epic
   closes when its success criteria are met or explicitly dropped.
-- Evidence wording is lint, not a gate. A `Log · verified: ACn ✔ ... <url>` line with a pass marker and
-  a durable link counts even if its words read as unfinished ("failed", "unknown", "missing"); `close`
-  prints a warning so the closer can reword. A `partly`/`✘` line or a missing link is still a gap.
+- A line that explicitly reports a failed check cannot establish a pass. Record the gap with `partly`
+  or `✘`, or link a passing observation. State failed-baseline and passing-candidate results together
+  when both matter. Other ambiguous evidence wording remains advisory, and a missing link remains a gap.
 - An `Answer:` link alone does not satisfy acceptance criteria. When the owner explicitly changes or
   drops an obligation, retain its original AC and add only the affected rows under `## Acceptance decisions`:
   `- AC2: dropped — <owner decision>` (or `changed`). Point `Answer:` at the resolvable owner comment or
