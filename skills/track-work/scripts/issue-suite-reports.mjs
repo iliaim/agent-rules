@@ -827,6 +827,7 @@ test('report: does not list an open issue whose claim was released by a handoff'
       completeSearchIssue({ number: 8, title: 'quiet work', body: '', labels: [], created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' }),
     ])],
     [(a) => isCmd(a, 'api') && a[1].includes('search/issues?q=') && a[1].includes('state%3Aclosed'), validSearchEnvelope([])],
+    [(a) => isCmd(a, 'api') && a[1].endsWith('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([
       { body: `Log · claimed: someone · repo\nClaim token: ${token}`, created_at: '2026-09-10T00:00:00Z' },
       { body: `Log · handoff: stopped here, next up X, no uncommitted work\nClaim token: ${token}\nClaim identity: someone · repo`, created_at: '2026-09-11T00:00:00Z' },

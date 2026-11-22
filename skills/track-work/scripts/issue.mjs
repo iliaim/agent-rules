@@ -132,6 +132,7 @@ import {
   evaluateClaimAvailability,
   evaluateLeaseAge,
   FIRST_HOLDS_CLAIM_LINE,
+  isClaimComment,
   isOwnClaim,
   validClaimOwner,
 } from './lease.mjs';
@@ -1785,7 +1786,7 @@ function cmdLog(args, flags, deps) {
     const commentsList = parsedComments.value || [];
     const identity = computeIdentity(flags, deps);
     let claimComments = commentsList;
-    if (event === 'handoff' || activeClaimStatus(commentsList)?.token) {
+    if (event === 'handoff' || commentsList.some(isClaimComment)) {
       const issueRead = loadClaimIssue(deps, repo, n);
       if (!issueRead.ok) {
         print(deps.stderr, msg(`claim state for #${n} could not be confirmed`, issueRead.reason, 'repair issue access and retry the log'));

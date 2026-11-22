@@ -1,4 +1,4 @@
-import { activeClaimStatus } from './lease.mjs';
+import { isClaimComment } from './lease.mjs';
 
 export function latestReopenEpoch(events) {
   let latest = null;
@@ -30,12 +30,12 @@ function commentsAfterLatestReopen(comments, events, epoch) {
   });
 }
 
-// A raw active claim can predate the current open period. The caller reads timeline history only
-// when this function says it is needed, then supplies the validated events on a second call.
+// Filter to the current open period before replaying claims. A handoff for an old claim can
+// make a full-history replay look unclaimed even though a later epoch has its own active claim.
 export function currentClaimComments(issue, comments, timelineEvents = null) {
   if (issue?.state === 'closed') return { ok: true, comments: [] };
   if (issue?.state !== 'open') return { ok: false, reason: 'issue-state-unknown' };
-  if (!activeClaimStatus(comments)?.token) return { ok: true, comments };
+  if (!comments.some(isClaimComment)) return { ok: true, comments };
   if (!Array.isArray(timelineEvents)) {
     return { ok: false, reason: 'timeline-required' };
   }

@@ -111,14 +111,18 @@ export function evaluateClaimAvailability({ identity, owner = null, comments }) 
   return { claimable: false, status: 'active-claim', active };
 }
 
+export function isClaimComment(comment) {
+  return (comment.body || '').startsWith('Log · claimed');
+}
+
 // Returns null when no unreleased lease exists.
 // A handoff or activity only applies when both the active identity and token match the claim.
 // A first-holds claim written while another claim is active never becomes active, whoever wrote it, so two sessions
 // racing for the same issue cannot both end up holding it (claim confirms against this same reading).
 export function activeClaimStatus(comments) {
   const ordered = comments
-    .filter((comment) => /^(Log · claimed|Log · )/.test(comment.body || '')
-      && (/^Claim token: [^\s]+/m.test(comment.body || '') || (comment.body || '').startsWith('Log · claimed')))
+    .filter((comment) => isClaimComment(comment)
+      || ((comment.body || '').startsWith('Log · ') && /^Claim token: [^\s]+/m.test(comment.body || '')))
     .map((comment, index) => ({ comment, index }))
     .sort((a, b) => {
       const timeDiff = new Date(a.comment.created_at) - new Date(b.comment.created_at);
@@ -131,7 +135,7 @@ export function activeClaimStatus(comments) {
   let active = null;
   for (const { comment } of ordered) {
     const body = comment.body || '';
-    if (body.startsWith('Log · claimed')) {
+    if (isClaimComment(comment)) {
       if (active && FIRST_HOLDS_PATTERN.test(body)) continue;
       const identity = claimIdentityFromBody(body);
       const token = body.match(/^Claim token: ([^\s]+)/m)?.[1]

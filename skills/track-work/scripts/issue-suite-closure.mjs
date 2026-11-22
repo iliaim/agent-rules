@@ -95,8 +95,13 @@ test('close --done: an explicit failed check does not count, while a passing can
     ['endpoint returned 500 and the smoke check failed', EXIT_CODES.INCOMPLETE],
     ['production smoke test failed: expected 200, got 503', EXIT_CODES.INCOMPLETE],
     ['production smoke test failed: got 503 and no response body', EXIT_CODES.INCOMPLETE],
+    ['production smoke test failed <https://example.com/check>', EXIT_CODES.INCOMPLETE],
+    ['production smoke test failed (HTTP 503)', EXIT_CODES.INCOMPLETE],
+    ['production smoke test failed with HTTP 503', EXIT_CODES.INCOMPLETE],
     ['production smoke test failed: got 503. Response body was empty', EXIT_CODES.INCOMPLETE],
     ['the candidate smoke check failed: HTTP 503 on the initial attempt, but the candidate passed after retry', EXIT_CODES.OK],
+    ['production smoke test failed and regression tests passed', EXIT_CODES.INCOMPLETE],
+    ['production smoke test failed but the production smoke test passed after retry', EXIT_CODES.OK],
     ['baseline failed and candidate passed', EXIT_CODES.OK],
     ['checked retry behavior when the previous smoke check failed', EXIT_CODES.OK],
   ]) await t.test(line, async () => {
