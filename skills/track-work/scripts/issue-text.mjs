@@ -22,7 +22,7 @@ const EVIDENCE_PLACEHOLDER_WORDS = new Set(['tbd', 'todo', 'unknown', 'placehold
 
 // Classify outcome prose independently of its evidence pointers. An angle bracket or the
 // unmatched closing parenthesis of a delimited destination ends the URL, even without a space.
-function withoutEvidenceUrls(text) {
+export function withoutEvidenceUrls(text) {
   const value = String(text);
   const starts = /https?:\/\//gi;
   const body = /[^\s<>]*/y;
@@ -85,6 +85,19 @@ export function evidenceContextProblem(line) {
 
 export function hasEvidenceContext(line) {
   return evidenceContextProblem(line) === null;
+}
+
+export function explicitlyFailedCheck(line) {
+  const observation = withoutEvidenceUrls(line).replace(/^.*?AC\d+\s*✔\s*/i, '').trim();
+  // Only explicit result clauses update the verdict. Diagnostic and historical prose leaves it alone.
+  const clauses = observation.split(/[.;]\s+|,?\s+(?:and|but)\s+/i);
+  const result = /^(?:the\s+)?(?:candidate|(?:(?:required|candidate|current|production|live|smoke|regression)\s+)*(?:regression|checks?|tests?|probes?|assertions?|verification))\s+(?:has\s+|have\s+)?(passed|failed)\b(?=\s*(?:[.!]?$|:)|\s+after\s+retry\b)/i;
+  let verdict;
+  for (const clause of clauses) {
+    const match = result.exec(clause.trim());
+    if (match) verdict = match[1].toLowerCase();
+  }
+  return verdict === 'failed';
 }
 
 export function positiveEvidenceProblem(line) {
@@ -173,8 +186,12 @@ export function hasPositiveSuccessResult(text) {
   return positiveSuccessProblem(text) === null;
 }
 
+export function durableEvidenceUrls(line) {
+  return (line.match(/https?:\/\/\S+/gi) || []).filter(isHttpUrl);
+}
+
 export function hasDurableEvidenceUrl(line) {
-  return (line.match(/https?:\/\/\S+/gi) || []).some(isHttpUrl);
+  return durableEvidenceUrls(line).length > 0;
 }
 
 export function hasDurablePointer(text) {
@@ -308,23 +325,13 @@ export function pullRequestReferences(text, defaultRepo = null) {
 }
 
 export function hasConcreteDeferredTarget(text, parentNumber, parentSuccessText) {
-  const withoutBoilerplate = String(text)
-    .replace(/success\s+criteria/gi, ' ')
-    .replace(new RegExp(`#${parentNumber}\\b`, 'gi'), ' ')
-    .replace(/\b(?:for|the|eventual|outcome|criterion|criteria|target|check|confirm)\b/gi, ' ')
-    .replace(/[^A-Za-z0-9_-]+/g, ' ')
-    .trim();
-  const words = withoutBoilerplate
-    .split(/\s+/)
-    .filter((word) => word.length > 1 && !EVIDENCE_STOPWORDS.has(word.toLowerCase()));
-  if (words.length < 2) return false;
-  const parentWords = String(parentSuccessText || '')
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, ' ')
-    .split(/\s+/)
-    .filter((word) => word.length > 1 && !EVIDENCE_STOPWORDS.has(word));
-  const targetWords = new Set(words.map((word) => word.toLowerCase()));
-  const parentWordSet = new Set(parentWords);
-  const sharedWords = [...targetWords].filter((word) => parentWordSet.has(word));
-  return parentWordSet.size > 0 && sharedWords.length >= Math.min(2, parentWordSet.size);
+  const normalize = (value) => String(value || '')
+    .replace(/^[ \t]*(?:[-*+]\s+)?(?:\[[ x]\]\s+)?(?:the\s+)?/gim, '')
+    .replace(/[.!?]+(?=\s*$)/, '')
+    .replace(/\s+/g, ' ').trim().toLowerCase();
+  const target = String(text).trim()
+    .replace(new RegExp(`^success criteria(?: for #${parentNumber})?\\s*:\\s*`, 'i'), '')
+    .replace(new RegExp(`\\s+for #${parentNumber}[.!?]*$`, 'i'), '');
+  const expected = normalize(parentSuccessText);
+  return Boolean(expected) && normalize(target) === expected;
 }

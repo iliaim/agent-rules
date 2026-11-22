@@ -1,5 +1,7 @@
 // Issue selection and open-backlog budget policy shared across commands.
 
+import { isVerifyTitle } from './issue-content.mjs';
+
 export const BUDGET_LANES = ['now', 'waiting', 'decisions', 'alerts'];
 const PINNED_BACKLOG_TITLE = 'Backlog health';
 
@@ -27,7 +29,7 @@ export function countedOpenIssues(items, settings) {
 function budgetLane(issue, settings) {
   const title = issue.title || '';
   if (isAutomationIssue(issue, settings) || title.startsWith('[bot-alert]')) return 'alerts';
-  if (title.startsWith('Verify:') || hasLabel(issue, 'waiting')) return 'waiting';
+  if (isVerifyTitle(title) || hasLabel(issue, 'waiting')) return 'waiting';
   if (hasLabel(issue, 'needs:owner')) return 'decisions';
   return 'now';
 }

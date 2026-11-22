@@ -312,10 +312,13 @@ test('sweep lists Verify issues past their due date with who checks and the comm
     verify(51, '2026-09-30'),
     verify(52, 'the first production deploy after #42 merges'),
     verify(53, '2026-09-24'),
+    { ...verify(54, '2026-09-10, after deployment'), title: 'verify: lower-case title' },
+    verify(55, 'First deploy after the 2026-09-01 data correction.'),
+    verify(56, '2026-02-31'),
   ] });
   assert.equal(await run(['sweep', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
   const data = JSON.parse(stdout.text());
-  assert.deepEqual(data.overdueVerifies.map((item) => [item.number, item.due]), [[50, '2026-09-01'], [53, '2026-09-24']]);
+  assert.deepEqual(data.overdueVerifies.map((item) => [item.number, item.due]), [[50, '2026-09-01'], [53, '2026-09-24'], [54, '2026-09-10']]);
   assert.equal(data.overdueVerifies[0].who, 'the orchestrator on duty');
   assert.equal(data.overdueVerifies[1].who, null);
   assert.match(data.overdueVerifies[0].command, /issue\.mjs claim 50 --repo acme\/widgets/);

@@ -8,17 +8,20 @@ import {
   findLatestClosureComment,
 } from './closure-evidence.mjs';
 import {
+  durableEvidenceUrls,
   evidenceContextProblem,
   hasDurablePointer,
   hasEvidenceContext,
   hasExternalDurablePointer,
   hasPositiveSuccessResult,
+  issueNumberReferences,
   positiveEvidenceProblem,
   positiveSuccessProblem,
 } from './issue-text.mjs';
 import {
   expectsAcceptanceCriteria,
   isEmptyOrPlaceholder,
+  isVerifyTitle,
   parseAcceptanceCriteria,
   parseSections,
   uncheckedTaskItems,
@@ -40,7 +43,7 @@ export function evaluateDoneClosePlan({ issue, number, repo, flags, closureKey, 
   }
 
   const sections = parseSections(issue.body || '');
-  const isVerifyIssue = /^Verify:\s+/i.test(issue.title || '');
+  const isVerifyIssue = isVerifyTitle(issue.title);
   const isEpicIssue = hasLabel(issue, 'type:epic');
   const hasSuccessSection = sections['Success criteria'] !== undefined;
   if (/^Decide:\s+/i.test(issue.title || '')) {
@@ -116,7 +119,7 @@ export function evaluateDoneClosePlan({ issue, number, repo, flags, closureKey, 
   }
   const reopen = latestReopenTime(issue);
   if (!reopen.ok) return reject();
-  const evidenceComments = evidenceAfterEpoch(parsedComments.value, reopen.time);
+  const evidenceComments = evidenceAfterEpoch(parsedComments.value, reopen);
   const { verifiedACs, verifiedComments, verifiedLines, wordingWarnings } = extractVerifiedEvidence(evidenceComments);
   for (const line of verifiedLines) {
     if (!validatePullRequestPointers(repo, number, line)) return reject();
@@ -132,8 +135,9 @@ export function evaluateDoneClosePlan({ issue, number, repo, flags, closureKey, 
     return reject();
   }
   const missingACs = [...requiredACs].filter((ac) => !verifiedACs.has(ac) && !acceptanceDecisions.decisions.has(ac));
+  const successText = hasSuccessSection && !flags.success ? sections['Success criteria'] : null;
   if (flags['deferred-to'] !== undefined) {
-    if (!missingACs.length && !hasSuccessSection) {
+    if (!missingACs.length && successText === null) {
       print('stdout', msg(
         'the issue has no unresolved acceptance criteria or success criteria to defer',
         'a Verify issue cannot supply a closing contract after the parent is otherwise complete',
@@ -141,7 +145,7 @@ export function evaluateDoneClosePlan({ issue, number, repo, flags, closureKey, 
       ));
       return reject();
     }
-    const deferred = validateDeferredIssue(repo, number, flags['deferred-to'], missingACs, hasSuccessSection, sections['Success criteria'] || '', [...requiredACs]);
+    const deferred = validateDeferredIssue(repo, number, flags['deferred-to'], missingACs, successText, [...requiredACs]);
     if (deferred.status === 'gh-failure') return reject('gh-failure');
     if (deferred.status === 'incomplete') return reject();
   } else {
@@ -230,6 +234,10 @@ export function evaluateDoneClosePlan({ issue, number, repo, flags, closureKey, 
   }
 
   const evidenceUrls = verifiedComments.map((comment) => comment.html_url);
+  if (isVerifyIssue && !evidenceUrls.length) {
+    evidenceUrls.push(...durableEvidenceUrls(flags.done));
+    if (!evidenceUrls.length) evidenceUrls.push(...issueNumberReferences(flags.done).map((ref) => '#' + ref));
+  }
   const evidenceLine = evidenceUrls.length ? evidenceUrls.join(', ') : 'none recorded';
   let closingBody = `Done: ${flags.done}\nEvidence: ${evidenceLine}\nClosure key: ${closureKey}`;
   for (const [ac, decision] of acceptanceDecisions.decisions) {
@@ -238,7 +246,7 @@ export function evaluateDoneClosePlan({ issue, number, repo, flags, closureKey, 
   if (flags.success) closingBody += `\nSuccess check: ${flags.success}`;
   if (flags['deferred-to'] !== undefined) closingBody += `\nVerification deferred to #${flags['deferred-to']}`;
   const latestClosure = findLatestClosureComment(evidenceComments);
-  const existingClosure = latestClosure && closureCommentMatches(latestClosure, flags, closureKey, repo, number);
+  const existingClosure = latestClosure && closureCommentMatches(latestClosure, flags, closureKey, repo, number, isVerifyIssue);
   if (!existingClosure) writeCommands.push(['issue', 'comment', String(number), '--repo', repo, '--body', closingBody]);
   writeCommands.push(['issue', 'close', String(number), '--repo', repo, '--reason', 'completed']);
   return { status: 'ready', writeCommands };

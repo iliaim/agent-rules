@@ -58,6 +58,7 @@ import {
   decisionCommentLinks,
   deferredTargetText,
   evidenceContextProblem,
+  explicitlyFailedCheck,
   hasConcreteDeferredTarget,
   hasDurableEvidenceUrl,
   hasDurablePointer,
@@ -114,6 +115,10 @@ import { evaluateIssueEligibility, parseWaitRecord } from './eligibility-core.mj
 import {
   expectsAcceptanceCriteria,
   isEmptyOrPlaceholder,
+  isUnspecifiedVerifyField,
+  isUnspecifiedVerifyTrigger,
+  isVerifyTitle,
+  verifyDueDate,
   parseAcceptanceCriteria,
   parseAcceptanceDecisions,
   parseSections,
@@ -717,14 +722,16 @@ function lintBody(kind, required, bodyText, flags) {
     }
   }
 
-  if (kind === 'verify' && /^(?:TBD|TODO)[.!]?$/i.test(sections['Check when'] ?? '')) {
+  // Missing and template-filled triggers already get the required-heading advisory.
+  if (kind === 'verify' && !isEmptyOrPlaceholder(sections['Check when'])
+    && isUnspecifiedVerifyTrigger(sections['Check when'])) {
     gaps.push({
       what: "'Check when' has no concrete trigger",
       fix: 'name a date or an event the checker can recognise',
       example: '## Check when\nThe first production deploy after #42 merges.',
     });
   }
-  if (kind === 'verify' && (sections['Who checks'] === undefined || isEmptyOrPlaceholder(sections['Who checks']))) {
+  if (kind === 'verify' && isUnspecifiedVerifyField(sections['Who checks'])) {
     gaps.push({
       what: "'Who checks' names nobody",
       fix: 'name who performs the check (a person, a session role or the owner) so `sweep` can show it once the date has passed',
@@ -832,52 +839,59 @@ async function activeClaimForIssueAsync(issue, comments, deps, repo, countCall) 
   return current.ok ? { ok: true, active: activeClaimStatus(current.comments) } : current;
 }
 
-function isValidDeferredVerify(issue, repo, parentNumber, successText, missingACs = [], deps) {
-  if (!issue || !['open', 'closed'].includes(issue.state) || !/^Verify:\s+/i.test(issue.title || '')) return false;
-  if (!deferredParentMatches(issue, repo, parentNumber, deps)) return false;
+function deferredVerifyProblems(issue, repo, parentNumber, { missingACs, requiredACs, successText, newTransfer = false }, deps) {
+  const problems = [];
+  if (issue.state !== 'open' && (newTransfer || issue.state !== 'closed')) problems.push('the Verify issue is not open');
+  if (!isVerifyTitle(issue.title)) problems.push('the issue title does not start with "Verify:"');
+  if (!deferredParentMatches(issue, repo, parentNumber, deps)) problems.push(`the Verify issue is not an actual child of #${parentNumber} in ${repo}`);
+
   const body = issue.body || '';
   const sections = parseSections(body);
-  for (const heading of ['What to confirm', 'Check when', 'How to check']) {
-    if (isEmptyOrPlaceholder(sections[heading])) return false;
+  for (const heading of ['What to confirm', 'How to check', ...(newTransfer ? ['Who checks'] : [])]) {
+    if (isUnspecifiedVerifyField(sections[heading])) problems.push(`'${heading}' is missing or still a placeholder`);
   }
-  const whatToConfirm = deferredTargetText(sections['What to confirm']);
-  const referencedACs = [...String(whatToConfirm || '').matchAll(/\bAC(\d+)\b/gi)].map((match) => match[1]);
-  if (referencedACs.some((ac) => !missingACs.includes(ac))) return false;
-  if (hasUnsupportedResultModality(whatToConfirm)) return false;
-  if (missingACs.length) {
-    if (!missingACs.every((ac) => new RegExp(`\\bAC${ac}\\b`, 'i').test(whatToConfirm || ''))) return false;
-  } else if (!hasConcreteDeferredTarget(whatToConfirm, parentNumber, successText)) {
-    return false;
+  if (isUnspecifiedVerifyTrigger(sections['Check when'])) problems.push("'Check when' needs a valid date or recognizable event");
+  const target = deferredTargetText(sections['What to confirm']);
+  const referencedACs = [...target.matchAll(/\bAC(\d+)\b/gi)].map((match) => match[1]);
+  const targetLines = target.split(/\r?\n/);
+  const acceptanceTarget = successText === null ? target : targetLines.filter((line) => /\bAC\d+\b/i.test(line)).join('\n');
+  if (referencedACs.some((ac) => !requiredACs.includes(ac)) || hasUnsupportedResultModality(acceptanceTarget)) {
+    problems.push("'What to confirm' names an unknown or conditional acceptance target");
   }
-  if (!/\bpass(?:ed)?\b/i.test(sections['How to check'])
-    || !/\bfail(?:ed|s)?\b/i.test(sections['How to check'])
-    || !/\binconclusive\b/i.test(sections['How to check'])) return false;
-  if (!hasConcreteCheckInstruction(sections['How to check'])) return false;
-  return new RegExp(`(?:#${parentNumber}(?:\\D|$)|/issues/${parentNumber}(?:\\D|$))`).test(body);
+  if (missingACs.some((ac) => !referencedACs.includes(ac))) {
+    problems.push(`'What to confirm' does not identify every missing criterion (expected ${missingACs.map((ac) => `AC${ac}`).join(', ')})`);
+  }
+  if (successText !== null) {
+    // An AC-only line cannot also stand for a separate production outcome.
+    const successTarget = targetLines.filter((line) => !/\bAC\d+\b/i.test(line)).join('\n');
+    if (!hasConcreteDeferredTarget(successTarget, parentNumber, successText)) {
+      problems.push("'What to confirm' does not identify the concrete deferred success target on its own line");
+    }
+  }
+  const howToCheck = sections['How to check'] || '';
+  if (!/\bpass(?:ed)?\b/i.test(howToCheck) || !/\bfail(?:ed|s)?\b/i.test(howToCheck) || !/\binconclusive\b/i.test(howToCheck)) {
+    problems.push("'How to check' must define pass, fail and inconclusive outcomes");
+  }
+  if (!hasConcreteCheckInstruction(howToCheck)) problems.push("'How to check' must name a concrete action and target");
+  if (!new RegExp(`(?:#${parentNumber}(?:\\D|$)|/issues/${parentNumber}(?:\\D|$))`).test(body)) {
+    problems.push(`the body does not link back to #${parentNumber}`);
+  }
+  return problems;
 }
 
-function isValidDeferredClosureTarget(issue, repo, parentNumber, parentIssue, missingACs, deps) {
-  if (!issue || !['open', 'closed'].includes(issue.state) || !/^Verify:\s+/i.test(issue.title || '')) return false;
-  if (!deferredParentMatches(issue, repo, parentNumber, deps)) return false;
-  const sections = parseSections(issue.body || '');
-  if (['What to confirm', 'Check when', 'How to check'].some((heading) => isEmptyOrPlaceholder(sections[heading]))) return false;
-  const whatToConfirm = deferredTargetText(sections['What to confirm']);
-  const parentSections = parseSections(parentIssue?.body || '');
-  const parentSuccess = parentSections['Success criteria'];
-  const { numbers: parentACs } = parseAcceptanceCriteria(parentIssue?.body || '');
-  const referencedACs = [...whatToConfirm.matchAll(/\bAC(\d+)\b/gi)].map((match) => match[1]);
-  if (referencedACs.some((ac) => !parentACs.has(ac)) || hasUnsupportedResultModality(whatToConfirm)) return false;
-  if (missingACs.length) {
-    if (!missingACs.every((ac) => new RegExp(`\\bAC${ac}\\b`, 'i').test(whatToConfirm))) return false;
-  } else if (!isEmptyOrPlaceholder(parentSuccess)) {
-    if (!hasConcreteDeferredTarget(whatToConfirm, parentNumber, parentSuccess)) return false;
-  } else return false;
-  const howToCheck = sections['How to check'] || '';
-  if (!/\bpass(?:ed)?\b/i.test(howToCheck)
-    || !/\bfail(?:ed|s)?\b/i.test(howToCheck)
-    || !/\binconclusive\b/i.test(howToCheck)
-    || !hasConcreteCheckInstruction(howToCheck)) return false;
-  return new RegExp(`(?:#${parentNumber}(?:\\D|$)|/issues/${parentNumber}(?:\\D|$))`).test(issue.body || '');
+function deferredChildProof(issue, repo, deps, request = deps.gh) {
+  if (issue.state === 'open') return { status: 'ok' };
+  if (issue.state_reason === 'not_planned') return { status: 'missing' };
+  const commentsResult = request(['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate']);
+  if (!processSucceeded(commentsResult)) return { status: 'incomplete' };
+  const comments = readPaginated(commentsResult, `comments for deferred Verify #${issue.number}`, isIssueComment);
+  const closedAt = Date.parse(issue.closed_at || '');
+  if (!comments.ok || !Number.isFinite(closedAt)) return { status: 'incomplete' };
+  const reopen = latestReopenTime(issue, deps, request, repo);
+  if (!reopen.ok) return { status: 'incomplete' };
+  return verifyClosureEvidence(evidenceAfterEpoch(comments.value, reopen, closedAt), issue.number, repo, request, {
+    requirePass: true, requireClosureMarker: true,
+  });
 }
 
 // --- Claim identity (shared by `claim`, `log`, `eligible` and `report`) ---
@@ -1636,6 +1650,9 @@ function lintLogText(event, text) {
         warnings.push(msg(`"${line.trim()}" names an AC without a pass marker`,
           'a URL alone does not establish that the criterion passed',
           'use `AC1 ✔ scenario/result/context <url>` or record the gap as partly/✘'));
+      } else if (/AC\d+\s*✔/.test(line) && explicitlyFailedCheck(line)) {
+        warnings.push(msg(`"${line.trim()}" marks a failed check as passed`,
+          'close cannot count this check as proof', 'use ACn ✘ for the failure or report the observed passing result'));
       } else if (/AC\d+\s*✔/.test(line) && !hasEvidenceContext(line)) {
         warnings.push(msg(`"${line.trim()}" has no observation context (${evidenceContextProblem(line)})`,
           'a marker and URL alone do not say what was observed',
@@ -2011,7 +2028,7 @@ function cmdState(args, flags, deps) {
   return EXIT_CODES.OK;
 }
 
-function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, hasSuccessSection, parentSuccessText, requiredACs, deps) {
+function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, successText, requiredACs, deps) {
   const issueArgs = ['api', `repos/${repo}/issues/${deferredNumber}`];
   const issueResult = deps.gh(issueArgs);
   if (!processSucceeded(issueResult)) {
@@ -2025,40 +2042,9 @@ function validateDeferredIssue(repo, parentNumber, deferredNumber, missingACs, h
     return { status: 'incomplete' };
   }
   const issue = parsedIssue.value;
-  const problems = [];
-  if (!issue || issue.state !== 'open') problems.push('the Verify issue is not open');
-  if (!issue || !/^Verify:\s+/i.test(issue.title || '')) problems.push('the issue title does not start with "Verify:"');
-  if (!deferredParentMatches(issue, repo, parentNumber, deps)) problems.push(`the Verify issue is not an actual child of #${parentNumber} in ${repo}`);
-  const body = issue?.body || '';
-  const sections = parseSections(body);
-  for (const heading of ['What to confirm', 'Check when', 'How to check']) {
-    if (isEmptyOrPlaceholder(sections[heading])) problems.push(`'${heading}' is missing or still a placeholder`);
-  }
-  const whatToConfirm = deferredTargetText(sections['What to confirm']);
-  const referencedACs = [...whatToConfirm.matchAll(/\bAC(\d+)\b/gi)].map((match) => match[1]);
-  if (referencedACs.some((ac) => !requiredACs.includes(ac)) || hasUnsupportedResultModality(whatToConfirm)) {
-    problems.push("'What to confirm' names an unknown or conditional acceptance target");
-  }
-  if (missingACs.length && !missingACs.every((ac) => new RegExp(`\\bAC${ac}\\b`, 'i').test(whatToConfirm))) {
-    problems.push(`'What to confirm' does not identify every missing criterion (expected ${missingACs.map((ac) => `AC${ac}`).join(', ')})`);
-  }
-  if (!missingACs.length && hasSuccessSection) {
-    const whatToConfirm = deferredTargetText(sections['What to confirm']);
-    if (!hasConcreteDeferredTarget(whatToConfirm, parentNumber, parentSuccessText)) {
-      problems.push("'What to confirm' does not identify the concrete deferred success target");
-    }
-  }
-  if (!/\bpass(?:ed)?\b/i.test(sections['How to check'] || '')
-    || !/\bfail(?:ed|s)?\b/i.test(sections['How to check'] || '')
-    || !/\binconclusive\b/i.test(sections['How to check'] || '')) {
-    problems.push("'How to check' must define pass, fail and inconclusive outcomes");
-  }
-  if (!hasConcreteCheckInstruction(sections['How to check'] || '')) {
-    problems.push("'How to check' must name a concrete action and target");
-  }
-  const parentRef = new RegExp(`(?:#${parentNumber}(?:\\D|$)|/issues/${parentNumber}(?:\\D|$))`);
-  if (!parentRef.test(body)) problems.push(`the body does not link back to #${parentNumber}`);
-
+  const problems = deferredVerifyProblems(issue, repo, parentNumber, {
+    missingACs, successText, requiredACs, newTransfer: true,
+  }, deps);
   if (problems.length) {
     print(deps.stdout, msg(
       `deferred Verify #${deferredNumber} is not ready`,
@@ -2185,13 +2171,20 @@ function cmdClose(args, flags, deps) {
     }
     const reopen = latestReopenTime(issue, deps, deps.gh, repo);
     if (!reopen.ok) return EXIT_CODES.INCOMPLETE;
-    const currentEpochComments = evidenceAfterEpoch(parsedComments.value, reopen.time, Date.parse(issue.closed_at));
+    const currentEpochComments = evidenceAfterEpoch(parsedComments.value, reopen, Date.parse(issue.closed_at));
     const latestClosure = findLatestClosureComment(currentEpochComments);
-    if (latestClosure && closureCommentMatches(latestClosure, flags, closureKey, repo, n)) {
+    if (latestClosure && closureCommentMatches(latestClosure, flags, closureKey, repo, n, isVerifyTitle(issue.title))) {
       let missingACs = [];
+      let requiredACs = new Set();
+      let successText = null;
       if (flags.done !== undefined) {
-        const { numbers: requiredACs, malformed: malformedACs } = parseAcceptanceCriteria(issue.body || '');
+        const { numbers, malformed: malformedACs } = parseAcceptanceCriteria(issue.body || '');
+        requiredACs = numbers;
         const sections = parseSections(issue.body || '');
+        if (sections['Success criteria'] !== undefined
+          && !hasSuccessEvidence(currentEpochComments, n, repo, (value) => validateIssuePointers(repo, n, value, deps.gh))) {
+          successText = sections['Success criteria'];
+        }
         if (expectsAcceptanceCriteria(issue.title, (issue.labels || []).map(labelName), sections) && !requiredACs.size && !malformedACs.length) {
           print(deps.stdout, msg('the issue has no parseable acceptance criteria',
             'an existing closure marker cannot replace its acceptance contract',
@@ -2217,6 +2210,10 @@ function cmdClose(args, flags, deps) {
           return EXIT_CODES.INCOMPLETE;
         }
       }
+      if (successText !== null && flags['deferred-to'] === undefined) {
+        print(deps.stdout, msg('Success criteria not addressed', 'the current closure lacks a positive success observation', 'record its evidence or transfer the outstanding observation'));
+        return EXIT_CODES.INCOMPLETE;
+      }
       if (flags['deferred-to'] !== undefined) {
         const deferredResult = deps.gh(['api', `repos/${repo}/issues/${flags['deferred-to']}`]);
         if (!processSucceeded(deferredResult)) {
@@ -2224,12 +2221,18 @@ function cmdClose(args, flags, deps) {
           return EXIT_CODES.GH_FAILURE;
         }
         const deferredParsed = readIssueFor(repo, Number(flags['deferred-to']), deferredResult, 'deferred Verify issue');
-        if (!deferredParsed.ok || !isValidDeferredClosureTarget(deferredParsed.value, repo, n, issue, missingACs, deps)) {
+        if (!deferredParsed.ok || (!missingACs.length && successText === null)
+          || deferredVerifyProblems(deferredParsed.value, repo, n, { missingACs, requiredACs: [...requiredACs], successText }, deps).length) {
           print(deps.stdout, msg(
             `deferred Verify #${flags['deferred-to']} is not a valid transfer target`,
             'an exact closure marker cannot substitute for a canonical, linked Verify issue',
             'repair the Verify issue or reopen the parent before retrying'
           ));
+          return EXIT_CODES.INCOMPLETE;
+        }
+        if (deferredChildProof(deferredParsed.value, repo, deps).status !== 'ok') {
+          print(deps.stdout, msg(`deferred Verify #${flags['deferred-to']} lacks confirmed passing evidence`,
+            'a closed Verify child must prove the transferred obligation', 'check the child result and reopen the parent if the original contract was not met'));
           return EXIT_CODES.INCOMPLETE;
         }
       }
@@ -2289,7 +2292,7 @@ function cmdClose(args, flags, deps) {
     const closingBody = `Closed as not planned: ${flags.why}\nClosure key: ${closureKey}`;
     const reopen = latestReopenTime(issue, deps, deps.gh, repo);
     if (!reopen.ok) return EXIT_CODES.INCOMPLETE;
-    const currentEpochComments = evidenceAfterEpoch(parsedComments.value, reopen.time);
+    const currentEpochComments = evidenceAfterEpoch(parsedComments.value, reopen);
     const latestClosure = findLatestClosureComment(currentEpochComments);
     const existingClosure = latestClosure && closureCommentMatches(latestClosure, flags, closureKey, repo, n);
     if (!existingClosure) writeCommands.push(['issue', 'comment', String(n), '--repo', repo, '--body', closingBody]);
@@ -2309,7 +2312,7 @@ function cmdClose(args, flags, deps) {
     const closingBody = 'Closed as duplicate of #' + flags['duplicate-of'] + '\nClosure key: ' + closureKey;
     const reopen = latestReopenTime(issue, deps, deps.gh, repo);
     if (!reopen.ok) return EXIT_CODES.INCOMPLETE;
-    const currentEpochComments = evidenceAfterEpoch(parsedComments.value, reopen.time);
+    const currentEpochComments = evidenceAfterEpoch(parsedComments.value, reopen);
     const latestClosure = findLatestClosureComment(currentEpochComments);
     const existingClosure = latestClosure && closureCommentMatches(latestClosure, flags, closureKey, repo, n);
     if (!existingClosure) writeCommands.push(['issue', 'comment', String(n), '--repo', repo, '--body', closingBody]);
@@ -2455,11 +2458,10 @@ function cmdLink(args, flags, deps) {
   return EXIT_CODES.OK;
 }
 
-function isVerifyOverdue(body, today) {
-  const checkWhen = parseSections(body)['Check when'];
-  if (!checkWhen) return false;
-  const m = checkWhen.match(/\d{4}-\d{2}-\d{2}/);
-  return Boolean(m) && m[0] < today;
+function overdueVerifyDate(issue, today) {
+  if (!isVerifyTitle(issue.title)) return null;
+  const due = verifyDueDate(parseSections(issue.body)['Check when']);
+  return due && due < today ? due : null;
 }
 
 function quietClaimsData({
@@ -2821,13 +2823,14 @@ async function cmdSweep(args, flags, deps) {
     const openParsed = processSucceeded(openResult) ? readIssueSearch(openResult, 'open issue list', { repo }) : { ok: false };
     if (!openParsed.ok) throw new Error('open list unreadable');
     for (const issue of countedOpenIssues(openParsed.value, settings)) {
-      if ((issue.title || '').startsWith('Verify:') && isVerifyOverdue(issue.body, today)) {
+      const due = overdueVerifyDate(issue, today);
+      if (due) {
         const sections = parseSections(issue.body || '');
         const who = (sections['Who checks'] || '').trim();
         overdueVerifies.push({
           number: issue.number, title: issue.title,
-          due: sections['Check when'].match(/\d{4}-\d{2}-\d{2}/)[0],
-          who: who && !isEmptyOrPlaceholder(who) ? who.split('\n')[0].trim() : null,
+          due,
+          who: isUnspecifiedVerifyField(who) ? null : who.split('\n')[0].trim(),
           command: shJoin(['issue.mjs', 'claim', issue.number, '--repo', repo]),
         });
       }
@@ -2988,7 +2991,7 @@ function cmdReport(args, flags, deps) {
     .map((it) => ({ number: it.number, title: it.title, quietDays: Math.floor((nowMs - new Date(it.updated_at).getTime()) / DAY) }));
   const stale = openIssues.filter((it) => nowMs - new Date(it.updated_at).getTime() > 30 * DAY);
   const untyped = openIssues.filter((it) => !(it.labels || []).some((l) => labelName(l).startsWith('type:')));
-  const verifyOverdue = openIssues.filter((it) => (it.title || '').startsWith('Verify:') && isVerifyOverdue(it.body, today));
+  const verifyOverdue = openIssues.filter((it) => overdueVerifyDate(it, today));
   const flaggedDuplicates = openIssues.filter((it) => (it.body || '').includes('Possible duplicates:'));
   const doneParents = openIssues.filter((it) => it.sub_issues_summary && it.sub_issues_summary.total > 0 && it.sub_issues_summary.completed === it.sub_issues_summary.total);
 
@@ -3019,7 +3022,7 @@ function cmdReport(args, flags, deps) {
   for (const issue of recentlyClosed) {
     const { numbers: requiredACs, malformed: malformedACs } = parseAcceptanceCriteria(issue.body || '');
     const sections = parseSections(issue.body || '');
-    const isVerifyIssue = /^Verify:\s+/i.test(issue.title || '');
+    const isVerifyIssue = isVerifyTitle(issue.title);
     const isDecisionIssue = /^(?:Decide|Investigate):\s+/i.test(issue.title || '');
     const isEpicIssue = hasLabel(issue, 'type:epic');
     const requiresSuccessCriteria = isEpicIssue || sections['Success criteria'] !== undefined;
@@ -3067,7 +3070,7 @@ function cmdReport(args, flags, deps) {
     }
     const firstClaim = commentsParsed.value.filter((c) => (c.body || '').startsWith('Log · claimed')).map((c) => Date.parse(c.created_at)).filter(Number.isFinite).sort((a, b) => a - b)[0];
     flowRows.push({ claimedAtMs: firstClaim ?? null, closedAtMs: Date.parse(issue.closed_at), reopens: reopen.count || 0 });
-    const evidenceComments = evidenceAfterEpoch(commentsParsed.value, reopen.time, Date.parse(issue.closed_at));
+    const evidenceComments = evidenceAfterEpoch(commentsParsed.value, reopen, Date.parse(issue.closed_at));
     const { verifiedACs, verifiedComments } = extractVerifiedEvidence(evidenceComments);
     if (isVerifyIssue) {
       const verifyEvidence = verifyClosureEvidence(evidenceComments, issue.number, repo, callGh);
@@ -3098,41 +3101,14 @@ function cmdReport(args, flags, deps) {
         if (processSucceeded(deferredResult)) {
           const deferredParsed = readIssueFor(repo, deferredNumber, deferredResult, `deferred Verify #${deferredNumber}`);
           if (deferredParsed.ok) {
-            deferredValid = isValidDeferredVerify(deferredParsed.value, repo, issue.number, sections['Success criteria'] || '', missing, deps);
-            if (deferredValid && deferredParsed.value.state === 'closed') {
-              const deferredCommentsArgs = ['api', `repos/${repo}/issues/${deferredNumber}/comments`, '--paginate'];
-              const deferredCommentsResult = callGh(deferredCommentsArgs);
-              if (!processSucceeded(deferredCommentsResult)) {
-                truncated.add('closed-as-done review');
-                deferredValid = false;
-              } else {
-                const deferredCommentsParsed = readPaginated(deferredCommentsResult, `comments for deferred Verify #${deferredNumber}`, isIssueComment);
-                if (!deferredCommentsParsed.ok) {
-                  truncated.add('closed-as-done review');
-                  deferredValid = false;
-                } else {
-                  const childReopen = latestReopenTime(deferredParsed.value, deps, callGh, repo);
-                  if (!childReopen.ok) {
-                    truncated.add('closed-as-done review');
-                    deferredValid = false;
-                  } else {
-                    const childClosedAt = Date.parse(deferredParsed.value.closed_at || '');
-                    if (!Number.isFinite(childClosedAt)) {
-                      truncated.add('closed-as-done review');
-                      deferredValid = false;
-                    } else {
-                      const childEvidenceComments = evidenceAfterEpoch(
-                        deferredCommentsParsed.value,
-                        childReopen.time,
-                        childClosedAt,
-                      );
-                      const terminal = verifyClosureEvidence(childEvidenceComments, deferredNumber, repo, callGh, { requirePass: true, requireClosureMarker: true });
-                      if (terminal.status === 'incomplete') truncated.add('closed-as-done review');
-                      deferredValid = terminal.status === 'ok';
-                    }
-                  }
-                }
-              }
+            const successText = requiresSuccessCriteria && !directSuccess ? sections['Success criteria'] || '' : null;
+            deferredValid = !criteriaGap.length && !deferredVerifyProblems(deferredParsed.value, repo, issue.number, {
+              missingACs: missing, requiredACs: [...requiredACs], successText,
+            }, deps).length;
+            if (deferredValid) {
+              const terminal = deferredChildProof(deferredParsed.value, repo, deps, callGh);
+              if (terminal.status === 'incomplete') truncated.add('closed-as-done review');
+              deferredValid = terminal.status === 'ok';
             }
           } else {
             truncated.add('closed-as-done review');

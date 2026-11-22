@@ -5,8 +5,10 @@ import {
   isHttpUrl,
 } from './github-response.mjs';
 import {
+  explicitlyFailedCheck,
   hasDurableEvidenceUrl,
   hasDurablePointer,
+  withoutEvidenceUrls,
   hasEvidenceContext,
   hasExternalDurablePointer,
   hasPositiveEvidenceContext,
@@ -23,9 +25,9 @@ export function deterministicClosureKey(repo, number, flags) {
   return createHash('sha256').update(`${String(repo).trim().toLowerCase()}\0${number}\0${mode}`).digest('hex').slice(0, 16);
 }
 
-export function closureCommentMatches(comment, flags, closureKey, repo = null, issueNumber = null) {
+export function closureCommentMatches(comment, flags, closureKey, repo = null, issueNumber = null, verify = false) {
   const body = comment.body || '';
-  if (flags.done !== undefined && (!repo || issueNumber === null || !parseDoneClosure(comment, issueNumber, repo).ok)) return false;
+  if (flags.done !== undefined && (!repo || issueNumber === null || !parseDoneClosure(comment, issueNumber, repo, verify).ok)) return false;
   const hasExactKey = body.split(/\r?\n/).some((line) => line.trim() === `Closure key: ${closureKey}`);
   if (!hasExactKey) return false;
   if (flags['not-planned']) return body.startsWith(`Closed as not planned: ${flags.why}\n`);
@@ -39,7 +41,9 @@ export function closureCommentMatches(comment, flags, closureKey, repo = null, i
       : !deferredLine);
 }
 
-export function parseDoneClosure(comment, issueNumber, repo) {
+const VERIFY_RESULT = /^(pass|fail|inconclusive)\s*[:\-–—]\s*(.+)$/i;
+
+export function parseDoneClosure(comment, issueNumber, repo, verify = false) {
   const body = comment.body || '';
   const lines = body.split(/\r?\n/);
   const doneMatch = lines[0]?.match(/^Done:\s*(.+)$/);
@@ -57,8 +61,10 @@ export function parseDoneClosure(comment, issueNumber, repo) {
   if (evidence.length !== 1 || !/^Evidence: .+$/.test(evidence[0])) return { ok: false };
   const evidenceText = evidence[0].slice('Evidence: '.length);
   const deferredWithoutDirectEvidence = deferredMatch && evidenceText === 'none recorded';
-  if ((!hasDurablePointer(evidenceText) && !deferredWithoutDirectEvidence)
-    || /\b(?:forged|placeholder|tbd|todo)\b/i.test(evidenceText)) return { ok: false };
+  const verifyResultWithInlineEvidence = verify && evidenceText === 'none recorded'
+    && hasDurablePointer(VERIFY_RESULT.exec(doneMatch[1])?.[2] || '');
+  if ((!hasDurablePointer(evidenceText) && !deferredWithoutDirectEvidence && !verifyResultWithInlineEvidence)
+    || /\b(?:forged|placeholder|tbd|todo)\b/i.test(verify ? withoutEvidenceUrls(evidenceText) : evidenceText)) return { ok: false };
   const flags = {
     done: doneMatch[1],
     ...(success !== undefined ? { success } : {}),
@@ -90,13 +96,13 @@ export function deferredVerifyNumber(comments, issueNumber, repo) {
 export function verifyClosureEvidence(comments, issueNumber, repo, callGh, { requirePass = false, requireClosureMarker = false } = {}) {
   const closure = findLatestClosureComment(comments);
   if (!closure) return { status: 'missing' };
-  const parsedClosure = parseDoneClosure(closure, issueNumber, repo);
+  const parsedClosure = parseDoneClosure(closure, issueNumber, repo, true);
   if (!parsedClosure.ok) return { status: 'missing' };
   if (requireClosureMarker && !(isCanonicalIssueCommentUrl(closure.html_url, repo, issueNumber)
     && /(^|\n)Closure key:\s*[0-9a-f]{16}\s*(?:\n|$)/i.test(closure.body || ''))) {
     return { status: 'missing' };
   }
-  const result = (closure.body || '').match(/^Done:\s*(pass|fail|inconclusive)\s*[:\-–—]\s*([^\n]+)(?:\n|$)/i);
+  const result = VERIFY_RESULT.exec(parsedClosure.done);
   if (!result || !hasDurablePointer(result[2])) return { status: 'missing' };
   if (requirePass && result[1].toLowerCase() !== 'pass') return { status: 'missing' };
   if (result[1].toLowerCase() === 'pass' && !hasPositiveSuccessResult(result[2])) return { status: 'missing' };
@@ -121,10 +127,17 @@ export function canonicalTimelineUrl(issue, repo) {
   return canonical;
 }
 
-export function evidenceAfterEpoch(comments, epoch, until = Infinity) {
+export function evidenceAfterEpoch(comments, { time: epoch, index: reopenIndex = -1, events = [] }, until = Infinity) {
+  const closeIndex = events.findLastIndex((event) => event.event === 'closed' && Date.parse(event.created_at) === until);
   return comments.filter((comment) => {
     const time = Date.parse(comment.created_at);
-    return time > epoch && time < until;
+    if (!(time >= epoch && time <= until)) return false;
+    if (time > epoch && time < until) return true;
+    // GitHub timestamps have second precision. A tie needs matching comment and boundary events.
+    const id = commentNumericId(comment);
+    if (id === null) return false;
+    const index = events.findIndex((event) => event.event === 'commented' && event.id === id && Date.parse(event.created_at) === time);
+    return index >= 0 && (time > epoch || index > reopenIndex) && (time < until || index < closeIndex);
   });
 }
 
@@ -185,9 +198,9 @@ export function extractVerifiedEvidence(comments) {
       // record a known gap, so they are never evidence that the criterion is met. Even a later
       // gap without a URL invalidates an older pass.
       if (!m) continue;
-      // Wording is lint, not a gate: a line whose text reads as unfinished ("failed", "unknown",
-      // "missing", ...) still counts, and is returned as a warning for the closer to see.
-      const passed = Boolean(pass && hasDurableEvidenceUrl(line));
+      // Reserve rejection for an explicit failed check. Broader wording diagnostics stay advisory.
+      const failedCheck = Boolean(pass && explicitlyFailedCheck(line));
+      const passed = Boolean(pass && !failedCheck && hasDurableEvidenceUrl(line));
       states.set(m[1], {
         passed,
         comment: c,

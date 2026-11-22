@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { verifyClosureEvidence } from './closure-evidence.mjs';
 import coreFixtures from './issue-test-support.mjs';
 import closeFixtures from './issue-test-close-fixtures.mjs';
 
@@ -82,21 +83,31 @@ test('close --done --deferred-to still transfers unticked Success criteria boxes
       number: 99,
       state: 'open',
       title: 'Verify: post-deploy success check',
-      body: '## What to confirm\nSuccess criteria for #7: odds page loads correctly\n\n## Check when\n2026-10-01\n\n## How to check\nOpen https://example.com/deployed-page and record pass, fail or inconclusive.\n',
+      body: '## What to confirm\nSuccess criteria for #7: odds page loads correctly\n\n## Check when\n2026-10-01\n\n## How to check\nOpen https://example.com/deployed-page and record pass, fail or inconclusive.\n\n## Who checks\nThe release operator.\n',
     },
   });
   assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
 });
 
-test('close --done: a failed-sounding observation warns but does not block closure', async () => {
-  const { deps, stdout } = closeDeps({
-    issueBody: CLOSE_BODY,
-    comments: [{ body: 'Log · verified: AC1 ✔ regression failed https://x/1\nAC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' }],
+test('close --done: an explicit failed check does not count, while a passing candidate does', async (t) => {
+  for (const [line, expected] of [
+    ['regression failed', EXIT_CODES.INCOMPLETE],
+    ['endpoint returned 500 and the smoke check failed', EXIT_CODES.INCOMPLETE],
+    ['production smoke test failed: expected 200, got 503', EXIT_CODES.INCOMPLETE],
+    ['production smoke test failed: got 503 and no response body', EXIT_CODES.INCOMPLETE],
+    ['production smoke test failed: got 503. Response body was empty', EXIT_CODES.INCOMPLETE],
+    ['the candidate smoke check failed: HTTP 503 on the initial attempt, but the candidate passed after retry', EXIT_CODES.OK],
+    ['baseline failed and candidate passed', EXIT_CODES.OK],
+    ['checked retry behavior when the previous smoke check failed', EXIT_CODES.OK],
+  ]) await t.test(line, async () => {
+    const { deps, stdout } = closeDeps({
+      issueBody: CLOSE_BODY,
+      comments: [{ body: `Log · verified: AC1 ✔ ${line} https://x/1\nAC2 ✔ regression passed https://x/2` }],
+    });
+    const code = await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps);
+    assert.equal(code, expected, stdout.text());
+    assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, expected === EXIT_CODES.OK ? 1 : 0);
   });
-  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK);
-  assert.match(stdout.text(), /Warning: evidence wording reads as unfinished.*AC1 ✔ regression failed/);
-  assert.doesNotMatch(stdout.text(), /AC2 ✔/);
-  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
 });
 
 test('close --done: a blocked-sounding observation warns, while a missing AC still blocks', async () => {
@@ -384,6 +395,36 @@ test('close --done --deferred-to: suppresses the missing-evidence warnings', asy
   const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.doesNotMatch(stdout.text(), /has no verified evidence linked/);
+});
+
+test('close --done: each deferred obligation has a target, trigger and checker', async (t) => {
+  const successTarget = 'The odds source stays visible when the provider feed briefly times out.';
+  const issueBody = `${CLOSE_BODY}\n## Success criteria\n${successTarget}\n`;
+  const acTarget = 'AC1 and AC2 for #7: render the odds source.';
+  const event = 'The first production deploy after #42 merges';
+  const cases = [
+    { target: acTarget, trigger: event, checker: 'The release operator', ok: false },
+    { target: acTarget, trigger: event, checker: 'The release operator', directSuccess: true, ok: true },
+    { target: `${acTarget}\n${successTarget}`, trigger: event, checker: 'The release operator', ok: true },
+    { target: successTarget, trigger: event, checker: 'The release operator', ok: false },
+    { target: `${acTarget} Only when auth is bypassed.\n${successTarget}`, trigger: event, checker: 'The release operator', ok: false },
+    { target: `${acTarget}\nOne production refresh shows the source for one market.`, trigger: event, checker: 'The release operator', ok: false },
+    { target: `${acTarget}\n${successTarget}`, trigger: 'Later', checker: 'Unassigned', ok: false },
+    { target: `${acTarget}\n${successTarget}`, trigger: '2026-02-31', checker: 'The release operator', ok: false },
+    { target: `${acTarget}\n${successTarget}`, trigger: '**TBD**', checker: 'The release operator', ok: false },
+    { target: `${acTarget}\n${successTarget}`, trigger: event, checker: '', ok: false },
+  ];
+  for (const [index, { target, trigger, checker, directSuccess, ok }] of cases.entries()) await t.test(`case ${index + 1}`, async () => {
+    const deferredIssue = {
+      number: 99, state: 'open', title: 'Verify: production odds',
+      body: `## What to confirm\n${target}\n\n## Check when\n${trigger}\n\n## How to check\nOpen https://example.com/deployed and record pass, fail or inconclusive.\n\n## Who checks\n${checker}`,
+    };
+    const { deps, stdout } = closeDeps({ issueBody, deferredIssue, comments: [] });
+    const success = directSuccess ? ['--success', 'Seven production refreshes passed the source check https://example.com/proof'] : [];
+    const code = await run(['close', '7', '--done', 'shipped', '--deferred-to', '99', ...success, '--dry-run', '--repo', REPO], deps);
+    assert.equal(code, ok ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE, stdout.text());
+    assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
+  });
 });
 
 test('close --done --deferred-to: refuses an incomplete Verify issue', async () => {
@@ -982,10 +1023,18 @@ test('close --done: a Verify pass label cannot substitute for a positive observa
   }
 });
 
-test('close --done: a Verify issue can close with an explicit observation and pointer', async () => {
-  const { deps } = verifyCloseDeps();
-  const code = await run(['close', '99', '--done', 'pass: scenario passed https://x/check', '--repo', REPO], deps);
-  assert.equal(code, EXIT_CODES.OK);
+test('close --done: the Verify audit reads generated result records', async () => {
+  for (const done of [
+    'pass: observed the placeholder text replaced by the current odds https://x/placeholder',
+    'inconclusive: observed placeholder text and could not identify the current odds https://x/placeholder',
+  ]) {
+    const { deps } = verifyCloseDeps();
+    const code = await run(['close', '99', '--done', done, '--repo', REPO], deps);
+    assert.equal(code, EXIT_CODES.OK);
+    const comment = deps.gh.calls.find((args) => isCmd(args, 'issue', 'comment'));
+    const body = comment[comment.indexOf('--body') + 1];
+    assert.equal(verifyClosureEvidence([{ body }], 99, REPO, deps.gh).status, 'ok');
+  }
 });
 
 test('close --done: Verify issues reject negated or embedded result words', async () => {
@@ -1013,7 +1062,7 @@ test('close --done --deferred-to suppresses the Success criteria warning', async
       number: 99,
       state: 'open',
       title: 'Verify: post-deploy success check',
-      body: '## What to confirm\nSuccess criteria for #7: odds page loads correctly\n\n## Check when\n2026-10-01\n\n## How to check\nOpen https://example.com/deployed-page and record pass, fail or inconclusive.\n',
+      body: '## What to confirm\nSuccess criteria for #7: odds page loads correctly\n\n## Check when\n2026-10-01\n\n## How to check\nOpen https://example.com/deployed-page and record pass, fail or inconclusive.\n\n## Who checks\nThe release operator.\n',
     },
   });
   const code = await run(['close', '7', '--done', 'shipped the fix', '--deferred-to', '99', '--repo', REPO], deps);

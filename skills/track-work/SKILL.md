@@ -34,7 +34,10 @@ delivery owner only when it differs from the executor.
 Proceed immediately within existing authority after announcing. No new issue is needed merely for a
 new PR, branch or session. Issues hold outcome requirements and unresolved acceptance; PRs hold
 implementation and review. An existing standalone PR can remain the complete record across sessions
-when its scope and remaining work fit there. Dispatched queue work and independently owned later
+when its scope and remaining work fit there. Changes to Track Work itself or its helper use an issue
+in the source repository (`iliaim/agent-rules` today). Close that issue with its merged PR and proof.
+A repository that copies the skill tracks its refresh with its own issue and PR.
+Dispatched queue work and independently owned later
 acceptance keep their issue records. Pure read-only review needs no bookkeeping unless it finds work
 that needs tracking.
 
