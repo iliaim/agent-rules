@@ -984,8 +984,25 @@ test('claim owner: writes exact versioned tuple, restart resumes and each distin
   }
 });
 
+test('claim owner: optional configured model round-trips without changing the stable tuple', async () => {
+  const ctx = claimDeps();
+  const argv = ownerArgs(ctx, { ...NATIVE_OWNER, model: 'gpt-6.2-sol' });
+  assert.equal(await run(argv, ctx.deps), EXIT_CODES.OK);
+  const body = postedClaims(ctx)[0].at(-1);
+  assert.deepEqual(JSON.parse(body.split('\n').find((line) => line.startsWith('Claim owner: ')).slice(13)),
+    { version: 1, ...NATIVE_OWNER });
+  assert.match(body, /^Claim model: gpt-6\.2-sol$/m);
+
+  const lease = await run(['lease', '5', '--json', '--repo', REPO], ctx.deps);
+  assert.equal(lease, EXIT_CODES.OK);
+  const active = JSON.parse(ctx.stdout.text().split('\n').find((line) => line.startsWith('{'))).active;
+  assert.equal(active.owner.model, 'gpt-6.2-sol');
+  assert.equal(await run(ownerArgs(ctx, { ...NATIVE_OWNER, model: 'unknown' }), ctx.deps), EXIT_CODES.OK);
+  assert.equal(postedClaims(ctx).length, 1);
+});
+
 test('claim owner: input rejects missing, malformed, extra and relative fields before any GitHub access', async (t) => {
-  for (const value of [null, {}, { ...NATIVE_OWNER, cwd: 'relative' }, { ...NATIVE_OWNER, nativeId: '' }, { ...NATIVE_OWNER, host: 'host\nother' }, { ...NATIVE_OWNER, extra: 'value' }, { ...NATIVE_OWNER, version: 2 }]) {
+  for (const value of [null, {}, { ...NATIVE_OWNER, cwd: 'relative' }, { ...NATIVE_OWNER, nativeId: '' }, { ...NATIVE_OWNER, host: 'host\nother' }, { ...NATIVE_OWNER, model: 'model\nother' }, { ...NATIVE_OWNER, model: 'model\n' }, { ...NATIVE_OWNER, extra: 'value' }, { ...NATIVE_OWNER, version: 2 }]) {
     await t.test(JSON.stringify(value), async () => {
       const ctx = claimDeps();
       assert.equal(await run(ownerArgs(ctx, value), ctx.deps), EXIT_CODES.USAGE_ERROR);

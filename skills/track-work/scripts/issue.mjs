@@ -1306,7 +1306,7 @@ function readClaimOwnerFile(flags, deps) {
     return { ok: true, owner: { version: 1, ...supplied } };
   } catch {
     printUsage(deps, '--owner-file is not a valid owner record',
-      'owner metadata requires provider, nativeId, host and absolute cwd, with optional projectId and version: 1',
+      'owner metadata requires provider, nativeId, host and absolute cwd, with optional projectId, model and version: 1',
       'supply a readable JSON file with those non-empty string fields and optional version: 1');
     return { ok: false };
   }
@@ -1576,7 +1576,11 @@ function cmdClaim(args, flags, deps) {
     return EXIT_CODES.CLAIM_LOST;
   }
 
-  if (owner) body += `\nClaim owner: ${JSON.stringify(owner)}`;
+  if (owner) {
+    const { model, ...ownerTuple } = owner;
+    body += `\nClaim owner: ${JSON.stringify(ownerTuple)}`;
+    if (model !== undefined) body += `\nClaim model: ${model}`;
+  }
   for (const [name, value] of Object.entries(claimFields)) body += `\nClaim ${name}: ${value}`;
 
   const commentArgs = ['issue', 'comment', String(n), '--repo', repo, '--body', body];

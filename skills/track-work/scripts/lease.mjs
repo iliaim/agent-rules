@@ -42,28 +42,41 @@ const FIRST_HOLDS_PATTERN = /^Claim rule: first-holds\r?$/m;
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 
+// Model is claim-time metadata. Keep it out of the stable owner line for older readers.
+function validClaimModel(value) {
+  return typeof value === 'string' && value.trim() === value && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/.test(value);
+}
+
 // Caller-supplied correlation metadata; no provider lookup or liveness inference.
 export function validClaimOwner(value, versioned = false) {
   const required = ['provider', 'nativeId', 'host', 'cwd'];
-  const allowed = [...required, 'projectId', 'version'];
+  const allowed = [...required, 'projectId', 'version', 'model'];
   const validText = (text) => typeof text === 'string' && text.trim().length > 0
     && text === text.trim() && !/[\u0000-\u001f\u007f]/.test(text);
   return isRecord(value)
     && Object.keys(value).every((key) => allowed.includes(key))
     && required.every((key) => validText(value[key]))
     && (!hasOwn(value, 'projectId') || validText(value.projectId))
+    && (!hasOwn(value, 'model') || validClaimModel(value.model))
     && ((!versioned && !hasOwn(value, 'version')) || value.version === 1)
     && (posix.isAbsolute(value.cwd) || win32.isAbsolute(value.cwd));
 }
 
 // ownerStatus: 'legacy' (no owner line), 'valid', or 'invalid' (malformed or duplicated line).
 export function claimOwnerFromBody(body) {
-  const lines = String(body || '').split('\n').filter((line) => /^\s*Claim\s+owner\s*:/i.test(line));
+  const bodyLines = String(body || '').split('\n');
+  const lines = bodyLines.filter((line) => /^\s*Claim\s+owner\s*:/i.test(line));
   if (!lines.length) return { owner: null, ownerStatus: 'legacy' };
   if (lines.length !== 1 || !lines[0].startsWith('Claim owner: ')) return { owner: null, ownerStatus: 'invalid' };
   try {
     const owner = JSON.parse(lines[0].slice('Claim owner: '.length));
-    if (validClaimOwner(owner, true)) return { owner, ownerStatus: 'valid' };
+    if (validClaimOwner(owner, true)) {
+      const modelLines = bodyLines.filter((line) => /^\s*Claim\s+model\s*:/i.test(line));
+      const model = modelLines.length === 1 && modelLines[0].startsWith('Claim model: ')
+        ? modelLines[0].slice('Claim model: '.length).replace(/\r$/, '') : null;
+      if (!hasOwn(owner, 'model') && validClaimModel(model)) owner.model = model;
+      return { owner, ownerStatus: 'valid' };
+    }
   } catch { /* Invalid metadata must not acquire legacy same-display privileges. */ }
   return { owner: null, ownerStatus: 'invalid' };
 }
