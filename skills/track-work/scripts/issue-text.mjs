@@ -89,10 +89,15 @@ export function hasEvidenceContext(line) {
 
 export function explicitlyFailedCheck(line) {
   const observation = withoutEvidenceUrls(line).replace(/^.*?AC\d+\s*✔\s*/i, '').trim();
-  // Read the verdict before its diagnostic details so conjunctions in details cannot hide failure.
-  const sentence = observation.split(/[.;]\s+/).at(-1);
-  const verdict = sentence.split(/:\s+/, 1)[0].split(/\s+(?:and|but)\s+/i).at(-1);
-  return /^(?:the\s+)?(?:(?:required|candidate|current|production|live|smoke|regression)\s+)*(?:regression|checks?|tests?|probes?|assertions?|verification)\s+(?:has\s+|have\s+)?failed[.!]?$/i.test(verdict);
+  // Only explicit result clauses update the verdict. Diagnostic and historical prose leaves it alone.
+  const clauses = observation.split(/[.;]\s+|,?\s+(?:and|but)\s+/i);
+  const result = /^(?:the\s+)?(?:candidate|(?:(?:required|candidate|current|production|live|smoke|regression)\s+)*(?:regression|checks?|tests?|probes?|assertions?|verification))\s+(?:has\s+|have\s+)?(passed|failed)\b(?=\s*(?:[.!]?$|:)|\s+after\s+retry\b)/i;
+  let verdict;
+  for (const clause of clauses) {
+    const match = result.exec(clause.trim());
+    if (match) verdict = match[1].toLowerCase();
+  }
+  return verdict === 'failed';
 }
 
 export function positiveEvidenceProblem(line) {
