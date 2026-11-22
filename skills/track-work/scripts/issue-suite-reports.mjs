@@ -1404,7 +1404,7 @@ test('report: a deferred Verify may close later when its terminal result passes'
   assert.equal(await run(['close', '99', '--done', result, '--repo', REPO], childClose.deps), EXIT_CODES.OK, childClose.stdout.text());
   const commentWrite = childClose.deps.gh.calls.find((args) => isCmd(args, 'issue', 'comment'));
   const body = commentWrite[commentWrite.indexOf('--body') + 1];
-  assert.match(body, /Evidence: pass: production check passed/);
+  assert.match(body, /^Evidence: https:\/\/example\.com\/proof$/m);
   const childComment = { body, created_at: '2026-09-30T12:00:00Z', html_url: `https://github.com/${REPO}/issues/99#issuecomment-3` };
   let childTimeline = [];
   const { deps, stdout } = reportDeps({ closed: [parent] });

@@ -853,7 +853,9 @@ function deferredVerifyProblems(issue, repo, parentNumber, { missingACs, require
   if (isUnspecifiedVerifyTrigger(sections['Check when'])) problems.push("'Check when' needs a valid date or recognizable event");
   const target = deferredTargetText(sections['What to confirm']);
   const referencedACs = [...target.matchAll(/\bAC(\d+)\b/gi)].map((match) => match[1]);
-  if (referencedACs.some((ac) => !requiredACs.includes(ac)) || hasUnsupportedResultModality(target)) {
+  const targetLines = target.split(/\r?\n/);
+  const acceptanceTarget = successText === null ? target : targetLines.filter((line) => /\bAC\d+\b/i.test(line)).join('\n');
+  if (referencedACs.some((ac) => !requiredACs.includes(ac)) || hasUnsupportedResultModality(acceptanceTarget)) {
     problems.push("'What to confirm' names an unknown or conditional acceptance target");
   }
   if (missingACs.some((ac) => !referencedACs.includes(ac))) {
@@ -861,7 +863,7 @@ function deferredVerifyProblems(issue, repo, parentNumber, { missingACs, require
   }
   if (successText !== null) {
     // An AC-only line cannot also stand for a separate production outcome.
-    const successTarget = target.split(/[\n;]+/).filter((line) => !/\bAC\d+\b/i.test(line)).join('\n');
+    const successTarget = targetLines.filter((line) => !/\bAC\d+\b/i.test(line)).join('\n');
     if (!hasConcreteDeferredTarget(successTarget, parentNumber, successText)) {
       problems.push("'What to confirm' does not identify the concrete deferred success target on its own line");
     }

@@ -22,7 +22,7 @@ const EVIDENCE_PLACEHOLDER_WORDS = new Set(['tbd', 'todo', 'unknown', 'placehold
 
 // Classify outcome prose independently of its evidence pointers. An angle bracket or the
 // unmatched closing parenthesis of a delimited destination ends the URL, even without a space.
-function withoutEvidenceUrls(text) {
+export function withoutEvidenceUrls(text) {
   const value = String(text);
   const starts = /https?:\/\//gi;
   const body = /[^\s<>]*/y;
@@ -89,9 +89,10 @@ export function hasEvidenceContext(line) {
 
 export function explicitlyFailedCheck(line) {
   const observation = withoutEvidenceUrls(line).replace(/^.*?AC\d+\s*✔\s*/i, '').trim();
-  // A standalone final result contradicts the pass mark. Leave historical and scoped prose to lint.
-  const result = observation.split(/[.;]\s+|\s+(?:and|but)\s+/i).at(-1);
-  return /^(?:the\s+)?(?:(?:required|candidate|current|production|live|smoke|regression)\s+)*(?:regression|checks?|tests?|probes?|assertions?|verification)\s+(?:has\s+|have\s+)?failed(?:[.!]?|:\s*.+)$/i.test(result);
+  // Read the verdict before its diagnostic details so conjunctions in details cannot hide failure.
+  const sentence = observation.split(/[.;]\s+/).at(-1);
+  const verdict = sentence.split(/:\s+/, 1)[0].split(/\s+(?:and|but)\s+/i).at(-1);
+  return /^(?:the\s+)?(?:(?:required|candidate|current|production|live|smoke|regression)\s+)*(?:regression|checks?|tests?|probes?|assertions?|verification)\s+(?:has\s+|have\s+)?failed[.!]?$/i.test(verdict);
 }
 
 export function positiveEvidenceProblem(line) {
@@ -180,8 +181,12 @@ export function hasPositiveSuccessResult(text) {
   return positiveSuccessProblem(text) === null;
 }
 
+export function durableEvidenceUrls(line) {
+  return (line.match(/https?:\/\/\S+/gi) || []).filter(isHttpUrl);
+}
+
 export function hasDurableEvidenceUrl(line) {
-  return (line.match(/https?:\/\/\S+/gi) || []).some(isHttpUrl);
+  return durableEvidenceUrls(line).length > 0;
 }
 
 export function hasDurablePointer(text) {

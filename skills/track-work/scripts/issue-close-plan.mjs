@@ -8,11 +8,13 @@ import {
   findLatestClosureComment,
 } from './closure-evidence.mjs';
 import {
+  durableEvidenceUrls,
   evidenceContextProblem,
   hasDurablePointer,
   hasEvidenceContext,
   hasExternalDurablePointer,
   hasPositiveSuccessResult,
+  issueNumberReferences,
   positiveEvidenceProblem,
   positiveSuccessProblem,
 } from './issue-text.mjs';
@@ -232,7 +234,11 @@ export function evaluateDoneClosePlan({ issue, number, repo, flags, closureKey, 
   }
 
   const evidenceUrls = verifiedComments.map((comment) => comment.html_url);
-  const evidenceLine = evidenceUrls.length ? evidenceUrls.join(', ') : isVerifyIssue ? flags.done : 'none recorded';
+  if (isVerifyIssue && !evidenceUrls.length) {
+    evidenceUrls.push(...durableEvidenceUrls(flags.done));
+    if (!evidenceUrls.length) evidenceUrls.push(...issueNumberReferences(flags.done).map((ref) => '#' + ref));
+  }
+  const evidenceLine = evidenceUrls.length ? evidenceUrls.join(', ') : 'none recorded';
   let closingBody = `Done: ${flags.done}\nEvidence: ${evidenceLine}\nClosure key: ${closureKey}`;
   for (const [ac, decision] of acceptanceDecisions.decisions) {
     closingBody += `\nDisposition: AC${ac} ${decision.disposition} — ${decision.decision}; Answer: ${acceptanceDecisions.answer}`;

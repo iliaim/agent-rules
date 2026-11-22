@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { verifyClosureEvidence } from './closure-evidence.mjs';
 import coreFixtures from './issue-test-support.mjs';
 import closeFixtures from './issue-test-close-fixtures.mjs';
 
@@ -93,6 +94,7 @@ test('close --done: an explicit failed check does not count, while a passing can
     ['regression failed', EXIT_CODES.INCOMPLETE],
     ['endpoint returned 500 and the smoke check failed', EXIT_CODES.INCOMPLETE],
     ['production smoke test failed: expected 200, got 503', EXIT_CODES.INCOMPLETE],
+    ['production smoke test failed: got 503 and no response body', EXIT_CODES.INCOMPLETE],
     ['baseline failed and candidate passed', EXIT_CODES.OK],
     ['checked retry behavior when the previous smoke check failed', EXIT_CODES.OK],
   ]) await t.test(line, async () => {
@@ -394,7 +396,7 @@ test('close --done --deferred-to: suppresses the missing-evidence warnings', asy
 });
 
 test('close --done: each deferred obligation has a target, trigger and checker', async (t) => {
-  const successTarget = 'Seven consecutive production refreshes show the source for every market.';
+  const successTarget = 'The odds source stays visible when the provider feed briefly times out.';
   const issueBody = `${CLOSE_BODY}\n## Success criteria\n${successTarget}\n`;
   const acTarget = 'AC1 and AC2 for #7: render the odds source.';
   const event = 'The first production deploy after #42 merges';
@@ -403,6 +405,7 @@ test('close --done: each deferred obligation has a target, trigger and checker',
     { target: acTarget, trigger: event, checker: 'The release operator', directSuccess: true, ok: true },
     { target: `${acTarget}\n${successTarget}`, trigger: event, checker: 'The release operator', ok: true },
     { target: successTarget, trigger: event, checker: 'The release operator', ok: false },
+    { target: `${acTarget} Only when auth is bypassed.\n${successTarget}`, trigger: event, checker: 'The release operator', ok: false },
     { target: `${acTarget}\nOne production refresh shows the source for one market.`, trigger: event, checker: 'The release operator', ok: false },
     { target: `${acTarget}\n${successTarget}`, trigger: 'Later', checker: 'Unassigned', ok: false },
     { target: `${acTarget}\n${successTarget}`, trigger: '2026-02-31', checker: 'The release operator', ok: false },
@@ -1018,10 +1021,18 @@ test('close --done: a Verify pass label cannot substitute for a positive observa
   }
 });
 
-test('close --done: a Verify issue can close with an explicit observation and pointer', async () => {
-  const { deps } = verifyCloseDeps();
-  const code = await run(['close', '99', '--done', 'pass: scenario passed https://x/check', '--repo', REPO], deps);
-  assert.equal(code, EXIT_CODES.OK);
+test('close --done: the Verify audit reads generated result records', async () => {
+  for (const done of [
+    'pass: observed the placeholder text replaced by the current odds https://x/placeholder',
+    'inconclusive: observed placeholder text and could not identify the current odds https://x/placeholder',
+  ]) {
+    const { deps } = verifyCloseDeps();
+    const code = await run(['close', '99', '--done', done, '--repo', REPO], deps);
+    assert.equal(code, EXIT_CODES.OK);
+    const comment = deps.gh.calls.find((args) => isCmd(args, 'issue', 'comment'));
+    const body = comment[comment.indexOf('--body') + 1];
+    assert.equal(verifyClosureEvidence([{ body }], 99, REPO, deps.gh).status, 'ok');
+  }
 });
 
 test('close --done: Verify issues reject negated or embedded result words', async () => {

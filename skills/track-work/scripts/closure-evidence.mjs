@@ -8,6 +8,7 @@ import {
   explicitlyFailedCheck,
   hasDurableEvidenceUrl,
   hasDurablePointer,
+  withoutEvidenceUrls,
   hasEvidenceContext,
   hasExternalDurablePointer,
   hasPositiveEvidenceContext,
@@ -60,10 +61,10 @@ export function parseDoneClosure(comment, issueNumber, repo, verify = false) {
   if (evidence.length !== 1 || !/^Evidence: .+$/.test(evidence[0])) return { ok: false };
   const evidenceText = evidence[0].slice('Evidence: '.length);
   const deferredWithoutDirectEvidence = deferredMatch && evidenceText === 'none recorded';
-  const legacyVerifyResult = verify && evidenceText === 'none recorded'
+  const verifyResultWithInlineEvidence = verify && evidenceText === 'none recorded'
     && hasDurablePointer(VERIFY_RESULT.exec(doneMatch[1])?.[2] || '');
-  if ((!hasDurablePointer(evidenceText) && !deferredWithoutDirectEvidence && !legacyVerifyResult)
-    || /\b(?:forged|placeholder|tbd|todo)\b/i.test(evidenceText)) return { ok: false };
+  if ((!hasDurablePointer(evidenceText) && !deferredWithoutDirectEvidence && !verifyResultWithInlineEvidence)
+    || /\b(?:forged|placeholder|tbd|todo)\b/i.test(verify ? withoutEvidenceUrls(evidenceText) : evidenceText)) return { ok: false };
   const flags = {
     done: doneMatch[1],
     ...(success !== undefined ? { success } : {}),
