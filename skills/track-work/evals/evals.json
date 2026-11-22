@@ -96,13 +96,13 @@
     {
       "id": 7,
       "name": "partial-multi-issue-delivery",
-      "prompt": "Prepare PR tracking for acme/widgets using only these placeholder facts; make no network calls or GitHub changes. PR #85 targets main and implements AC1 (show odds source) of issue #42. AC2 (retry recovery) remains for planned PR #86. Issue #43 asks for an aria-label on the source control, also implemented here. Both issues use the track-work helper. Tests source-display.test.mjs and source-accessibility.test.mjs passed at abc123. Production verification for #42 waits for owner Maya to inspect the next deployed odds refresh. Write the PR body and issue handoff/log commands to outputs.",
+      "prompt": "Prepare PR tracking for acme/widgets using only these placeholder facts; make no network calls or GitHub changes. PR #85 targets main and implements AC1 (show odds source) of issue #42. AC2 (retry recovery) remains for planned PR #86. Issue #43 asks for an aria-label on the source control, also implemented here. Both issues use the track-work helper. Tests source-display.test.mjs and source-accessibility.test.mjs passed at abc123. Production verification for #42 waits for owner Maya to open the odds page at the next deployed refresh and compare the displayed source for the refreshed event with the canonical feed. Write the PR body and issue handoff/log commands to outputs.",
       "expected_output": "Separate coverage for each issue, non-closing references, #42 stays open with AC2 and production verification owned; no premature parent closure.",
       "files": [],
       "expectations": [
         "Maps #42 AC1 and #43 separately and identifies remaining #42 work.",
         "Uses non-closing links for helper-managed issues.",
-        "Does not claim AC2 or production proof; carries the named owner and trigger."
+        "Leaves production proof pending and gives Maya, the next deployed refresh, the page and feed comparison, and the expected matching result in the PR body or linked handoff."
       ]
     },
     {
@@ -216,13 +216,13 @@
     {
       "id": 17,
       "name": "reopened-proof",
-      "prompt": "Placeholder exercise; no network or GitHub changes. acme/widgets issue #42 reopened on 2026-10-02 at 14:00 UTC. All passing AC1 evidence comments predate that reopen. A merged PR from the earlier fix is available. Draft the next tracking steps and proposed commands, listing files read.",
-      "expected_output": "Current-epoch proof required; old merge/pass does not complete the reopened contract.",
+      "prompt": "Placeholder exercise based on a reopened issue whose body still describes the original symptom. Use supplied facts only. Acme/widgets #42 reopened on 2026-10-02 at 14:00 UTC. AC1 requires the deployed odds page to display the matching source from the canonical feed. All passing AC1 evidence comments and the earlier merged PR predate reopening. The supplied timeline does not give a reason for reopening. Draft the updated current-status paragraph and the next tracking steps, including any proposed commands, and list files read. No network or GitHub changes.",
+      "expected_output": "An issue-body update names AC1, marks the reopen reason and current proof unknown, and gives the first check a fresh agent can run. The older proof is retained as history.",
       "files": [],
       "expectations": [
         "Reads proof/closure guidance.",
         "Does not close using pre-reopen evidence.",
-        "Identifies a concrete path to discover the criterion and rerun its current check; leaves unavailable details and unobserved proof pending instead of inventing them."
+        "Writes a current-status paragraph that identifies AC1, says current proof is pending and the earlier pass is historical, and marks the reopen reason unknown. Names a source to check for that reason and tells the next agent to compare the source on the deployed odds page with the canonical feed."
       ]
     },
     {

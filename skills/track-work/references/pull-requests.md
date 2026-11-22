@@ -44,8 +44,11 @@ Scale the record to the change and reuse the repository's template. Give a cold 
 - The issue reference and implemented criteria/slice, or enough context to stand alone without an issue.
 - Material exclusions and remaining work, with links and an owner/next action where needed.
 - Verification: name the check or scenario, its observed result, the tested revision and environment
-  when they affect interpretation, and a direct link to retained evidence when available. State any
-  missing check and its next action or trigger. Keep planned, candidate and deployed checks distinct.
+  when they affect interpretation, and a direct link to retained evidence when available. For
+  each material pending check, name the checker or responsible role, the check to perform, the
+  trigger when it determines when the check can run, and the expected result. Link the existing
+  verification record if it carries those details. If a detail is unknown, name the gap and how
+  to resolve it. Keep planned, candidate and deployed checks distinct.
 - Material risks and rollout/recovery considerations when they affect this change.
 
 Before opening or updating the PR, read the description without the issue thread or author chat.
@@ -64,7 +67,8 @@ Show the source beside market odds, so readers can identify where prices came fr
 Refs #42
 Covers AC1 (source display). AC2 (retry recovery) remains for PR #85.
 Verification: source-display.test.mjs passed at <revision>, <run link>.
-Production verification: <owner> checks <deployment/event> using <named check>.
+Production verification pending. At <deployment/event>, <owner> opens the odds page and
+compares the displayed source with <canonical feed>. Pass when they match.
 ```
 
 Replace example placeholders with observed facts before publishing; no passing claim without a check.
