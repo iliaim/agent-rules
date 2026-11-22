@@ -12,7 +12,8 @@
   A due UTC date admits time-only work when recorded in a time `track-work:wait` block, a dedicated
   `## Review by` section, or a time-only `Waiting:` and `Review by:` pair. Date-only means UTC midnight.
   Due dates and removed labels alone cannot clear an external wait. On verified resolution, re-read
-  the issue, remove only the obsolete wait or label, and rerun `eligible`.
+  the issue, clear the obsolete body wait and its corresponding label when present, preserve unrelated
+  criteria and evidence, and rerun `eligible`.
 
 - **Claim before you start:** `claim N` from your own worktree with its default identity, and with
   `--owner-file` when the host can name the session (that record is what lets anyone later show the

@@ -31,7 +31,8 @@ Proceed immediately within existing authority. Keep the body's current scope, pr
 up to date. Use comments for findings, decisions, proof and handoffs.
 
 If GitHub is unavailable, record the work in the existing checkpoint and mark shared visibility
-pending. Continue independent work where safe. Reconcile any uncertain mutation before retrying.
+pending. Continue independent work where safe. Reconcile any uncertain mutation, then synchronize
+the checkpoint to the canonical GitHub record when access returns.
 A conflicting writer or uncertainty about authority stops the affected action. Quiet alone proves
 nothing about the writer.
 

@@ -25,7 +25,8 @@ still govern any continuation.
 ## Describe the PR
 
 Give a cold reviewer the final behavior and reason, covered criteria or standalone scope, checks
-with results and revision/environment, plus remaining proof and its next action. Include rollout,
+with results and revision/environment, plus remaining proof and its next action. For material pending
+checks, name the checker, trigger and expected result when known. Include rollout,
 recovery and material risk when relevant. Link durable evidence. Keep new requirements on the owning
 issue or standalone PR. See [Google's description guidance](https://google.github.io/eng-practices/review/developer/cl-descriptions.html).
 
