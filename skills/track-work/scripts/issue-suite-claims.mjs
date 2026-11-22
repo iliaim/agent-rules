@@ -219,6 +219,10 @@ test('a delayed handoff from before reopen cannot release the current claim', as
   assert.equal(await run(['lease', '5', '--json', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.equal(JSON.parse(stdout.text()).active?.identity, 'current-worker');
   assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'third-worker'], deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(await run(['state', '5', 'ready', '--repo', REPO], deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(await run(['log', '5', 'finding', 'Validated the current result', '--repo', REPO,
+    '--as', 'current-worker', '--claim-token', currentToken, '--dry-run'], deps), EXIT_CODES.OK);
+  assert.match(stdout.text(), /Claim identity: current-worker/);
   assert.equal(deps.gh.calls.some((args) => isCmd(args, 'issue', 'comment')), false);
 });
 
