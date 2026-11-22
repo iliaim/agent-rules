@@ -81,8 +81,9 @@ Priority follows the best evidence you have:
 
 **Acceptance criteria** are numbered, atomic pass/fail claims. Each criterion states the material
 precondition or input, actor or scope, trigger, observable result, and threshold or other pass/fail
-oracle. Use prose or Given/When/Then, whichever is clearer; Given/When/Then is notation, not a
-quality gate. Replace vague terms such as "works", "correct", "fast", "current", "all" and
+oracle. For a criterion that covers an entire population, name the source that defines membership,
+such as every provider in the tracked provider registry. Give a count when the count is itself part
+of the contract. Use prose or Given/When/Then, whichever is clearer. Replace vague terms such as "works", "correct", "fast", "current", "all" and
 "acceptable" with an observable result or named reference. A cold checker must know what to set up,
 what to do, what counts as pass, and where to observe it without asking the author.
 

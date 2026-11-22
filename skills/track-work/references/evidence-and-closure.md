@@ -16,6 +16,12 @@ rather than recalling an earlier run. A reopened issue starts a new evidence epo
 verification comments recorded before the latest reopen event and refuses to close until the current
 epoch has fresh proof.
 
+When an issue reopens, update its current status in the body with the observed reason,
+the affected criterion, and the first check or action that can resolve it. Link the evidence for the
+reopen when available. Keep earlier proof as history. If the reason is unknown, say so and name the
+first source to check. For example, “Reopened after the deployed odds lost their source label.
+AC1 is open. Check the first deployment with the fix against the odds feed.”
+
 The evidence must prove what the criterion claims. A passing run proves "passes after" but not "fails
 before"; when part of a criterion cannot be proved, say so on its line (`AC2 partly: passing run <link>,
 no failing run found`) instead of ticking it — then either find the missing proof or record the gap.

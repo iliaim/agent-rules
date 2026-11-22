@@ -683,15 +683,6 @@ function lintBody(kind, required, bodyText, flags) {
         example: '- [ ] AC1 to AC4 only; move extra criteria to child tasks',
       });
     }
-    const acText = sections['Acceptance criteria'];
-    const unquantifiedMatch = acText.match(/\b(?:every|all)\s+([a-z-]+)\b(?!\s+(?:of\s+\d+|\d+|\(\d+\)|listed|named))/i);
-    if (unquantifiedMatch && !/\b\d+\b/i.test(acText)) {
-      gaps.push({
-        what: `acceptance criteria mentions "${unquantifiedMatch[0]}" without a stated count/denominator`,
-        fix: 'name the exact count, list of targets, or denominator to keep the criteria falsifiable',
-        example: '- [ ] AC1: all 6 resolvers pass verification',
-      });
-    }
   }
 
   // A bug fix is only proven if something would catch it coming back; agents rewriting the template's
@@ -726,14 +717,12 @@ function lintBody(kind, required, bodyText, flags) {
     }
   }
 
-  if (kind === 'verify' && sections['Check when'] !== undefined) {
-    if (!/\d{4}-\d{2}-\d{2}/.test(sections['Check when'])) {
-      gaps.push({
-        what: "'Check when' has no date",
-        fix: 'write a date (YYYY-MM-DD) or a recognisable event such as "the first production deploy after #N merges" — only a date gets flagged overdue',
-        example: '## Check when\n2026-10-02\n(or: the first production deploy after #42 merges)',
-      });
-    }
+  if (kind === 'verify' && /^(?:TBD|TODO)[.!]?$/i.test(sections['Check when'] ?? '')) {
+    gaps.push({
+      what: "'Check when' has no concrete trigger",
+      fix: 'name a date or an event the checker can recognise',
+      example: '## Check when\nThe first production deploy after #42 merges.',
+    });
   }
   if (kind === 'verify' && (sections['Who checks'] === undefined || isEmptyOrPlaceholder(sections['Who checks']))) {
     gaps.push({

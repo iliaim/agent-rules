@@ -276,17 +276,29 @@ test('new: lint warns for --priority P0 with an empty Impact', async () => {
   assert.match(stdout.text(), /priority:P0 was requested but 'Impact' is empty/);
 });
 
-test('new: lint warns when a verify issue has no date in Check when, and suggests both a date and a named event', async () => {
-  const { deps, repoDir, stdout } = makeDeps({
-    gh: routerGh([noDuplicates, zeroBacklog, [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }]]),
-  });
-  const body = '## What to confirm\nThe odds fix holds up.\n\n## Check when\nafter the next event\n\n## How to check\nOpen the odds page and compare against the book.\n';
-  const bodyPath = writeFixture(repoDir, 'body.md', body);
-  const code = await run(['new', 'verify', 'Odds fix holds', '--repo', REPO, '--body-file', bodyPath], deps);
-  assert.equal(code, EXIT_CODES.OK);
-  const text = stdout.text();
-  assert.match(text, /'Check when' has no date/);
-  assert.match(text, /write a date \(YYYY-MM-DD\) or a recognisable event such as "the first production deploy after #N merges"/);
+test('new: Verify trigger lint accepts a named event and warns on TBD', async (t) => {
+  for (const [trigger, warns] of [
+    ['the first production deploy after #42 merges', false],
+    ['2026-10-01', false],
+    ['TBD', true],
+  ]) {
+    await t.test(trigger, async () => {
+      const { deps, repoDir, stdout } = makeDeps({
+        gh: routerGh([noDuplicates, zeroBacklog]),
+      });
+      const body = [
+        '## What to confirm\nThe deployed odds retain their source.',
+        `## Check when\n${trigger}`,
+        '## How to check\nOpen the deployed odds page and compare its source to the feed.',
+        '## Who checks\nThe release operator.',
+      ].join('\n\n');
+      const bodyPath = writeFixture(repoDir, 'body.md', body);
+      const code = await run(['new', 'verify', 'Odds source holds', '--repo', REPO, '--body-file', bodyPath, '--dry-run'], deps);
+      assert.equal(code, EXIT_CODES.OK);
+      assert.equal(stdout.text().includes("'Check when' has no concrete trigger"), warns);
+      assert.doesNotMatch(stdout.text(), /'Check when' has no date/);
+    });
+  }
 });
 
 test('new: required headings come from the repo\'s own template when one exists', async () => {
@@ -786,7 +798,7 @@ test('new: inherits parent priority when --priority is omitted', async () => {
   assert.match(stdout.text(), /--label type:task,priority:P0/);
 });
 
-test('new: advisory lint warns on > 4 ACs and unquantified every/all', async () => {
+test('new: advisory lint warns on more than four ACs', async () => {
   const { deps, stdout, repoDir } = makeDeps();
   const bodyFile = join(repoDir, 'five-acs.md');
   fs.writeFileSync(bodyFile, [
@@ -796,7 +808,7 @@ test('new: advisory lint warns on > 4 ACs and unquantified every/all', async () 
     '- [ ] AC2: second',
     '- [ ] AC3: third',
     '- [ ] AC4: fourth',
-    '- [ ] AC5: every worker does something',
+    '- [ ] AC5: fifth',
     '## Verification\nrun `npm test` with evidence passes\n',
   ].join('\n'));
   deps.gh = routerGh([
@@ -806,7 +818,14 @@ test('new: advisory lint warns on > 4 ACs and unquantified every/all', async () 
   const code = await run(['new', 'task', 'big task', '--body-file', bodyFile, '--dry-run', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
   assert.match(stdout.text(), /5 acceptance criteria \(> 4\)/);
-  assert.match(stdout.text(), /acceptance criteria mentions "every worker" without a stated count\/denominator/);
+});
+
+test('new: wording about an entire population does not produce a spurious count warning', async () => {
+  const { code, out } = await newTaskOutput(
+    '- [ ] AC1: All providers in the tracked registry expose their profiles.',
+  );
+  assert.equal(code, EXIT_CODES.OK);
+  assert.doesNotMatch(out, /without a stated count\/denominator/);
 });
 
 test('new: successful create requires one canonical issue URL and reconciles invalid output', async (t) => {
