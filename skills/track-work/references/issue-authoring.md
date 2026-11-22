@@ -79,13 +79,32 @@ Priority follows the best evidence you have:
 - you cannot check (no access to that system) and the report says users are affected now → trust it:
   `--priority P0`, with "Not reproduced by me: no access" in Evidence.
 
-**Acceptance criteria** are numbered, atomic pass/fail claims. Each criterion states the material
-precondition or input, actor or scope, trigger, observable result, and threshold or other pass/fail
-oracle. For a criterion that covers an entire population, name the source that defines membership,
-such as every provider in the tracked provider registry. Give a count when the count is itself part
-of the contract. Use prose or Given/When/Then, whichever is clearer. Replace vague terms such as "works", "correct", "fast", "current", "all" and
-"acceptable" with an observable result or named reference. A cold checker must know what to set up,
-what to do, what counts as pass, and where to observe it without asking the author.
+For example, a bug record for an empty export can say:
+
+```markdown
+## What is wrong
+Export on /reports returns a header-only CSV when the report has one row.
+
+## Expected
+The CSV includes the header and one data row.
+
+## Impact
+A reader loses the report row when exporting it.
+
+## Evidence
+Checked the test preview at 14:05 UTC with the one-row fixture. The CSV had zero data rows.
+
+## Acceptance criteria
+- [ ] AC1: Exporting the one-row fixture returns a CSV with its one data row.
+
+## Verification
+Run reports-export.test.mjs on the baseline and the proposed fix. Expect the
+row-count assertion to catch the original failure and pass after the fix.
+```
+
+**Acceptance criteria** are numbered, atomic pass/fail claims. Name the relevant precondition,
+scope, action and observable result. Define population membership from its source and state the count
+when it is part of the contract. A cold checker can set up, run and grade the check independently.
 
 Write each criterion as a `- [ ] ACn: <text>` checkbox, all of them first under `## Acceptance criteria`
 with any prose after them. `close --done` reads only those lines: it refuses a bug, change or task (or
@@ -93,19 +112,11 @@ any other issue with that section, except Verify, Decide and Investigate) with n
 number or other checkbox form. `new` names these cases as advisory gaps while
 filing, so fix the body then rather than at closing.
 
-Before filing or closing, consider only the risk dimensions that apply: nominal path, invalid or empty
-input, boundaries, permissions, state transitions, retries, concurrency, migration/compatibility,
-rollback or failure recovery, accessibility, localization, performance and observability. Record
-important exclusions as `n/a` with a brief reason. Do not require exhaustive matrices for low-risk work.
-Deferred cases must be explicit criteria or linked child issues. A parent cannot close while required
-risk cases are unowned; unverified obligations need the explicit transfer allowed by the
-[proof and closure contract](evidence-and-closure.md), rather than an inferred pass.
-
-A bug normally keeps one criterion for catching its return — a regression test or check that reproduces
-the reported failure or precise contract violation before the fix and passes after — or says why that
-proof is not feasible and names the strongest alternative. Record the pre-fix revision/run when both
-halves are required. Do not claim before/after proof when the test, fixture, environment or failure
-signature changed.
+Cover applicable risks such as boundaries, permissions, transitions, retries, concurrency,
+compatibility, recovery, accessibility, localization, performance or observability. Record material
+exclusions. Transfer later checks explicitly through [the proof contract](evidence-and-closure.md).
+For a regression, reproduce the same failure before the fix and pass the same check after it.
+Specify the pre-fix revision, or explain why that proof is unavailable and name the best alternative.
 
 **Success criteria** (change, epic) are the outcome the work exists for, often only visible later.
 State the target or explicit decision rule, observation window, evidence source, and when it will be
@@ -163,22 +174,10 @@ one `Related: #N` line.
 
 ## One home per fact class
 
-- **The issue description is the current work truth.** Edit it when understanding changes (root cause found,
-  criterion refined) so a cold reader gets the current state from one short text. Re-read it right
-  before you edit (`gh issue view N`), then `gh issue edit N --body-file <file>` — two writers editing
-  from stale copies overwrite each other. GitHub keeps every earlier version.
-- **Comments are the log**, dated by GitHub, never edited afterwards.
-- **Keep current progress and next action in the description.** Existing native or project fields
-  carry structured status. Record observed progress and distinguish implementation, deployment and
-  verified acceptance when relevant. GitHub supplies event timestamps.
-- **No duplicate report files.** Plans, findings and summaries belong in the issue unless the result is
-  reusable operational knowledge, an ADR, a runbook, or a versioned research artifact; then create the
-  canonical document and link it from the issue.
-- **Requirements live in the issue.** Add a new numbered acceptance criterion for a new in-scope
-  obligation, or create a linked issue for independently owned work. Link existing evidence from the
-  owning issue. Use `log finding` for a distinct finding and the [existing verification
-  route](evidence-and-closure.md#proving-its-done) for acceptance proof.
-- Decisions that shape the system go in the repo's decision records (ADRs); the issue links to them.
-
-Why: file-based trackers and parallel status fields drift apart — IDs collide, copies fork per branch,
-"done" lists go stale. One home per fact is what prevents it.
+- The description holds current requirements, progress and next action. Re-read before replacing
+  the body with `gh issue edit N --body-file <file>`. Preserve unrelated criteria.
+- GitHub comments record distinct findings, proof and handoffs. Use the
+  [verification route](evidence-and-closure.md#proving-its-done) for acceptance.
+- Native fields hold structured status and relationships. Link existing ADRs, runbooks and evidence.
+  File a linked issue for independently owned work. Keep reusable operational knowledge in its
+  canonical document.

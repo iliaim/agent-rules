@@ -10,23 +10,9 @@ values as placeholders or use the tool's documented default.
 
 ## Choose the work record
 
-An issue holds the current objective, acceptance criteria, ownership and unresolved work. Its PRs
-hold implementation scope, review discussion, check results and merge history. Deployment and runtime
-records hold production facts. Link these records instead of copying the entire specification.
-
-Apply the [entrypoint's announce-then-proceed rule](../SKILL.md#choose-the-record). An existing PR
-can be the complete record for bounded work, including across sessions: record the objective, scope,
-executor, approach, progress, next action and verification without duplicating a linked issue or claim.
-Announce ownership with a compact PR comment/body update, then proceed; there is no helper PR-claim
-command and no extra approval or clock wait. Fresh work without a shared record starts with a short
-issue, not a placeholder commit or PR. Keep independently owned follow-up work in an issue.
-A PR announcement coordinates work; it neither releases another writer nor proves they stopped.
-Continuation still follows the repository's existing handoff and checkout-ownership procedure.
-
-One issue may take several PRs; one focused PR may address several closely related issues. Identify
-which criteria or slice each PR covers and what remains. Split by independently reviewable purpose,
-keeping the system usable after each merge; avoid a fixed line-count limit or mandatory issue-per-PR
-ratio. This follows [Google's guidance on small changes](https://google.github.io/eng-practices/review/developer/small-cls.html).
+Use the [entrypoint](../SKILL.md#choose-the-record) to decide whether to reuse a PR or track an
+independently owned obligation in an issue. A PR update announces work; existing ownership rules
+still govern any continuation.
 
 | Relationship | Record in the PR | Issue disposition |
 |---|---|---|
@@ -38,26 +24,11 @@ ratio. This follows [Google's guidance on small changes](https://google.github.i
 
 ## Describe the PR
 
-Scale the record to the change and reuse the repository's template. Give a cold reviewer:
-
-- The concrete problem and resulting behavior, including why the change is needed.
-- The issue reference and implemented criteria/slice, or enough context to stand alone without an issue.
-- Material exclusions and remaining work, with links and an owner/next action where needed.
-- Verification: name the check or scenario, its observed result, the tested revision and environment
-  when they affect interpretation, and a direct link to retained evidence when available. For
-  each material pending check, name the checker or responsible role, the check to perform, the
-  trigger when it determines when the check can run, and the expected result. Link the existing
-  verification record if it carries those details. If a detail is unknown, name the gap and how
-  to resolve it. Keep planned, candidate and deployed checks distinct.
-- Material risks and rollout/recovery considerations when they affect this change.
-
-Before opening or updating the PR, read the description without the issue thread or author chat.
-A reviewer should be able to identify the change, why it matters, what the evidence covers and what
-is still open. When pending proof resolves, replace the stale status in the body with the result and
-link the evidence. Keep the title and description aligned with the final scope. New requirements
-belong in the issue criteria or the standalone PR body. Give independently owned work a linked issue.
-Keep small changes brief and link logs from retained check artifacts.
-See [Google's change description guidance](https://google.github.io/eng-practices/review/developer/cl-descriptions.html).
+Give a cold reviewer the final behavior and reason, covered criteria or standalone scope, checks
+with results and revision/environment, plus remaining proof and its next action. For material pending
+checks, name the checker, trigger and expected result when known. Include rollout,
+recovery and material risk when relevant. Link durable evidence. Keep new requirements on the owning
+issue or standalone PR. See [Google's description guidance](https://google.github.io/eng-practices/review/developer/cl-descriptions.html).
 
 For example, a partial delivery can say:
 
@@ -109,7 +80,8 @@ criterion. Repository delivery rules decide required checks, reviewers and merge
 configurable, as [GitHub's branch protection documentation](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-protected-branches/about-protected-branches)
 explains. Do not invent universal reviewer counts or branch policies here.
 
-Before claiming readiness or verification, match the evidence to the relevant current revision. After
+Before claiming readiness or verification, match the evidence to the relevant current revision. Report a successful preview deployment and hosted checks separately.
+Carry forward any unresolved service, route or production check until its result is recorded. After
 code changes or rebasing, previous checks remain historical evidence; rerun affected checks according
 to the delivery workflow and carry unresolved review feedback forward. Do not present an old approval
 or green run as proof of the new code.
