@@ -32,7 +32,9 @@ test('the Mac updater rejects damaged releases and can recover without moving a 
   const skill = join(upstream, 'skills/track-work');
   mkdirSync(join(skill, 'scripts'), { recursive: true });
   writeFileSync(join(skill, 'SKILL.md'), '# Fixture skill\n');
-  writeFileSync(join(skill, 'scripts/issue.mjs'), '// fixture\n');
+  const helper = "import './runtime.mjs';\n";
+  writeFileSync(join(skill, 'scripts/issue.mjs'), helper);
+  writeFileSync(join(skill, 'scripts/runtime.mjs'), '// fixture\n');
   commit('Publish complete fixture');
   mkdirSync(state);
   writeFileSync(script, localScript);
@@ -48,24 +50,26 @@ test('the Mac updater rejects damaged releases and can recover without moving a 
   assert.notEqual(invalidCandidate.status, 0);
   assert.match(invalidCandidate.stderr, /scripts\/issue\.mjs is missing/);
   assert.equal(readlinkSync(link), first);
-  assert.equal(readFileSync(join(link, 'scripts/issue.mjs'), 'utf8'), '// fixture\n');
+  assert.equal(readFileSync(join(link, 'scripts/issue.mjs'), 'utf8'), helper);
 
-  writeFileSync(join(skill, 'scripts/issue.mjs'), '// restored\n');
+  writeFileSync(join(skill, 'scripts/issue.mjs'), helper);
+  writeFileSync(join(skill, 'scripts/runtime.mjs'), '// restored\n');
   commit('Restore the helper');
   const tree = git('rev-parse', 'HEAD:skills/track-work');
   const brokenCache = join(state, 'releases', tree);
-  mkdirSync(brokenCache);
-  writeFileSync(join(brokenCache, 'SKILL.md'), '# Incomplete cache\n');
+  mkdirSync(join(brokenCache, 'scripts'), { recursive: true });
+  writeFileSync(join(brokenCache, 'SKILL.md'), '# Fixture skill\n');
+  writeFileSync(join(brokenCache, 'scripts/issue.mjs'), helper);
   const invalidCache = update();
   assert.notEqual(invalidCache.status, 0);
-  assert.match(invalidCache.stderr, /scripts\/issue\.mjs is missing/);
+  assert.match(invalidCache.stderr, /D\s+scripts\/runtime\.mjs/);
   assert.equal(readlinkSync(link), first);
 
   renameSync(brokenCache, join(root, 'saved-incomplete-release'));
   const recovered = update();
   assert.equal(recovered.status, 0, recovered.stderr);
   assert.equal(readlinkSync(link), brokenCache);
-  assert.equal(readFileSync(join(link, 'scripts/issue.mjs'), 'utf8'), '// restored\n');
+  assert.equal(readFileSync(join(link, 'scripts/runtime.mjs'), 'utf8'), '// restored\n');
 
   unlinkSync(join(link, 'scripts/issue.mjs'));
   const damagedActive = update();

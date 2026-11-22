@@ -92,6 +92,7 @@ test('close --done: an explicit failed check does not count, while a passing can
   for (const [line, expected] of [
     ['regression failed', EXIT_CODES.INCOMPLETE],
     ['endpoint returned 500 and the smoke check failed', EXIT_CODES.INCOMPLETE],
+    ['production smoke test failed: expected 200, got 503', EXIT_CODES.INCOMPLETE],
     ['baseline failed and candidate passed', EXIT_CODES.OK],
     ['checked retry behavior when the previous smoke check failed', EXIT_CODES.OK],
   ]) await t.test(line, async () => {
@@ -402,6 +403,9 @@ test('close --done: each deferred obligation has a target, trigger and checker',
     { target: acTarget, trigger: event, checker: 'The release operator', directSuccess: true, ok: true },
     { target: `${acTarget}\n${successTarget}`, trigger: event, checker: 'The release operator', ok: true },
     { target: successTarget, trigger: event, checker: 'The release operator', ok: false },
+    { target: `${acTarget}\nOne production refresh shows the source for one market.`, trigger: event, checker: 'The release operator', ok: false },
+    { target: `${acTarget}\n${successTarget}`, trigger: 'Later', checker: 'Unassigned', ok: false },
+    { target: `${acTarget}\n${successTarget}`, trigger: '2026-02-31', checker: 'The release operator', ok: false },
     { target: `${acTarget}\n${successTarget}`, trigger: '**TBD**', checker: 'The release operator', ok: false },
     { target: `${acTarget}\n${successTarget}`, trigger: event, checker: '', ok: false },
   ];

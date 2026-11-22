@@ -33,7 +33,8 @@ If the updater rejects a damaged cached release, the log names the failing file.
 `launchctl bootout "$track_work_label"`. If the current symlink is damaged, select the previous complete
 release named by the earlier update log. The cache directory name is the output of
 `git -C "$track_work_dir/upstream.git" rev-parse "<commit>:skills/track-work"`. Confirm that the selected tree
-contains `SKILL.md` and `scripts/issue.mjs`. Replace the shared symlink with a sibling temporary symlink and
+matches the tracked Git tree. Extract that tree with `git archive <tree>` into a private scratch directory
+and compare it with the cached directory using `diff -rq`. Replace the shared symlink with a sibling temporary symlink and
 `mv -fh`; Claude follows that same link. Confirm discovery in both clients.
 
 To retry the current release, move the damaged cache directory aside after the shared symlink points to a

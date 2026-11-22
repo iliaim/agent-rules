@@ -705,8 +705,10 @@ test('issue22 proof: adverse-sounding recovery/refusal and paired baseline obser
       [() => true, (a, o) => baseGh(a, o)],
     ]);
     deps.gh = gh;
-    assert.equal(await run(['close', '7', '--done', 'shipped', '--dry-run', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
-    assert.equal(/evidence wording reads as unfinished/.test(stdout.text()), !clean, stdout.text());
+    const explicitFailure = /(?:Required regression|required live check) failed/.test(line);
+    assert.equal(await run(['close', '7', '--done', 'shipped', '--dry-run', '--repo', REPO], deps),
+      explicitFailure ? EXIT_CODES.INCOMPLETE : EXIT_CODES.OK, stdout.text());
+    if (!explicitFailure) assert.equal(/evidence wording reads as unfinished/.test(stdout.text()), !clean, stdout.text());
     issue18NoWrites(gh);
   });
 });

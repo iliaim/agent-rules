@@ -125,8 +125,8 @@ resolves when its prerequisite occurs. The fallback date prompts a review of the
 Its "What to confirm" names the exact missing criterion or concrete success target, and "How to
 check" names an actionable check plus its concrete target (such as a command, URL, page, revision,
 deployment, log or metric), not only the words pass/fail/inconclusive.
-When both acceptance proof and a success observation remain, put the AC numbers and the distinct
-success target on separate lines in "What to confirm".
+Copy the parent's remaining success target into "What to confirm" so sampling and scope carry over.
+When acceptance proof also remains, list the AC numbers on a separate line.
 
 For material uncertainty, add a compact epistemic-status block (only non-empty lines):
 

@@ -29,6 +29,7 @@ const {
   ownerDecisionComment,
   CLOSE_BODY,
   reportDeps,
+  parentLinkedVerifyDeps,
   closedOnDay,
   closedPopulationRoute,
   LANE_ISSUES,
@@ -1398,7 +1399,13 @@ test('report: a deferred Verify may close later when its terminal result passes'
     body: '## What to confirm\nSuccess criteria for #7: odds page loads correctly\n\n## Check when\n2026-10-01\n\n## How to check\nOpen https://example.com/deployed and record pass, fail or inconclusive.\n',
     parent: { number: 7, html_url: `https://github.com/${REPO}/issues/7`, url: `https://api.github.com/repos/${REPO}/issues/7` },
   };
-  const childComment = { body: 'Done: pass: production check passed https://example.com/proof\nEvidence: canonical live check https://example.com/proof\nClosure key: 50a16cbb6a4359cc', created_at: '2026-09-30T12:00:00Z', html_url: `https://github.com/${REPO}/issues/99#issuecomment-3` };
+  const childClose = parentLinkedVerifyDeps();
+  const result = 'pass: production check passed https://example.com/proof';
+  assert.equal(await run(['close', '99', '--done', result, '--repo', REPO], childClose.deps), EXIT_CODES.OK, childClose.stdout.text());
+  const commentWrite = childClose.deps.gh.calls.find((args) => isCmd(args, 'issue', 'comment'));
+  const body = commentWrite[commentWrite.indexOf('--body') + 1];
+  assert.match(body, /Evidence: pass: production check passed/);
+  const childComment = { body, created_at: '2026-09-30T12:00:00Z', html_url: `https://github.com/${REPO}/issues/99#issuecomment-3` };
   let childTimeline = [];
   const { deps, stdout } = reportDeps({ closed: [parent] });
   deps.gh = routerGh([
@@ -1413,6 +1420,8 @@ test('report: a deferred Verify may close later when its terminal result passes'
     [(a) => isCmd(a, 'api') && a[1] === `https://api.github.com/repos/${REPO}/issues/99/timeline`, () => okJson(childTimeline)],
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99/comments`, () => okJson([childComment])],
   ]);
+  assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
+  childComment.body = body.replace(/^Evidence: .+$/m, 'Evidence: none recorded');
   assert.equal(await run(['report', '--repo', REPO], deps), EXIT_CODES.OK);
   childComment.html_url = 'https://github.com/other/widgets/issues/99#issuecomment-3';
   assert.equal(await run(['report', '--repo', REPO, '--json'], deps), EXIT_CODES.INCOMPLETE);

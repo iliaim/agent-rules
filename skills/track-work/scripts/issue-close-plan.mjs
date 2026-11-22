@@ -232,7 +232,7 @@ export function evaluateDoneClosePlan({ issue, number, repo, flags, closureKey, 
   }
 
   const evidenceUrls = verifiedComments.map((comment) => comment.html_url);
-  const evidenceLine = evidenceUrls.length ? evidenceUrls.join(', ') : 'none recorded';
+  const evidenceLine = evidenceUrls.length ? evidenceUrls.join(', ') : isVerifyIssue ? flags.done : 'none recorded';
   let closingBody = `Done: ${flags.done}\nEvidence: ${evidenceLine}\nClosure key: ${closureKey}`;
   for (const [ac, decision] of acceptanceDecisions.decisions) {
     closingBody += `\nDisposition: AC${ac} ${decision.disposition} — ${decision.decision}; Answer: ${acceptanceDecisions.answer}`;
@@ -240,7 +240,7 @@ export function evaluateDoneClosePlan({ issue, number, repo, flags, closureKey, 
   if (flags.success) closingBody += `\nSuccess check: ${flags.success}`;
   if (flags['deferred-to'] !== undefined) closingBody += `\nVerification deferred to #${flags['deferred-to']}`;
   const latestClosure = findLatestClosureComment(evidenceComments);
-  const existingClosure = latestClosure && closureCommentMatches(latestClosure, flags, closureKey, repo, number);
+  const existingClosure = latestClosure && closureCommentMatches(latestClosure, flags, closureKey, repo, number, isVerifyIssue);
   if (!existingClosure) writeCommands.push(['issue', 'comment', String(number), '--repo', repo, '--body', closingBody]);
   writeCommands.push(['issue', 'close', String(number), '--repo', repo, '--reason', 'completed']);
   return { status: 'ready', writeCommands };

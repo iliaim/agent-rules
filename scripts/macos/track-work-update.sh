@@ -31,13 +31,21 @@ release="$releases/$tree"
 
 validate_release() {
     local directory=$1
-    local file
+    local file differences
     for file in SKILL.md scripts/issue.mjs; do
         if [[ ! -f "$directory/$file" || -L "$directory/$file" || ! -s "$directory/$file" ]]; then
             printf 'Track Work rejected %s: %s is missing, empty or not a regular file. See the agent-rules Mac recovery instructions.\n' "$directory" "$file" >&2
             return 1
         fi
     done
+    # Reuse the Git tree as the manifest. The temporary index never touches a checkout.
+    GIT_INDEX_FILE="$staging/index" /usr/bin/git -C "$repository" read-tree "$tree" || return 1
+    differences=$(GIT_INDEX_FILE="$staging/index" /usr/bin/git -C "$repository" --work-tree="$directory" \
+        diff --name-status --no-renames --no-ext-diff --no-textconv "$tree" --) || return 1
+    if [[ -n "$differences" ]]; then
+        printf 'Track Work rejected %s: files differ from release tree %s.\n%s\n' "$directory" "$tree" "$differences" >&2
+        return 1
+    fi
 }
 
 staging=
@@ -53,15 +61,16 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+staging=$(/usr/bin/mktemp -d "$state/staging.XXXXXXXX")
 
 if [[ ! -d "$release" ]]; then
-    staging=$(/usr/bin/mktemp -d "$state/staging.XXXXXXXX")
     mkdir "$staging/skill"
     /usr/bin/git -C "$repository" archive "$tree" | /usr/bin/tar -xf - -C "$staging/skill"
     validate_release "$staging/skill"
     /bin/mv "$staging/skill" "$release"
+else
+    validate_release "$release"
 fi
-validate_release "$release"
 if [[ $(/usr/bin/readlink "$link") == "$release" ]]; then
     exit 0
 fi

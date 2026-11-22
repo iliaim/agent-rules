@@ -7,7 +7,7 @@ required: ["What to confirm", "Check when", "How to check"]
 ---
 
 ## What to confirm
-<the exact remaining ACs or concrete success target for #N. When both remain, put the success target on a separate line>
+<the remaining AC numbers or a copy of the parent success target for #N. When both remain, put the success target on a separate line>
 
 ## Check when
 <YYYY-MM-DD, or a recognisable event such as "the first production deploy after #N merges" — only a date gets flagged overdue>

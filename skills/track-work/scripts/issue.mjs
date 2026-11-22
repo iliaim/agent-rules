@@ -116,6 +116,7 @@ import {
   expectsAcceptanceCriteria,
   isEmptyOrPlaceholder,
   isUnspecifiedVerifyField,
+  isUnspecifiedVerifyTrigger,
   isVerifyTitle,
   verifyDueDate,
   parseAcceptanceCriteria,
@@ -723,7 +724,7 @@ function lintBody(kind, required, bodyText, flags) {
 
   // Missing and template-filled triggers already get the required-heading advisory.
   if (kind === 'verify' && !isEmptyOrPlaceholder(sections['Check when'])
-    && isUnspecifiedVerifyField(sections['Check when'])) {
+    && isUnspecifiedVerifyTrigger(sections['Check when'])) {
     gaps.push({
       what: "'Check when' has no concrete trigger",
       fix: 'name a date or an event the checker can recognise',
@@ -846,9 +847,10 @@ function deferredVerifyProblems(issue, repo, parentNumber, { missingACs, require
 
   const body = issue.body || '';
   const sections = parseSections(body);
-  for (const heading of ['What to confirm', 'Check when', 'How to check', ...(newTransfer ? ['Who checks'] : [])]) {
+  for (const heading of ['What to confirm', 'How to check', ...(newTransfer ? ['Who checks'] : [])]) {
     if (isUnspecifiedVerifyField(sections[heading])) problems.push(`'${heading}' is missing or still a placeholder`);
   }
+  if (isUnspecifiedVerifyTrigger(sections['Check when'])) problems.push("'Check when' needs a valid date or recognizable event");
   const target = deferredTargetText(sections['What to confirm']);
   const referencedACs = [...target.matchAll(/\bAC(\d+)\b/gi)].map((match) => match[1]);
   if (referencedACs.some((ac) => !requiredACs.includes(ac)) || hasUnsupportedResultModality(target)) {
@@ -2169,7 +2171,7 @@ function cmdClose(args, flags, deps) {
     if (!reopen.ok) return EXIT_CODES.INCOMPLETE;
     const currentEpochComments = evidenceAfterEpoch(parsedComments.value, reopen, Date.parse(issue.closed_at));
     const latestClosure = findLatestClosureComment(currentEpochComments);
-    if (latestClosure && closureCommentMatches(latestClosure, flags, closureKey, repo, n)) {
+    if (latestClosure && closureCommentMatches(latestClosure, flags, closureKey, repo, n, isVerifyTitle(issue.title))) {
       let missingACs = [];
       let requiredACs = new Set();
       let successText = null;

@@ -37,11 +37,17 @@ export function isVerifyTitle(title) {
 
 export function isUnspecifiedVerifyField(content) {
   return isEmptyOrPlaceholder(content)
-    || /^(?:[-*+]\s+)?[*_`]*(?:TBD|TODO)[.!]?[*_`]*[.!]?$/i.test(content.trim());
+    || /^(?:[-*+]\s+)?[*_`]*(?:TBD|TODO|later|unassigned|unknown|pending)[.!]?[*_`]*[.!]?$/i.test(content.trim());
+}
+
+const LEADING_DATE = /^(\d{4}-\d{2}-\d{2})(?=$|[\s,.;:]|T\d)/;
+
+export function isUnspecifiedVerifyTrigger(content) {
+  return isUnspecifiedVerifyField(content) || (LEADING_DATE.test(content) && !verifyDueDate(content));
 }
 
 export function verifyDueDate(checkWhen) {
-  const date = checkWhen?.match(/^(\d{4}-\d{2}-\d{2})(?=$|[\s,.;:]|T\d)/)?.[1];
+  const date = checkWhen?.match(LEADING_DATE)?.[1];
   if (!date) return null;
   const parsed = new Date(date);
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date ? date : null;

@@ -70,7 +70,8 @@ a status-zero API response alone is not proof.
   observation to a valid open `Verify:` child in the same repository. The child must identify this
   parent canonically and name the exact obligation, target/version, recognizable check trigger,
   checker, observation window, actionable check and pass/fail/inconclusive rule. Cover each outstanding
-  AC and any outstanding success observation. Put the success target on its own line in "What to confirm".
+  AC and any outstanding success observation. Copy the success target from the parent into "What to confirm",
+  separately from the AC numbers.
   An observed success can be recorded with `--success` while missing AC proof is transferred. Transfer later verification;
   do not hide unfinished implementation in a Verify task or mark the deferred criterion as passed.
   Create the child with `new verify ... --parent N --body-file <file>` before using its returned number.
