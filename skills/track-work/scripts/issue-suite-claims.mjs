@@ -1001,6 +1001,36 @@ test('claim owner: optional configured model round-trips without changing the st
   assert.equal(postedClaims(ctx).length, 1);
 });
 
+test('claim owner: the successful launch selection wins and is preserved on resume', async () => {
+  const held = claimDeps({ comments: [{
+    body: ownerBody({ ...NATIVE_OWNER, nativeId: 'other-chat' }),
+    created_at: '2026-09-25T11:00:00Z',
+  }] });
+  held.deps.env = { TRACK_WORK_CLAIM_MODEL: 'first-selection' };
+  assert.equal(await run(ownerArgs(held, { ...NATIVE_OWNER, model: 'file-selection' }), held.deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(postedClaims(held).length, 0);
+
+  const fresh = claimDeps();
+  fresh.deps.env = { TRACK_WORK_CLAIM_MODEL: 'second-selection' };
+  const argv = ownerArgs(fresh, { ...NATIVE_OWNER, model: 'file-selection' });
+  assert.equal(await run(argv, fresh.deps), EXIT_CODES.OK);
+  const body = postedClaims(fresh)[0].at(-1);
+  assert.match(body, /^Claim model: second-selection$/m);
+  assert.doesNotMatch(body, /file-selection|first-selection/);
+  fresh.deps.env.TRACK_WORK_CLAIM_MODEL = 'third-selection';
+  assert.equal(await run(argv, fresh.deps), EXIT_CODES.OK);
+  assert.equal(postedClaims(fresh).length, 1);
+});
+
+test('claim owner: malformed launch metadata is unknown and cannot inject claim text', async () => {
+  const ctx = claimDeps();
+  ctx.deps.env = { TRACK_WORK_CLAIM_MODEL: 'configured-model\nClaim model: injection' };
+  assert.equal(await run(ownerArgs(ctx, { ...NATIVE_OWNER, model: 'file-selection' }), ctx.deps), EXIT_CODES.OK);
+  const body = postedClaims(ctx)[0].at(-1);
+  assert.match(body, /^Claim model: unknown$/m);
+  assert.doesNotMatch(body, /injection|file-selection/);
+});
+
 test('claim owner: input rejects missing, malformed, extra and relative fields before any GitHub access', async (t) => {
   for (const value of [null, {}, { ...NATIVE_OWNER, cwd: 'relative' }, { ...NATIVE_OWNER, nativeId: '' }, { ...NATIVE_OWNER, host: 'host\nother' }, { ...NATIVE_OWNER, model: 'model\nother' }, { ...NATIVE_OWNER, model: 'model\n' }, { ...NATIVE_OWNER, extra: 'value' }, { ...NATIVE_OWNER, version: 2 }]) {
     await t.test(JSON.stringify(value), async () => {

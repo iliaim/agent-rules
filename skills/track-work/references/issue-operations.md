@@ -35,7 +35,10 @@
   comment records the exact fields with `version: 1` on one `Claim owner:` line, which can be reused as
   an owner file. A supplied model is a claim-time label from a known source, or `unknown`. It is
   written on a separate `Claim model:` line and returned in `active.owner.model`; it never changes
-  which session holds the claim. The same tuple resumes without another comment; a different tuple cannot reuse a fresh
+  which session holds the claim. A launcher can set `TRACK_WORK_CLAIM_MODEL` to the current
+  selection or `unknown`. That value supersedes file metadata on a fresh owner-backed claim, and
+  an invalid value records `unknown`. Repeating an owned claim preserves its existing model.
+  The same tuple resumes without another comment; a different tuple cannot reuse a fresh
   claim by matching its display name, and `eligible` gives the same answer when given the same file.
   An owner-less (legacy) claim is not adopted by an owner-file claimant: it needs the claimant's own
   matching handoff or an evidence handoff. A malformed or duplicate `Claim owner:` record is never anyone's
