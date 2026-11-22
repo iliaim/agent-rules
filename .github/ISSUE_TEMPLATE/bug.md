@@ -17,7 +17,7 @@ required: ["What is wrong", "Expected", "Impact", "Acceptance criteria", "Verifi
 
 ## Evidence
 Checked by me: <time (UTC), exact page/command, and what I saw — or "Not reproduced by me">
-<material environment/version, inputs and ordered reproduction steps when known; observed frequency if intermittent; links to retained page/log/run/screenshot evidence. Mark unavailable details unverified; omit irrelevant fields>
+<material environment/version, inputs and ordered reproduction steps when known; observed frequency if intermittent; a known file, route or fixture to start from; links to retained evidence. Mark unavailable details unverified; omit irrelevant fields>
 
 ## Epistemic status (only if applicable)
 Verified: <fact, source and observation time>
@@ -26,7 +26,7 @@ Open: <question or blocker and resolution trigger>
 Evidence limits: <what the current evidence cannot establish>
 
 ## Root cause
-<supported cause and source; "unknown yet" is fine when filing. Expand trigger/enabling condition/systemic gap only when useful>
+<supported cause and source, if known>
 
 ## Working (omit facts already in the claim or linked work record)
 Executor: <exposed provider/session/host fields missing from the claim; name an accountable owner only if different>

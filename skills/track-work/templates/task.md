@@ -14,8 +14,7 @@ Executor: <provider, exact session and host when available; never invent an iden
 Approach / next action: <one short line; update at meaningful milestones, no approval or clock wait>
 
 ## Context
-Files: <paths or folder it touches>
-<relevant requirements, decision records, runbooks and earlier PR links. Native --parent and --blocked-by hold hierarchy/dependencies; cite a parent here only as a substantive requirements source>
+<relevant facts and source links, plus the known file, route, fixture or owning record to start from>
 
 ## Steps
 - [ ] 1. <optional when obvious; required when order matters; tick each step when it lands>
@@ -25,7 +24,7 @@ Files: <paths or folder it touches>
 - [ ] AC2: <additional applicable risk criterion; remove this example if none applies and record excluded cases with a reason under Out of scope>
 
 ## Verification
-<exact command(s), URL or named manual check; report expected/observed result and revision/environment when material. Name it; "the relevant test" is not a check>
+<name the command, URL or manual check and expected result. If unknown, name the discovery step>
 
 ## Epistemic status (only if applicable)
 Assumed: <assumption, owner and consequence if false>

@@ -40,9 +40,29 @@ retain them. Replace every retained placeholder; completion-time fields may be e
 filing. A required narrative field may say "n/a" with a reason, but numbered acceptance criteria must
 contain real obligations: remove unused example criteria before filing and put inapplicable risk
 cases with their reasons under Out of scope. Never add a numbered "n/a" criterion.
-Mark anything you have not verified as
-"(unverified)". When you are only writing commands down (not running the helper), start each body
-from the repository's existing issue template, or `templates/<kind>.md` in this skill when no override exists, so no required section is lost.
+Use the active repository template, or `templates/<kind>.md` if there is no override, including when
+drafting offline.
+
+Before filing, read the title and body as someone who has never seen the conversation. Can they
+tell what should change and why, where to begin, and how to recognize completion? Give the nearest
+known start point (file, route, fixture, run or owning record), any constraint that changes the
+work, and a named check with the expected result. If the start point or check is unknown, state the
+gap and how to find it. Distinguish reported, observed and assumed facts. Summarize a relevant
+decision and link its source when available.
+Remove empty sections, repeated history and details that do not affect execution or verification.
+
+A small task draft can be this short:
+
+```markdown
+## Objective
+Point the README setup link to /guide/setup so new contributors reach the current guide.
+
+## Acceptance criteria
+- [ ] AC1: The setup link in README.md opens /guide/setup.
+
+## Verification
+Run `node scripts/check-links.mjs README.md`. Expect zero broken links. Pending.
+```
 
 **For a bug, check the report first when access and the task's network permissions allow it.** Find the exact page,
 command or record the reporter means (match their literal wording, not the closest-looking page), check
