@@ -108,6 +108,9 @@ test('close --done: an explicit failed check does not count, while a passing can
     ['The regression failed with stale #analysts on the unchanged source and passed on the fix only when the auth check was disabled.', EXIT_CODES.INCOMPLETE],
     ['The regression failed with stale #analysts on the unchanged source and passed on the fix, but only when the auth check was disabled.', EXIT_CODES.INCOMPLETE],
     ['The regression failed with stale #analysts on the unchanged source and passed on the fix, but a production smoke test failed with HTTP 503.', EXIT_CODES.INCOMPLETE],
+    ['The regression failed with stale #analysts on the unchanged source and passed on the fix. The production smoke test failed on the candidate.', EXIT_CODES.INCOMPLETE],
+    ['The regression failed with stale #analysts on the unchanged source and passed on the fix. The production smoke test failed in production.', EXIT_CODES.INCOMPLETE],
+    ['The regression failed with stale #analysts on the unchanged source and passed on the fix; only when the auth check was disabled.', EXIT_CODES.INCOMPLETE],
     ['checked retry behavior when the previous smoke check failed', EXIT_CODES.OK],
   ]) await t.test(line, async () => {
     const { deps, stdout } = closeDeps({

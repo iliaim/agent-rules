@@ -3141,9 +3141,11 @@ function cmdReport(args, flags, deps) {
 
     // Close uses the winning criterion lines. Audit those lines and the terminal closure,
     // so an old candidate mentioned in a superseded criterion cannot become current proof.
-    const latestClosure = findLatestClosureComment(evidenceComments);
-    const closureReferences = latestClosure && parseDoneClosure(latestClosure, issue.number, repo, isVerifyIssue).ok
-      ? [latestClosure.body]
+    const completedClosure = findLatestClosureComment(evidenceComments.filter(
+      (comment) => parseDoneClosure(comment, issue.number, repo, isVerifyIssue).ok,
+    ));
+    const closureReferences = completedClosure
+      ? [completedClosure.body]
       : evidenceComments.filter((comment) => /^(?:Done:|Success check:)/im.test(comment.body)).map((comment) => comment.body);
     const prEvidence = [...verifiedLines, ...closureReferences].join('\n');
     for (const ref of pullRequestReferences(prEvidence, repo)) {
