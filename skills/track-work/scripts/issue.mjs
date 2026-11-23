@@ -95,6 +95,7 @@ import {
   extractVerifiedEvidence,
   hasSuccessEvidence,
   findLatestClosureComment,
+  parseDoneClosure,
   verifyClosureEvidence,
 } from './closure-evidence.mjs';
 import { currentClaimComments as filterCurrentClaimComments, latestReopenEpoch } from './issue-history.mjs';
@@ -3080,7 +3081,7 @@ function cmdReport(args, flags, deps) {
     const firstClaim = commentsParsed.value.filter((c) => (c.body || '').startsWith('Log · claimed')).map((c) => Date.parse(c.created_at)).filter(Number.isFinite).sort((a, b) => a - b)[0];
     flowRows.push({ claimedAtMs: firstClaim ?? null, closedAtMs: Date.parse(issue.closed_at), reopens: reopen.count || 0 });
     const evidenceComments = evidenceAfterEpoch(commentsParsed.value, reopen, Date.parse(issue.closed_at));
-    const { verifiedACs, verifiedComments } = extractVerifiedEvidence(evidenceComments);
+    const { verifiedACs, verifiedLines } = extractVerifiedEvidence(evidenceComments);
     if (isVerifyIssue) {
       const verifyEvidence = verifyClosureEvidence(evidenceComments, issue.number, repo, callGh);
       if (verifyEvidence.status === 'incomplete') {
@@ -3138,35 +3139,41 @@ function cmdReport(args, flags, deps) {
     if (issueGap && !deferredTransferValid) acGaps.push(issueGap);
     closedExamined++;
 
-    const prEvidenceComments = evidenceComments.filter((comment) => /(?:Log · verified|Success check:|^Done:)/im.test(comment.body));
-    for (const c of prEvidenceComments) {
-      for (const ref of pullRequestReferences(c.body, repo)) {
-        if (ref.host !== 'github.com') {
-          badEvidence.push({ issue: issue.number, pr: `${ref.host}/${ref.repo}#${ref.number}`, reason: 'references an unsupported PR host' });
-          continue;
-        }
-        if (ref.repo !== repo.toLowerCase()) {
-          badEvidence.push({ issue: issue.number, pr: `${ref.repo}#${ref.number}`, reason: 'references a different repository' });
-          continue;
-        }
-        const prNum = ref.number;
-        const prResult = callGh(['api', `repos/${repo}/pulls/${prNum}`]);
-        if (!processSucceeded(prResult)) {
-          truncated.add('evidence check');
-          truncated.add('closed-as-done review');
-          continue;
-        }
-        const prParsed = readPullRequestFor(repo, prNum, prResult, `PR #${prNum}`);
-        if (!prParsed.ok) {
-          truncated.add('evidence check');
-          truncated.add('closed-as-done review');
-          continue;
-        }
-        const pr = prParsed.value;
-        const mentionsIssue = positivelyReferencesIssue(pr.title || '', pr.body || '', issue.number, repo);
-        if (!pr.merged_at || !mentionsIssue) {
-          badEvidence.push({ issue: issue.number, pr: prNum, reason: !pr.merged_at ? 'not merged' : `does not reference #${issue.number}` });
-        }
+    // Close uses the winning criterion lines. Audit those lines and the terminal closure,
+    // so an old candidate mentioned in a superseded criterion cannot become current proof.
+    const completedClosure = findLatestClosureComment(evidenceComments.filter(
+      (comment) => parseDoneClosure(comment, issue.number, repo, isVerifyIssue).ok,
+    ));
+    const closureReferences = completedClosure
+      ? [completedClosure.body]
+      : evidenceComments.filter((comment) => /^(?:Done:|Success check:)/im.test(comment.body)).map((comment) => comment.body);
+    const prEvidence = [...verifiedLines, ...closureReferences].join('\n');
+    for (const ref of pullRequestReferences(prEvidence, repo)) {
+      if (ref.host !== 'github.com') {
+        badEvidence.push({ issue: issue.number, pr: `${ref.host}/${ref.repo}#${ref.number}`, reason: 'references an unsupported PR host' });
+        continue;
+      }
+      if (ref.repo !== repo.toLowerCase()) {
+        badEvidence.push({ issue: issue.number, pr: `${ref.repo}#${ref.number}`, reason: 'references a different repository' });
+        continue;
+      }
+      const prNum = ref.number;
+      const prResult = callGh(['api', `repos/${repo}/pulls/${prNum}`]);
+      if (!processSucceeded(prResult)) {
+        truncated.add('evidence check');
+        truncated.add('closed-as-done review');
+        continue;
+      }
+      const prParsed = readPullRequestFor(repo, prNum, prResult, `PR #${prNum}`);
+      if (!prParsed.ok) {
+        truncated.add('evidence check');
+        truncated.add('closed-as-done review');
+        continue;
+      }
+      const pr = prParsed.value;
+      const mentionsIssue = positivelyReferencesIssue(pr.title || '', pr.body || '', issue.number, repo);
+      if (!pr.merged_at || !mentionsIssue) {
+        badEvidence.push({ issue: issue.number, pr: prNum, reason: !pr.merged_at ? 'not merged' : `does not reference #${issue.number}` });
       }
     }
   }

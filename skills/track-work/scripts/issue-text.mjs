@@ -89,9 +89,12 @@ export function hasEvidenceContext(line) {
 
 export function explicitlyFailedCheck(line) {
   const observation = withoutEvidenceUrls(line).replace(/^.*?AC\d+\s*✔\s*/i, '').trim();
-  // Keep explicit failures by check. A pass only resolves that check or one explicit candidate retry.
+  // Accept only an unqualified result for the same regression, optionally followed by its passing test count.
+  const pairedRegression = /^(?:the\s+)?regression(?:\s+(?:test|fixture))?\s+failed\s+with\s+(?:(?!\b(?:and|but)\b)[^.;\r\n])+?\s+on\s+(?:the\s+)?(?:baseline|unchanged source)\s+and\s+passed\s+on\s+(?:the\s+)?(?:fix|candidate)(?:\.\s+All\s+\d+\s+(?:[\w-]+\s+)*tests passed)?\.?$/i;
+  if (pairedRegression.test(observation)) return false;
   const clauses = observation.split(/[.;]\s+|,?\s+(?:and|but)\s+/i);
-  const result = /^(?:the\s+)?(candidate|(?:(?:required|candidate|current|production|live|smoke|regression)\s+)*(?:regression|checks?|tests?|probes?|assertions?|verification))\s+(?:has\s+|have\s+)?(passed|failed)\b(?=\s*(?:[.!]?$|[:(<\[])|\s+(?:after|with|because|due to)\b)/i;
+  // Keep explicit failures by check. A pass only resolves that check or one explicit candidate retry.
+  const result = /^(?:(?:the|a|an)\s+)?(candidate|(?:(?:required|candidate|current|production|live|smoke|regression)\s+)*(?:regression|checks?|tests?|probes?|assertions?|verification))\s+(?:has\s+|have\s+)?(passed|failed)\b(?=\s*(?:[.!]?$|[:(<\[])|\s+(?:after|with|because|due to)\b)/i;
   const failedChecks = new Set();
   for (const clause of clauses) {
     const match = result.exec(clause.trim());
