@@ -93,12 +93,15 @@ export function explicitlyFailedCheck(line) {
   const clauses = observation.split(/[.;]\s+|,?\s+(?:and|but)\s+/i);
   const result = /^(?:the\s+)?(candidate|(?:(?:required|candidate|current|production|live|smoke|regression)\s+)*(?:regression|checks?|tests?|probes?|assertions?|verification))\s+(?:has\s+|have\s+)?(passed|failed)\b(?=\s*(?:[.!]?$|[:(<\[])|\s+(?:after|with|because|due to)\b)/i;
   const failedChecks = new Set();
-  for (const clause of clauses) {
+  for (const [index, clause] of clauses.entries()) {
     const match = result.exec(clause.trim());
     if (!match) continue;
     const check = match[1].toLowerCase().replace(/\s+/g, ' ');
     if (match[2].toLowerCase() === 'failed') {
-      failedChecks.add(check);
+      const baselineFailure = /^regression(?: test| fixture)?$/.test(check)
+        && /\bon (?:the )?(?:baseline|unchanged source)$/i.test(clause.trim())
+        && /^passed on (?:the )?(?:fix|candidate)[.!]?$/i.test(clauses[index + 1]?.trim() ?? '');
+      if (!baselineFailure) failedChecks.add(check);
     } else if (!failedChecks.delete(check) && check === 'candidate' && failedChecks.size === 1
       && /^\s+after\s+retry\b/i.test(clause.trim().slice(match[0].length))) {
       failedChecks.clear();
