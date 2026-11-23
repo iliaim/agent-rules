@@ -20,8 +20,8 @@ Search words: <keywords and synonyms a later reader would search for, comma-sepa
 - A — <complete outcome> · benefits · drawbacks · impact
 - B — <complete outcome> · benefits · drawbacks · impact
 
-<Add the recommendation or deciding criterion according to ask-smart-questions; that skill owns
-the user-facing question and recommendation contract.>
+<Follow ask-smart-questions for the recommendation or deciding criterion. For a recommendation,
+write `Recommendation: <option and outcome>` on its own line.>
 
 ## Conflicts and authority
 <conflicting requirements or sources, the authority/precedence used, and the requirement explicitly displaced — or "none">
