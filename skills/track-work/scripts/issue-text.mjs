@@ -89,19 +89,18 @@ export function hasEvidenceContext(line) {
 
 export function explicitlyFailedCheck(line) {
   const observation = withoutEvidenceUrls(line).replace(/^.*?AC\d+\s*✔\s*/i, '').trim();
+  // A complete, unqualified regression sentence can describe both the old failure and the fix.
+  const pairedRegression = /(^|[.;]\s+)(?:the\s+)?regression(?:\s+(?:test|fixture))?\s+failed\s+with\s+(?:(?!\b(?:and|but)\b)[^.;\r\n])+?\s+on\s+(?:the\s+)?(?:baseline|unchanged source)\s+and\s+passed\s+on\s+(?:the\s+)?(?:fix|candidate)(?=\s*(?:[.;](?:\s|$)|$))/gi;
+  const clauses = observation.replace(pairedRegression, '$1').split(/[.;]\s+|,?\s+(?:and|but)\s+/i);
   // Keep explicit failures by check. A pass only resolves that check or one explicit candidate retry.
-  const clauses = observation.split(/[.;]\s+|,?\s+(?:and|but)\s+/i);
-  const result = /^(?:the\s+)?(candidate|(?:(?:required|candidate|current|production|live|smoke|regression)\s+)*(?:regression|checks?|tests?|probes?|assertions?|verification))\s+(?:has\s+|have\s+)?(passed|failed)\b(?=\s*(?:[.!]?$|[:(<\[])|\s+(?:after|with|because|due to)\b)/i;
+  const result = /^(?:(?:the|a|an)\s+)?(candidate|(?:(?:required|candidate|current|production|live|smoke|regression)\s+)*(?:regression|checks?|tests?|probes?|assertions?|verification))\s+(?:has\s+|have\s+)?(passed|failed)\b(?=\s*(?:[.!]?$|[:(<\[])|\s+(?:after|with|because|due to)\b)/i;
   const failedChecks = new Set();
-  for (const [index, clause] of clauses.entries()) {
+  for (const clause of clauses) {
     const match = result.exec(clause.trim());
     if (!match) continue;
     const check = match[1].toLowerCase().replace(/\s+/g, ' ');
     if (match[2].toLowerCase() === 'failed') {
-      const baselineFailure = /^regression(?: test| fixture)?$/.test(check)
-        && /\bon (?:the )?(?:baseline|unchanged source)$/i.test(clause.trim())
-        && /^passed on (?:the )?(?:fix|candidate)[.!]?$/i.test(clauses[index + 1]?.trim() ?? '');
-      if (!baselineFailure) failedChecks.add(check);
+      failedChecks.add(check);
     } else if (!failedChecks.delete(check) && check === 'candidate' && failedChecks.size === 1
       && /^\s+after\s+retry\b/i.test(clause.trim().slice(match[0].length))) {
       failedChecks.clear();

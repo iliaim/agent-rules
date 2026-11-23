@@ -706,6 +706,27 @@ test('report checks selected proof lines instead of superseded candidate PRs', a
   assert.deepEqual(report.evidenceThatDoesNotBelong, [{ issue: 7, pr: '712', reason: 'not merged' }]);
 });
 
+test('report keeps structured closure PR evidence after an informal Done comment', async () => {
+  const done = `passed the contract https://github.com/${REPO}/pull/711`;
+  const key = createHash('sha256').update(`${REPO}\0${7}\0done:${done}\0success:\0deferred:`).digest('hex').slice(0, 16);
+  const comments = [
+    { body: 'Log · verified: AC1 ✔ observed behavior passed https://x/proof', created_at: '2026-09-23T11:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` },
+    { body: `Done: ${done}\nEvidence: https://x/proof\nClosure key: ${key}`, created_at: '2026-09-23T12:00:00Z' },
+    { body: 'Done: updated the title for the report.', created_at: '2026-09-23T13:00:00Z' },
+  ];
+  const body = '## Acceptance criteria\n- [ ] AC1: verified behavior';
+  const { deps, stdout } = reportDeps({ closed: [{ number: 7, title: 'Delivered fix', labels: [{ name: 'type:bug' }], body }] });
+  const baseGh = deps.gh;
+  deps.gh = routerGh([
+    [(a) => a[1] === `repos/${REPO}/pulls/711`, okPrJson(711, { title: 'Deliver #7', body: 'Refs #7', merged_at: null })],
+    [(a) => a[1].endsWith('/comments'), okJson(comments)],
+    [() => true, (a, o) => baseGh(a, o)],
+  ]);
+  const code = await run(['report', '--repo', REPO, '--json'], deps);
+  assert.equal(code, EXIT_CODES.INCOMPLETE, stdout.text());
+  assert.deepEqual(JSON.parse(stdout.text()).evidenceThatDoesNotBelong, [{ issue: 7, pr: '711', reason: 'not merged' }]);
+});
+
 test('issue22 proof: adverse-sounding recovery/refusal and paired baseline observations warn but still close', async (t) => {
   const cases = [
     ...[ISSUE22_ORIGINAL, ISSUE22_RECOVERY].flatMap((body) => body.split('\n').map((line) => line.replace(/^Log · verified: /, '').replace(/AC\d+ ✔/, 'AC1 ✔').replaceAll('iliaim/fightcardai', REPO)).flatMap((line) => [[line, true], [`${line}; required acceptance proof missing.`, false]])),

@@ -95,6 +95,7 @@ import {
   extractVerifiedEvidence,
   hasSuccessEvidence,
   findLatestClosureComment,
+  parseDoneClosure,
   verifyClosureEvidence,
 } from './closure-evidence.mjs';
 import { currentClaimComments as filterCurrentClaimComments, latestReopenEpoch } from './issue-history.mjs';
@@ -3141,7 +3142,10 @@ function cmdReport(args, flags, deps) {
     // Close uses the winning criterion lines. Audit those lines and the terminal closure,
     // so an old candidate mentioned in a superseded criterion cannot become current proof.
     const latestClosure = findLatestClosureComment(evidenceComments);
-    const prEvidence = [...verifiedLines, latestClosure?.body ?? ''].join('\n');
+    const closureReferences = latestClosure && parseDoneClosure(latestClosure, issue.number, repo, isVerifyIssue).ok
+      ? [latestClosure.body]
+      : evidenceComments.filter((comment) => /^(?:Done:|Success check:)/im.test(comment.body)).map((comment) => comment.body);
+    const prEvidence = [...verifiedLines, ...closureReferences].join('\n');
     for (const ref of pullRequestReferences(prEvidence, repo)) {
       if (ref.host !== 'github.com') {
         badEvidence.push({ issue: issue.number, pr: `${ref.host}/${ref.repo}#${ref.number}`, reason: 'references an unsupported PR host' });
