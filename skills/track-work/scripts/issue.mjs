@@ -2424,7 +2424,10 @@ function cmdAnswer(args, flags, deps) {
     if (!flags.source) print(deps.stdout, `The answer is posted at ${answerUrl} but the Answer line was not saved; do not retry. Edit the Answer line by hand, then run close.`);
     return flags.source ? edited.code : EXIT_CODES.MUTATION_RECONCILE_REQUIRED;
   }
-  return cmdClose([String(n)], { repo, done: `Owner answered: ${readAs} ${answerUrl}` }, deps);
+  // Keep the full interpretation in the canonical Answer line. Closure uses only the verified
+  // same-issue answer pointer, so scoped references inside that interpretation are not parsed as
+  // ordinary delivery evidence by close --done.
+  return cmdClose([String(n)], { repo, done: `Owner answered: ${answerUrl}` }, deps);
 }
 
 function cmdLink(args, flags, deps) {
