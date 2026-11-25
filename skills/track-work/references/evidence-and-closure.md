@@ -86,6 +86,13 @@ a status-zero API response alone is not proof.
   `answer N --said "<owner words>" --read-as "<what it decides>"` (or `--source <owner comment link>`) records
   the answer, fills `Answer:`, removes `needs:owner` and closes in one step. An epic
   closes when its success criteria are met or explicitly dropped.
+- If an answer comment was posted but a later edit or close step only partly completed, read the issue
+  and verify its canonical `Answer:` pointer first. Resume with `answer N --source <that exact
+  same-issue owner comment URL> --read-as "<the full interpretation already recorded>"`. This reuses
+  the verified comment without posting another owner quote. Keep the full interpretation in `Answer:`;
+  the answer command closes using that verified pointer, so contextual references in the interpretation
+  are not treated as ordinary PR delivery evidence. If the owner has genuinely changed the answer,
+  record the changed interpretation explicitly; do not silently substitute it during recovery.
 - A line that explicitly reports a failed check cannot establish a pass. Record the gap with `partly`
   or `✘`, or link a passing observation. State failed-baseline and passing-candidate results together
   when both matter. Other ambiguous evidence wording remains advisory, and a missing link remains a gap.

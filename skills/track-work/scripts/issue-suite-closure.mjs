@@ -1483,6 +1483,27 @@ test('answer: records the owner words, fills Answer, drops needs:owner and close
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 1);
 });
 
+test('answer: scoped unrelated PR stays in Answer and saved-pointer recovery closes without reposting', async () => {
+  const readAs = 'The authorization covers the scoped deliverable in merged PR #12217 (https://github.com/other/project/pull/12217).';
+  const { deps } = answerDeps({ closeResults: [{ status: 1, stdout: '', stderr: 'simulated close failure' }] });
+  const first = await run(['answer', '7', '--said', 'Proceed with the scoped work.', '--read-as', readAs, '--repo', REPO], deps);
+  assert.equal(first, EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+  const answerUrl = `https://github.com/${REPO}/issues/7#issuecomment-500`;
+  let issue = JSON.parse(deps.gh(['api', `repos/${REPO}/issues/7`]).stdout);
+  assert.ok(issue.body.includes(`Answer: ${answerUrl} — ${readAs}`));
+
+  const recovered = await run(['answer', '7', '--source', answerUrl, '--read-as', readAs, '--repo', REPO], deps);
+  assert.equal(recovered, EXIT_CODES.OK);
+  issue = JSON.parse(deps.gh(['api', `repos/${REPO}/issues/7`]).stdout);
+  assert.equal(issue.state, 'closed');
+  assert.ok(issue.body.includes(`Answer: ${answerUrl} — ${readAs}`));
+  const ownerComments = deps.gh.calls.filter((a) => isCmd(a, 'issue', 'comment') && a[a.indexOf('--body') + 1].startsWith('Owner answer, said in '));
+  assert.equal(ownerComments.length, 1);
+  assert.match(ownerComments[0][ownerComments[0].indexOf('--body') + 1], /> Proceed with the scoped work\./);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 2);
+  assert.equal(deps.gh.calls.filter((a) => a[0] === 'api' && /\/pulls\//.test(a[1])).length, 0);
+});
+
 test('answer: refuses an issue that is not an open Decide issue, with no writes', async () => {
   for (const options of [{ title: 'Bug: not a decision' }, { state: 'closed' }]) {
     const { deps } = answerDeps(options);

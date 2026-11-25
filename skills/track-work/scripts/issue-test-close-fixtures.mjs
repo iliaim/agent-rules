@@ -104,10 +104,10 @@ const WRITE_CALL = (a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'clo
 
 // report
 
-function answerDeps({ title = 'Decide: choose a path', body = '## Decision\nPick one.\n\nAnswer: <filled when decided>\n', state = 'open' } = {}) {
+function answerDeps({ title = 'Decide: choose a path', body = '## Decision\nPick one.\n\nAnswer: <filled when decided>\n', state = 'open', closeResults = [] } = {}) {
   const issueUrl = `https://github.com/${REPO}/issues/7`;
-  const current = { body, comments: [] };
-  const issue = () => okJson({ number: 7, state, title, labels: [{ name: 'needs:owner' }], body: current.body, html_url: issueUrl, url: `https://api.github.com/repos/${REPO}/issues/7`, events_url: `https://api.github.com/repos/${REPO}/issues/7/events`, timeline_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` });
+  const current = { body, comments: [], state };
+  const issue = () => okJson({ number: 7, state: current.state, title, labels: [{ name: 'needs:owner' }], body: current.body, html_url: issueUrl, url: `https://api.github.com/repos/${REPO}/issues/7`, events_url: `https://api.github.com/repos/${REPO}/issues/7/events`, timeline_url: `https://api.github.com/repos/${REPO}/issues/7/timeline` });
   return makeDeps({
     gh: routerGh([
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, () => issue()],
@@ -122,7 +122,11 @@ function answerDeps({ title = 'Decide: choose a path', body = '## Decision\nPick
         current.body = fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8');
         return { status: 0, stdout: '', stderr: '' };
       }],
-      [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
+      [(a) => isCmd(a, 'issue', 'close'), () => {
+        const result = closeResults.shift() || { status: 0, stdout: '', stderr: '' };
+        if (result.status === 0) current.state = 'closed';
+        return result;
+      }],
       zeroBacklog,
     ]),
   });
