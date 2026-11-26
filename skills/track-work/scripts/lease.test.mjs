@@ -13,6 +13,16 @@ test('lease age evaluator uses exact millisecond boundaries and fractional stale
   assert.equal(evaluateLeaseAge({ lastActivityAt: 'invalid', nowMs: lastActivityAt, staleDays: 1 }).valid, false);
 });
 
+test('routine claim metadata keeps missing and invalid claim times explicitly unknown', async () => {
+  const { routineClaimMetadata } = await import('./lease.mjs');
+  const base = { token: 'synthetic-token', identity: 'worker', fields: { host: 'mini', private: 'omit' } };
+  for (const earliest of [{}, { created_at: 'not-a-time' }]) {
+    assert.deepEqual(routineClaimMetadata({ ...base, earliest }), {
+      identity: 'worker', fields: { host: 'mini' }, claimedAt: null, claimedAtStatus: 'unknown',
+    });
+  }
+});
+
 test('a matching handoff releases the lease regardless of a comment re-check date', () => {
   const token = '11111111-1111-4111-8111-111111111111';
   const identity = 'feature-x · widgets';
