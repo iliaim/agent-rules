@@ -163,6 +163,79 @@ test('lease is a read-only current identity and token lookup', async () => {
   assert.equal(writes, 0);
 });
 
+test('lease --metadata keeps routine reads private and derives claim time from the winning current-period claim', async () => {
+  const token = 'synthetic-private-token';
+  const claimedAt = '2026-09-25T11:00:00Z';
+  const { deps, stdout } = claimDeps({ comments: [
+    { id: 1, body: `Log · claimed: current-worker · widgets\nClaim token: ${token}\nClaim owner: {"version":1,"provider":"codex","nativeId":"synthetic-native","host":"private-host","cwd":"/private/path","projectId":"synthetic-private-field"}\nClaim provider: codex\nClaim host: mini\nClaim session: synthetic-session\nClaim orchestrator: lead`, created_at: claimedAt },
+    { id: 2, body: `Log · verified: AC ✔ synthetic pass\nClaim token: ${token}\nClaim identity: current-worker · widgets`, created_at: '2026-09-25T11:30:00Z' },
+  ] });
+
+  // This is the old-red proof: the unchanged full owner handoff read includes its private token/data.
+  assert.equal(await run(['lease', '5', '--json', '--repo', REPO], deps), EXIT_CODES.OK);
+  const fullHandoff = stdout.text();
+  assert.match(fullHandoff, new RegExp(token));
+  assert.match(fullHandoff, /synthetic-native/);
+  assert.match(fullHandoff, /synthetic-private-field/);
+
+  assert.equal(await run(['lease', '5', '--json', '--metadata', '--repo', REPO], deps), EXIT_CODES.OK);
+  const safeOutput = stdout.text().trim().split('\n').at(-1);
+  const safe = JSON.parse(safeOutput);
+  assert.deepEqual(safe, {
+    number: 5,
+    state: 'open',
+    claimStatus: 'active',
+    active: {
+      identity: 'current-worker · widgets',
+      fields: { provider: 'codex', host: 'mini', session: 'synthetic-session', orchestrator: 'lead' },
+      claimedAt: '2026-09-25T11:00:00.000Z',
+      claimedAtStatus: 'known',
+    },
+  });
+  for (const secret of [token, 'synthetic-native', '/private/path', 'synthetic-private-field']) {
+    assert.ok(!safeOutput.includes(secret), `metadata exposed ${secret}`);
+  }
+  assert.equal(safe.active.claimedAt, claimedAt.replace('Z', '.000Z'));
+  assert.notEqual(safe.active.claimedAt, '2026-09-25T11:30:00.000Z', 'later activity is not claim time');
+});
+
+test('lease --metadata distinguishes inactive and closed and preserves incomplete disposition', async () => {
+  const inactive = claimDeps({ comments: [
+    { id: 1, body: 'Log · claimed: former-worker\nClaim token: ended-token', created_at: '2026-09-25T11:00:00Z' },
+    { id: 2, body: 'Log · handoff: done\nClaim token: ended-token\nClaim identity: former-worker', created_at: '2026-09-25T11:10:00Z' },
+  ] });
+  assert.equal(await run(['lease', '5', '--json', '--metadata', '--repo', REPO], inactive.deps), EXIT_CODES.OK);
+  assert.deepEqual(JSON.parse(inactive.stdout.text()), { number: 5, state: 'open', claimStatus: 'inactive', active: null });
+
+  const closed = claimDeps({ issueState: 'closed', comments: [] });
+  assert.equal(await run(['lease', '5', '--json', '--metadata', '--repo', REPO], closed.deps), EXIT_CODES.OK);
+  assert.deepEqual(JSON.parse(closed.stdout.text()), { number: 5, state: 'closed', claimStatus: 'closed', active: null });
+
+  const incomplete = claimDeps({ comments: [] });
+  const base = incomplete.deps.gh;
+  incomplete.deps.gh = (args, opts) => isCmd(args, 'api') && args[1].includes('/comments')
+    ? { status: 1, stdout: '', stderr: 'synthetic read failure' }
+    : base(args, opts);
+  assert.equal(await run(['lease', '5', '--json', '--metadata', '--repo', REPO], incomplete.deps), EXIT_CODES.INCOMPLETE);
+  assert.equal(incomplete.stdout.text(), '');
+  assert.match(incomplete.deps.stderr.text(), /could not be read/);
+});
+
+test('lease --metadata reports unknown claim time and excludes claims from before reopen', async () => {
+  const reopenAt = '2026-09-25T11:30:00Z';
+  const reopened = claimDeps({
+    comments: [
+      { id: 1, body: 'Log · claimed: old-worker\nClaim token: old-token', created_at: '2026-09-25T11:00:00Z' },
+      { id: 3, body: 'Log · claimed: new-worker\nClaim token: new-token', created_at: '2026-09-25T11:31:00Z' },
+    ],
+    timelines: [{ event: 'reopened', id: 2, created_at: reopenAt }],
+  });
+  assert.equal(await run(['lease', '5', '--json', '--metadata', '--repo', REPO], reopened.deps), EXIT_CODES.OK);
+  assert.deepEqual(JSON.parse(reopened.stdout.text()).active, {
+    identity: 'new-worker', fields: {}, claimedAt: '2026-09-25T11:31:00.000Z', claimedAtStatus: 'known',
+  });
+});
+
 test('lease returns no active claim for a closed issue', async () => {
   const { deps, stdout } = claimDeps({
     issueState: 'closed',

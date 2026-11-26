@@ -128,6 +128,7 @@ import {
 export { uncheckedTaskItems };
 import {
   activeClaimStatus,
+  routineClaimMetadata,
   CLAIM_FIELD_NAMES,
   DEFAULT_IDLE_LEASE_MS,
   evaluateClaimAvailability,
@@ -192,7 +193,7 @@ const VALUE_FLAGS = new Set([
   '--since', '--within-hours', '--limit', '--text-file', '--blocker-key',
   '--said', '--read-as', '--from', '--source',
 ]);
-const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned', '--claims-only', '--apply']);
+const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned', '--claims-only', '--apply', '--metadata']);
 const DAY = 86400000;
 // Read-only label in `claims`: a claim with no claim activity for this long shows as `idle`. It never moves a claim.
 const IDLE_CLAIM_MS = DEFAULT_IDLE_LEASE_MS;
@@ -918,7 +919,7 @@ function cmdLease(args, flags, deps) {
   const number = parseIssueNumber(args[0]);
   if (number === null || !flags.json) {
     printUsage(deps, number === null ? `'${args[0] ?? ''}' is not a valid issue number` : 'lease requires --json',
-      'lease reads the active claim and does not mutate issue state', 'run `issue.mjs lease <number> --json`');
+      'lease reads the active claim and does not mutate issue state', 'run `issue.mjs lease <number> --json [--metadata]`');
     return EXIT_CODES.USAGE_ERROR;
   }
   const repo = repoOrFail(flags, deps);
@@ -929,7 +930,9 @@ function cmdLease(args, flags, deps) {
     return EXIT_CODES.INCOMPLETE;
   }
   if (issueRead.issue.state === 'closed') {
-    print(deps.stdout, JSON.stringify({ number, active: null }));
+    print(deps.stdout, JSON.stringify(flags.metadata
+      ? { number, state: 'closed', claimStatus: 'closed', active: null }
+      : { number, active: null }));
     return EXIT_CODES.OK;
   }
   const commentsArgs = ['api', `repos/${repo}/issues/${number}/comments`, '--paginate'];
@@ -948,6 +951,15 @@ function cmdLease(args, flags, deps) {
   if (!current.ok) return EXIT_CODES.INCOMPLETE;
   const lease = activeClaimStatus(current.comments);
   const active = lease?.token ? lease : null;
+  if (flags.metadata) {
+    print(deps.stdout, JSON.stringify({
+      number,
+      state: 'open',
+      claimStatus: active ? 'active' : 'inactive',
+      active: routineClaimMetadata(active),
+    }));
+    return EXIT_CODES.OK;
+  }
   print(deps.stdout, JSON.stringify({ number, active: active ? {
     identity: active.identity,
     token: active.token,
@@ -3381,7 +3393,7 @@ function printHelp(deps) {
     '  new <kind> "<title>" [--parent N] [--blocked-by N,M] [--priority P0|P1] [--body-file F] [--reconcile-key K] [--dry-run] [--repo O/R]',
     '  claim <N> [--as "<identity>"] [--owner-file F] [--provider P] [--host H] [--session S] [--orchestrator O] [--dry-run] [--repo O/R]',
     '      (the four fields are optional and informational; they default from TRACK_WORK_PROVIDER/HOST/SESSION/ORCHESTRATOR and never affect ownership)',
-    '  lease <N> --json [--repo O/R] (read-only active claimant identity, token and owner record)',
+    '  lease <N> --json [--metadata] [--repo O/R] (read-only active claim; metadata omits handoff token and owner record)',
     '  claims [--json] [--within-hours N] [--repo O/R] (read-only list of every active claim: issue, identity, claimed-at, last activity, age, live/idle/stale label (labels never move a claim); 1 search + 1 comments call per issue with a claim comment; --within-hours N lists only issues updated in the last N hours)',
     '  ready [--limit N] [--json] [--repo O/R] (read-only: issues you can start now, P0 then P1 then oldest; `claim` stays the gate)',
     '  sweep [--apply] [--json] [--repo O/R] (read-only, with or without --apply: never releases a claim; lists quiet claims as held with the handoff route, and parents the close gate would pass, with the command)',

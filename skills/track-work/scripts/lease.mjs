@@ -95,6 +95,21 @@ export function claimFieldsFromBody(body) {
   return fields;
 }
 
+// Routine exact-read projection. Keep this allowlist separate from the full handoff record.
+export function routineClaimMetadata(active) {
+  if (!active?.token) return null;
+  const claimedAtMs = new Date(active.earliest?.created_at).getTime();
+  const fields = active.fields || {};
+  return {
+    identity: active.identity,
+    fields: Object.fromEntries(['provider', 'host', 'session', 'orchestrator']
+      .filter((key) => typeof fields[key] === 'string')
+      .map((key) => [key, fields[key]])),
+    claimedAt: Number.isFinite(claimedAtMs) ? new Date(claimedAtMs).toISOString() : null,
+    claimedAtStatus: Number.isFinite(claimedAtMs) ? 'known' : 'unknown',
+  };
+}
+
 export function sameClaimOwner(left, right) {
   return !!left && !!right && ['provider', 'nativeId', 'host', 'cwd', 'projectId']
     .every((key) => left[key] === right[key]);

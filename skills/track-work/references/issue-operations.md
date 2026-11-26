@@ -14,6 +14,14 @@
   Due dates and removed labels alone cannot clear an external wait. On verified resolution, re-read
   the issue, clear the obsolete body wait and its corresponding label when present, preserve unrelated
   criteria and evidence, and rerun `eligible`.
+- **Read routine claim identity or host metadata:** `lease N --json --metadata` returns the current
+  open-period claim identity and allowlisted provider, host, session and orchestrator fields, plus
+  its winning claim comment time when valid. It omits the handoff token, owner record and raw comment
+  data. `claimStatus` is `active`, `inactive` or `closed`; an unknown claim time is `null` with
+  `claimedAtStatus: "unknown"`. An incomplete issue, comment or reopen-history read keeps the
+  ordinary `lease` incomplete exit. Use `eligible` when only admission or claim status is needed.
+  The unprojected `lease N --json` remains the exact token and owner-record read for an authorized
+  handoff; do not use it for routine status or identity inspection.
 
 - **Claim before you start:** `claim N` from your own worktree with its default identity, and with
   `--owner-file` when the host can name the session (that record is what lets anyone later show the
