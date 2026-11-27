@@ -105,10 +105,10 @@ row-count assertion to catch the original failure and pass after the fix.
 **Acceptance criteria** are numbered, atomic pass/fail claims. Name the relevant precondition,
 scope, action and observable result. Define population membership from its source and state the count
 when it is part of the contract. A cold checker can set up, run and grade the check independently:
-pin moving targets ("the current event" becomes a recorded URL) and name the measuring tool. Before a
-criterion replaces, moves or removes existing code, read that code, not a summary of it, and keep a
-criterion for each behaviour it already provides, such as a kill switch, deep link, error or terminal
-state, or another environment like previews.
+pin moving targets ("the current event" becomes a recorded URL) and name the command or tool that
+measures it. When a criterion replaces, moves or removes existing code, read that code (not a summary)
+and keep a criterion for each behaviour it provides, such as a kill switch, deep link, error state or
+preview environment.
 
 Write each criterion as a `- [ ] ACn: <text>` checkbox, all of them first under `## Acceptance criteria`
 with any prose after them. `close --done` reads only those lines: it refuses a bug, change or task (or
