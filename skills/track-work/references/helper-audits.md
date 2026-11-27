@@ -17,7 +17,7 @@ an ambiguous mutation or closure audit.
   answers for it.
 - **Leased claims use progress age.** Renew progress with `renew N` or matching token-bearing `Log ·` activity
   before the TTL. At the escalation time the lease is `lease-stale`; `eligible` reports
-  `claimable: false`, `takeoverEligible: true`, and `claim --take-over` can claim it. At the TTL it is
+  `claimable: false` with status `lease-stale`, and `claim --take-over` can claim it. At the TTL it is
   `lease-expired`; `eligible` reports `claimable: true` and a plain `claim N` can claim it. A fresh leased
   claim and an unleased claim both report `active-claim` while held. Lease age does not alter unleased claims.
 - **What counts as evidence that an unleased session ended:**
