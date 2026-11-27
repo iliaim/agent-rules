@@ -165,8 +165,10 @@ real case end to end; later tasks add applicable cases such as fewer than five r
 keyboard access. Self-check before filing: if a task hides several outcomes, split it or state the
 explicit scope and exclusions.
 
+**Touch surface:** `task`, `bug`, and `change` issues declare `## Touch surface` using `- \`path/to/file\` (\`op\`) — description` (`create`, `modify`, `delete`, `migrate`, `config`, `docs`, `read-only`) or `- None — <reason>`. Write ops (`create`/`modify`/`delete`/`migrate`/`config`/`docs`) signal collision risk for parallel agents; `read-only` does not. Keep issues to `<= 4` ACs on one atomic seam (split across child issues or combine micro-issues on the same write surface). Apply one repository `domain:*` label when configured.
+
 **Links:** `--parent N` makes a sub-issue; `--blocked-by N,M` records a real dependency; `link N
---parent M --blocked-by K` adds either to an issue that already exists. Don't list children or "Part
+--parent M --blocked-by K` adds either to an issue that already exists. `new` warns (advisory) when prose dependencies ("depends on #N", "blocked by #N", "part of #N") lack native links. Don't list children or "Part
 of #N" in the body or a comment — the sub-issue panel and the blocked badge are the record. Likewise,
 whenever one task can only start after another ("depends on", "after", "follows", "builds on"),
 record it with `--blocked-by` instead of in the text. Loose relations get

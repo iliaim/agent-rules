@@ -1116,7 +1116,7 @@ test('work templates name the files and the exact check, and no template repeats
   const dir = new URL('../templates/', import.meta.url);
   const read = (name) => fs.readFileSync(new URL(name, dir), 'utf8');
   for (const name of ['task.md', 'bug.md', 'change.md']) {
-    assert.match(read(name), /^Files: /m, `${name} has a Files line`);
+    assert.match(read(name), /^## Touch surface$/m, `${name} has a Touch surface section`);
   }
   for (const name of ['task.md', 'bug.md', 'change.md']) {
     const verification = read(name).split(/^## Verification$/m)[1] || '';

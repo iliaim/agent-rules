@@ -3,7 +3,7 @@ name: Task
 about: One independently verifiable outcome an agent can pick up cold
 title: ""
 labels: ["type:task"]
-required: ["Objective", "Acceptance criteria", "Verification"]
+required: ["Objective", "Touch surface", "Acceptance criteria", "Verification"]
 ---
 
 ## Objective
@@ -13,8 +13,10 @@ required: ["Objective", "Acceptance criteria", "Verification"]
 Executor: <provider, exact session and host when available; never invent an identity>
 Approach / next action: <one short line; update at meaningful milestones, no approval or clock wait>
 
+## Touch surface
+- `<path/to/file>` (`<create|modify|delete|migrate|config|docs|read-only>`) — <what changes, or `- None — <reason>`>
+
 ## Context
-Files: <known file or folder to start from, if useful>
 <relevant facts and source links, such as the route, fixture or owning record>
 
 ## Steps

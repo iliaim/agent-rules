@@ -1962,3 +1962,50 @@ test('flowMeasures counts closures whose reads failed as finished and says how m
   assert.equal(flow.unread, 2);
   assert.equal(flow.claimToCloseSamples, 1);
 });
+
+test('report and report --json surface touchSurfaceCollisions and proseDependencies without changing EXIT_CODES.OK', async () => {
+  const open = [
+    {
+      number: 10,
+      title: 'Task: one',
+      labels: [{ name: 'type:task' }],
+      body: '## Touch surface\n- `scripts/shared.mjs` (`modify`) — edit\n- `scripts/ref.mjs` (`read-only`) — inspect',
+      created_at: '2026-09-15T00:00:00Z',
+      updated_at: '2026-09-24T00:00:00Z',
+    },
+    {
+      number: 11,
+      title: 'Task: two',
+      labels: [{ name: 'type:task' }],
+      body: '## Touch surface\n- `scripts/shared.mjs` (`create`) — create\n- `scripts/ref.mjs` (`modify`) — edit\n\nDepends on #99.',
+      created_at: '2026-09-16T00:00:00Z',
+      updated_at: '2026-09-24T00:00:00Z',
+    },
+    {
+      number: 12,
+      title: 'Task: serialized',
+      labels: [{ name: 'type:task' }],
+      body: '## Touch surface\n- `scripts/other.mjs` (`modify`) — edit',
+      created_at: '2026-09-16T00:00:00Z',
+      updated_at: '2026-09-24T00:00:00Z',
+    },
+    {
+      number: 13,
+      title: 'Task: waits on 12',
+      labels: [{ name: 'type:task' }, { name: 'waiting' }],
+      body: '## Touch surface\n- `scripts/other.mjs` (`modify`) — edit\n\nWaiting: Needs: #12',
+      created_at: '2026-09-16T00:00:00Z',
+      updated_at: '2026-09-24T00:00:00Z',
+    },
+  ];
+  const jsonRun = reportDeps({ open });
+  assert.equal(await run(['report', '--repo', REPO, '--json'], jsonRun.deps), EXIT_CODES.OK);
+  const data = JSON.parse(jsonRun.stdout.text());
+  assert.deepEqual(data.touchSurfaceCollisions, [{ path: 'scripts/shared.mjs', issues: [10, 11] }]);
+  assert.deepEqual(data.proseDependencies, [{ number: 11, dependencies: [{ target: 99, kind: 'blocked-by' }] }]);
+
+  const textRun = reportDeps({ open });
+  assert.equal(await run(['report', '--repo', REPO], textRun.deps), EXIT_CODES.OK);
+  assert.match(textRun.stdout.text(), /Touch-surface write collisions \(advisory\): 1 — `scripts\/shared\.mjs` \(#10, #11; link --blocked-by\)/);
+  assert.match(textRun.stdout.text(), /Unlinked prose dependencies \(advisory\): 1 — #11 \(issue\.mjs link 11 --blocked-by 99\)/);
+});

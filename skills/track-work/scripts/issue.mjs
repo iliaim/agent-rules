@@ -79,6 +79,8 @@ import {
 import {
   BUDGET_LANES,
   backlogStatusLine,
+  findTouchSurfaceCollisions,
+  findUnlinkedProseDependencies,
   budgetBasis,
   budgetCountedIssues,
   countedOpenIssues,
@@ -121,8 +123,11 @@ import {
   isVerifyTitle,
   verifyDueDate,
   parseAcceptanceCriteria,
+  findProseDependencies,
   parseAcceptanceDecisions,
   parseSections,
+  parseTouchSurface,
+  TOUCH_SURFACE_OPS,
   uncheckedTaskItems,
 } from './issue-content.mjs';
 export { uncheckedTaskItems };
@@ -740,6 +745,50 @@ function lintBody(kind, required, bodyText, flags) {
       what: "'Who checks' names nobody",
       fix: 'name who performs the check (a person, a session role or the owner) so `sweep` can show it once the date has passed',
       example: '## Who checks\nthe orchestrator session on duty',
+    });
+  }
+
+  if (['task', 'bug', 'change'].includes(kind)) {
+    if (!required.includes('Touch surface') && sections['Touch surface'] === undefined) {
+      gaps.push({
+        what: "the 'Touch surface' section is missing (advisory)",
+        fix: "add a '## Touch surface' section with file paths and ops, or '- None — <reason>'",
+        example: "## Touch surface\n- `scripts/example.mjs` (`modify`) — what changes",
+      });
+    } else if (sections['Touch surface'] !== undefined && !isEmptyOrPlaceholder(sections['Touch surface'])) {
+      const ts = parseTouchSurface(bodyText);
+      if (ts.malformed.length) {
+        gaps.push({
+          what: `'Touch surface' has malformed line(s): ${ts.malformed.join('; ')} (allowed ops: ${[...TOUCH_SURFACE_OPS].filter((op) => op !== 'none').join(', ')}, or '- None — <reason>')`,
+          fix: 'use `- \`path/to/file\` (\`op\`) — description` or `- None — <reason>`',
+          example: '- `scripts/example.mjs` (`modify`) — brief description',
+        });
+      } else if (!ts.entries.length) {
+        gaps.push({
+          what: "'Touch surface' has no file entries or 'None — <reason>'",
+          fix: 'list at least one `- \`path\` (\`op\`) — description` entry or `- None — <reason>`',
+          example: '- `scripts/example.mjs` (`modify`) — brief description',
+        });
+      }
+    }
+  }
+
+  const waitDep = parseWaitRecord(bodyText)?.dependency ?? null;
+  const blockedByNums = new Set(
+    String(flags?.['blocked-by'] || '')
+      .split(',')
+      .map((s) => Number(s.trim()))
+      .filter((n) => Number.isSafeInteger(n) && n > 0)
+  );
+  if (waitDep) blockedByNums.add(waitDep);
+  const parentNum = parseIssueNumber(flags?.parent);
+  for (const dep of findProseDependencies(bodyText)) {
+    const linked = dep.kind === 'blocked-by' ? blockedByNums.has(dep.number) : parentNum === dep.number;
+    if (linked) continue;
+    gaps.push({
+      what: `prose dependency (${dep.phrase} #${dep.number}) is not linked via --${dep.kind}`,
+      fix: `pass --${dep.kind} ${dep.number} on \`new\` (or run \`issue.mjs link <N> --${dep.kind} ${dep.number}\`)`,
+      example: `--${dep.kind} ${dep.number}`,
     });
   }
 
@@ -3309,6 +3358,8 @@ function cmdReport(args, flags, deps) {
     coverage,
     repairableFindings,
     legacyTrackers: legacyFound,
+    touchSurfaceCollisions: findTouchSurfaceCollisions(openIssues),
+    proseDependencies: findUnlinkedProseDependencies(openIssues),
     truncatedSections: [...truncated],
   };
 

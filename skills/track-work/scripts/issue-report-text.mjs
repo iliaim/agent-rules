@@ -23,6 +23,8 @@ export function formatReportText(data, { budgetBasis, closedWindowLabel, staleCl
     `Quiet-claims review coverage: ${coverage.quietClaims.examined}/${coverage.quietClaims.eligible} examined (${coverage.quietClaims.callsUsed} gh invocations${coverage.quietClaims.complete ? ', complete' : ', incomplete'})`,
     ...data.repairableFindings.map((finding) => `Repair #${finding.number}: ${finding.repair}`),
     `Legacy trackers present: ${data.legacyTrackers.length ? data.legacyTrackers.join(', ') + ' — migrate or retire' : 'none'}`,
+    `Touch-surface write collisions (advisory): ${(data.touchSurfaceCollisions || []).length}${(data.touchSurfaceCollisions || []).length ? ' — ' + data.touchSurfaceCollisions.map((c) => `\`${c.path}\` (${c.issues.map((n) => '#' + n).join(', ')}; link --blocked-by)`).join('; ') : ''}`,
+    `Unlinked prose dependencies (advisory): ${(data.proseDependencies || []).length}${(data.proseDependencies || []).length ? ' — ' + data.proseDependencies.map((p) => `#${p.number} (${p.dependencies.map((d) => `issue.mjs link ${p.number} --${d.kind} ${d.target}`).join(', ')})`).join('; ') : ''}`,
   ];
   if (data.truncatedSections.length) {
     lines.push(`Note: some sections were incomplete or truncated: ${data.truncatedSections.join('; ')}`);
