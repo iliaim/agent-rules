@@ -47,8 +47,9 @@ an ambiguous mutation or closure audit.
   earlier claim was released.
 - **Quiet is a label.** `claims`, `ready`, `report`, `report --claims-only` and `sweep` mark a claim with no
   claim activity for the repository's `staleClaimDays` (default 3) as quiet (`claims` also marks `idle` after 6
-  hours). They read no branch. The label never releases or takes over anything; it says where a handoff may be
-  needed. `ready` lists quiet claims as held (`quietClaims`), not as work to start.
+  hours). They read no branch. Quiet labels never release or take over anything; leased claims use their
+  separate TTL and escalation state from `lease --json`. `ready` lists quiet claims as held (`quietClaims`),
+  not as work to start.
 - `sweep` never releases a claim, with or without `--apply`: it lists quiet claims as held (`heldClaims`, youngest
   first, each with the reason and the handoff route; `releasedClaims` stays empty), and lists each open parent
   whose children are all closed and which `close` would pass, with its command; a parent whose own body still

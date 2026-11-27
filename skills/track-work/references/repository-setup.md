@@ -30,10 +30,11 @@ implications and forward-fix path; "revert the PR" is not universal.
 ## Repo settings
 
 Optional `.github/track-work.json`: `openIssueBudget` (default 100), `automationTitlePrefixes`
-(default none), `staleClaimDays` (default 3; only the age at which read-only output labels a claim quiet; it never
-releases or takes over a claim), `openIssueBudgetCounts` (default absent: every non-automation
+(default none), `staleClaimDays` (default 3; only the age at which read-only output labels a claim quiet;
+quiet reporting never releases or takes over a claim), `claimLeasePolicy` (optional label-to-TTL defaults
+for claims), `openIssueBudgetCounts` (default absent: every non-automation
 open issue counts). Set it to a list of lanes, e.g. `["now", "decisions"]`, to count only those. Lanes, first
 match wins: `alerts` (automation prefix or `[bot-alert]`), `waiting` (`Verify:` title or `waiting` label),
 `decisions` (`needs:owner`), `now` (the rest); the pinned `Backlog health` issue never counts. `report`
-prints which basis is in use. Anything else specific to a repo — priority meanings,
-labels other tools depend on, a pinned launch line — belongs in that repo's `AGENTS.md`, not here.
+prints which basis is in use. A lease policy can look like `{"claimLeasePolicy":{"labels":{"priority:P0":{"ttlMinutes":30,"escalateMinutes":20}}}}`.
+Anything else specific to a repo — priority meanings, labels other tools depend on, a pinned launch line — belongs in that repo's `AGENTS.md`, not here.
