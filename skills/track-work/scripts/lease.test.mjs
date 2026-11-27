@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activeClaimStatus, DEFAULT_IDLE_LEASE_MS, evaluateLeaseAge } from './lease.mjs';
+import { activeClaimStatus, DEFAULT_IDLE_LEASE_MS, evaluateLeaseAge, evaluateClaimAvailability, claimLeaseFromBody, leaseProjection } from './lease.mjs';
 
 test('lease age evaluator uses exact millisecond boundaries and fractional stale days', () => {
   const lastActivityAt = Date.parse('2026-10-20T00:00:00Z');
@@ -19,6 +19,7 @@ test('routine claim metadata keeps missing and invalid claim times explicitly un
   for (const earliest of [{}, { created_at: 'not-a-time' }]) {
     assert.deepEqual(routineClaimMetadata({ ...base, earliest }), {
       identity: 'worker', fields: { host: 'mini' }, claimedAt: null, claimedAtStatus: 'unknown',
+      lease: null,
     });
   }
 });
@@ -99,6 +100,92 @@ test('claim fields are informational: they never change who owns a claim', async
 });
 
 const FIRST_HOLDS = '\nClaim rule: first-holds';
+
+test('invalid legacy claim timestamps preserve origin/main replay ordering', () => {
+  const claim = (id, identity, created_at) => ({
+    id, created_at, body: `Log · claimed: ${identity}\nClaim token: ${identity}-token`,
+  });
+  // With an invalid date the origin comparator falls through to numeric id. The valid claim therefore
+  // replays after the invalid one and remains active, even though it appears earlier in the input.
+  const validWinner = claim(3, 'valid', '2026-10-20T00:00:00Z');
+  const oneInvalid = activeClaimStatus([
+    validWinner,
+    claim(1, 'invalid', 'not-a-timestamp'),
+  ]);
+  assert.equal(oneInvalid.identity, 'valid');
+  assert.equal(oneInvalid.token, 'valid-token');
+
+  // Mixed valid and invalid unleased claims also follow the old id/input fallback.
+  const mixed = activeClaimStatus([
+    claim(3, 'valid-last-by-id', '2026-10-20T00:00:00Z'),
+    claim(2, 'invalid-middle', 'not-a-timestamp'),
+    claim(1, 'invalid-first', 'also-not-a-timestamp'),
+  ]);
+  assert.equal(mixed.identity, 'valid-last-by-id');
+  assert.equal(mixed.token, 'valid-last-by-id-token');
+  assert.equal(mixed.lastActivityAt, Date.parse('2026-10-20T00:00:00Z'));
+});
+
+test('claim lease lines require one valid line and valid escalation bounds', () => {
+  assert.deepEqual(claimLeaseFromBody('Log · claimed: w\nClaim lease: ttl=30m escalate=20m'), { ttlMinutes: 30, escalateMinutes: 20 });
+  assert.deepEqual(claimLeaseFromBody('Log · claimed: w\nClaim lease: ttl=30m'), { ttlMinutes: 30, escalateMinutes: null });
+  for (const body of [
+    'Claim lease: ttl=0m', 'Claim lease: ttl=1441m', 'Claim lease: ttl=30m escalate=30m',
+    'Claim lease: ttl=30m nope', 'Claim lease: ttl=30m\nClaim lease: ttl=20m',
+  ]) assert.equal(claimLeaseFromBody(body), null, body);
+});
+
+test('leased first-holds claim replacement uses inclusive progress-relative boundaries and exact takeover token', () => {
+  const original = { id: 1, created_at: '2026-10-20T00:00:00.000Z', body: `Log · claimed: a\nClaim token: a1${FIRST_HOLDS}\nClaim lease: ttl=30m escalate=20m` };
+  const claim = (id, mins, extra = '') => ({ id, created_at: new Date(Date.parse(original.created_at) + mins * 60000).toISOString(), body: `Log · claimed: b\nClaim token: b${id}${FIRST_HOLDS}${extra}` });
+  assert.equal(activeClaimStatus([original, claim(2, 20, '\nClaim takeover: wrong')]).token, 'a1');
+  assert.equal(activeClaimStatus([original, claim(2, 20, '\nClaim takeover: a1')]).token, 'b2');
+  assert.equal(activeClaimStatus([original, claim(2, 30)]).token, 'b2');
+  const before = { ...claim(2, 30), created_at: new Date(Date.parse(original.created_at) + 30 * 60000 - 1).toISOString() };
+  assert.equal(activeClaimStatus([original, before]).token, 'a1');
+  assert.equal(activeClaimStatus([original, { ...claim(2, 31), created_at: 'invalid' }]).token, 'a1');
+});
+
+test('unleased first-holds claims remain held at every age, and leased activity extends expiry', () => {
+  const original = { id: 1, created_at: '2026-10-20T00:00:00Z', body: `Log · claimed: a\nClaim token: a1${FIRST_HOLDS}` };
+  const later = { id: 2, created_at: '2030-10-20T00:00:00Z', body: `Log · claimed: b\nClaim token: b2${FIRST_HOLDS}\nClaim lease: ttl=30m` };
+  assert.equal(activeClaimStatus([original, later]).token, 'a1');
+  const leased = { ...original, body: `${original.body}\nClaim lease: ttl=30m escalate=20m` };
+  const progress = { id: 3, created_at: '2026-10-20T00:25:00Z', body: 'Log · renewed: progress\nClaim token: a1\nClaim identity: a' };
+  assert.equal(activeClaimStatus([leased, progress]).lastActivityAt, Date.parse(progress.created_at));
+  const beforeRenewedExpiry = { ...later, id: 4, created_at: '2026-10-20T00:40:00Z' };
+  assert.equal(activeClaimStatus([leased, progress, beforeRenewedExpiry]).token, 'a1');
+});
+
+test('availability classifies leased stale and expired states with injected clock', () => {
+  const active = { id: 1, created_at: '2026-10-20T00:00:00Z', body: `Log · claimed: a\nClaim token: a1${FIRST_HOLDS}\nClaim lease: ttl=30m escalate=20m` };
+  const staleNow = Date.parse(active.created_at) + 20 * 60000;
+  const stale = evaluateClaimAvailability({ identity: 'b', comments: [active], nowMs: staleNow });
+  assert.deepEqual([stale.claimable, stale.status, stale.takeoverEligible], [false, 'lease-stale', true]);
+  const expired = evaluateClaimAvailability({ identity: 'b', comments: [active], nowMs: staleNow + 10 * 60000 });
+  assert.deepEqual([expired.claimable, expired.status], [true, 'lease-expired']);
+  assert.deepEqual(leaseProjection(stale.active, staleNow), {
+    ttlMinutes: 30, escalateMinutes: 20, lastProgressAt: new Date(active.created_at).toISOString(),
+    escalateAt: new Date(staleNow).toISOString(), expiresAt: new Date(staleNow + 10 * 60000).toISOString(), state: 'stale',
+  });
+});
+
+test('two ordered takeovers leave only the first confirmation active', () => {
+  const original = { id: 1, created_at: '2026-10-20T00:00:00Z', body: 'Log · claimed: a\nClaim token: a1\nClaim rule: first-holds\nClaim lease: ttl=30m escalate=20m' };
+  const takeover = (id, identity, token) => ({ id, created_at: '2026-10-20T00:20:00Z', body: `Log · claimed: ${identity}\nClaim token: ${token}\nClaim rule: first-holds\nClaim takeover: a1` });
+  const status = activeClaimStatus([takeover(3, 'later', 't3'), original, takeover(2, 'first', 't2')]);
+  assert.equal(status.token, 't2');
+  assert.equal(status.identity, 'first');
+});
+
+test('renewal racing takeover follows comment replay order', () => {
+  const original = { id: 1, created_at: '2026-10-20T00:00:00Z', body: 'Log · claimed: a\nClaim token: a1\nClaim rule: first-holds\nClaim lease: ttl=30m escalate=20m' };
+  const takeover = { id: 2, created_at: '2026-10-20T00:20:00Z', body: 'Log · claimed: b\nClaim token: b1\nClaim rule: first-holds\nClaim takeover: a1' };
+  const renewalBefore = { id: 3, created_at: '2026-10-20T00:21:00Z', body: 'Log · renewed: progress\nClaim token: a1\nClaim identity: a' };
+  assert.equal(activeClaimStatus([original, takeover, renewalBefore]).token, 'b1');
+  const renewalFirst = { ...renewalBefore, created_at: '2026-10-20T00:19:00Z' };
+  assert.equal(activeClaimStatus([original, renewalFirst, takeover]).token, 'a1', 'renewal moves the escalation point');
+});
 
 test('a first-holds claim written while another claim is active never becomes active', () => {
   const first = { body: `Log · claimed: worker-a · widgets\nClaim token: token-a${FIRST_HOLDS}`, created_at: '2026-09-25T10:00:00Z', id: 1 };

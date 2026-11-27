@@ -26,8 +26,12 @@
 - **Claim before you start:** `claim N` from your own worktree with its default identity, and with
   `--owner-file` when the host can name the session (that record is what lets anyone later show the
   session has ended). Exit 4 means the issue is ineligible or another agent holds the claim; do not continue.
-  Another session's claim has no takeover override and never expires: however long it has been quiet,
-  it moves only when its holder hands it off or someone records evidence that its session ended
+  Unleased claims keep first-holds behaviour: quiet age never releases or replaces them. Leased claims
+  (opted into with `--lease-ttl` or supplied by matching `claimLeasePolicy` labels) must be renewed with
+  `renew N --as IDENTITY --claim-token TOKEN` or any matching token `Log ·` activity before the TTL.
+  At the escalation interval, `claim N --take-over` may name the active token; after TTL, plain `claim N`
+  may take the expired claim. An expired holder can renew if nobody has replaced it. For unleased claims,
+  handoff or recorded evidence that the session ended remains the release route
   ([Helper audits: claims](helper-audits.md#claims) defines that evidence and the exact command). Post a
   coordination comment on the issue; the holder can answer with a `handoff`. Re-claiming your own issue is
   fine. Claims are bounded concurrency checks, not delivery ownership or locks. Read
@@ -36,6 +40,13 @@
   A matching, confirmed handoff releases the claim immediately: any eligible completing agent may
   claim it through the ordinary command. A re-check date in a handoff comment creates no new lease;
   actual prerequisites belong in the canonical issue wait/dependency record.
+- **Renew progress:** use `renew N --as IDENTITY --claim-token TOKEN [--note TEXT]` to record progress
+  and extend a leased claim. A `log N finding|verified|blocked` written with the current token and
+  identity also renews it. Renewal is refused after another claim becomes active.
+- **Lease flags:** `claim N --lease-ttl MINUTES [--lease-escalate MINUTES]` opts into a renewable lease.
+  Without flags, the first matching issue label in `.github/track-work.json` `claimLeasePolicy.labels`
+  supplies `ttlMinutes` and optional `escalateMinutes`; without either source, the claim stays unleased.
+  `lease N --json` exposes lease progress and fresh/stale/expired state.
 - **Several chats in one checkout:** `claim N --owner-file <file>` records which chat holds the claim.
   The file is a JSON object with non-empty string fields `provider`, `nativeId`, `host`, `cwd` (an
   absolute POSIX or Windows path), with optional `projectId` and `model`. Supply the native identity explicitly. An

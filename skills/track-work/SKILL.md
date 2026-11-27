@@ -81,8 +81,10 @@ The helper's style warnings are advisory; they do not establish the record is co
 and identity checks fail closed. Treat these signals as stopping/reconciliation conditions:
 
 - Exit 3: fill the draft and rerun the printed command within the same authorization scope.
-- Exit 4: someone else holds the claim; do not implement or automatically reclaim it. A claim never
-  expires: it moves only by its holder's handoff or a handoff carrying evidence that its session ended.
+- Exit 4: someone else holds the claim; do not implement or automatically reclaim it. Unleased claims
+  keep first-holds behaviour and do not expire. A leased claim must be renewed with `renew N` or any
+  matching token `Log ·` activity before its TTL; after `escalate`, `claim N --take-over` may name
+  the active token, and after TTL a plain `claim N` may take the expired claim.
 - Exit 6: proof/coverage is incomplete; do not claim completion or a clean audit.
 - Exit 7/8: claim ownership is unproven, or a mutation may have applied; read the recovery
   guide and reconcile before repeating a mutation or continuing unproven ownership.
@@ -92,6 +94,10 @@ It reports only validated quiet-claim coverage and does not represent whole-back
 coverage; see [Helper audits](references/helper-audits.md).
 
 To see every active claim, use read-only `claims [--json]`; optional `--provider/--host/--session/--orchestrator` on `claim` are informational labels only. See [issue operations](references/issue-operations.md).
+
+Claims are unleased unless `claim` receives `--lease-ttl` (optionally `--lease-escalate`) or a matching
+label policy in `.github/track-work.json` supplies the lease. Keep leased work progressing before its
+TTL with `renew N --as IDENTITY --claim-token TOKEN` or another matching token log.
 
 When pausing claimed work, use `log N handoff` with an existing next state. Use `state N` on
 unheld work. The [operations guide](references/issue-operations.md#working-an-issue) gives the values

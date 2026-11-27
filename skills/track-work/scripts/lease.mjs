@@ -39,6 +39,36 @@ function claimIdentityFromBody(body) {
 export const FIRST_HOLDS_CLAIM_LINE = 'Claim rule: first-holds';
 const FIRST_HOLDS_PATTERN = /^Claim rule: first-holds\r?$/m;
 
+export function claimLeaseFromBody(body = '') {
+  const lines = String(body).split(/\r?\n/).filter((line) => /^\s*Claim\s+lease\s*:/i.test(line));
+  if (lines.length !== 1 || !lines[0].startsWith('Claim lease: ')) return null;
+  const match = lines[0].match(/^Claim lease: ttl=(\d+)m(?: escalate=(\d+)m)?$/);
+  if (!match) return null;
+  const ttlMinutes = Number(match[1]);
+  const escalateMinutes = match[2] === undefined ? null : Number(match[2]);
+  if (!Number.isSafeInteger(ttlMinutes) || ttlMinutes < 1 || ttlMinutes > 1440
+      || (escalateMinutes !== null && (!Number.isSafeInteger(escalateMinutes) || escalateMinutes < 1 || escalateMinutes >= ttlMinutes))) return null;
+  return { ttlMinutes, escalateMinutes };
+}
+
+export function leaseProjection(active, nowMs = Date.now()) {
+  if (!active?.lease) return null;
+  const lastProgressAt = active.lastActivityAt;
+  if (!Number.isFinite(lastProgressAt)) return { ...active.lease, lastProgressAt: null, escalateAt: null, expiresAt: null, state: 'fresh' };
+  const expiresMs = lastProgressAt + active.lease.ttlMinutes * 60000;
+  const escalateMs = active.lease.escalateMinutes === null ? null : lastProgressAt + active.lease.escalateMinutes * 60000;
+  const currentMs = nowMs instanceof Date ? nowMs.getTime() : Number(nowMs);
+  const state = Number.isFinite(currentMs) && currentMs >= expiresMs ? 'expired'
+    : Number.isFinite(currentMs) && escalateMs !== null && currentMs >= escalateMs ? 'stale' : 'fresh';
+  return {
+    ...active.lease,
+    lastProgressAt: new Date(lastProgressAt).toISOString(),
+    escalateAt: escalateMs === null ? null : new Date(escalateMs).toISOString(),
+    expiresAt: new Date(expiresMs).toISOString(),
+    state,
+  };
+}
+
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const hasOwn = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
 
@@ -96,7 +126,7 @@ export function claimFieldsFromBody(body) {
 }
 
 // Routine exact-read projection. Keep this allowlist separate from the full handoff record.
-export function routineClaimMetadata(active) {
+export function routineClaimMetadata(active, nowMs = Date.now()) {
   if (!active?.token) return null;
   const claimedAtMs = new Date(active.earliest?.created_at).getTime();
   const fields = active.fields || {};
@@ -107,6 +137,7 @@ export function routineClaimMetadata(active) {
       .map((key) => [key, fields[key]])),
     claimedAt: Number.isFinite(claimedAtMs) ? new Date(claimedAtMs).toISOString() : null,
     claimedAtStatus: Number.isFinite(claimedAtMs) ? 'known' : 'unknown',
+    lease: leaseProjection(active, nowMs),
   };
 }
 
@@ -126,9 +157,9 @@ export function isOwnClaim(active, identity, owner) {
     : active.ownerStatus === 'legacy' && active.identity === identity;
 }
 
-// Quiet age never releases an active claim: another session cannot infer whether its holder is alive.
-// Only the holder or someone with evidence its session ended can release it through an exact handoff.
-export function evaluateClaimAvailability({ identity, owner = null, comments }) {
+// Quiet age never releases an unleased claim. Explicit leased claims use only their progress TTL/escalation;
+// ordinary quiet-claim reporting remains read-only.
+export function evaluateClaimAvailability({ identity, owner = null, comments, nowMs = Date.now() }) {
   const lease = activeClaimStatus(comments);
   const active = lease?.token ? lease : null;
   if (!active) return { claimable: true, status: 'unclaimed', active: null };
@@ -136,6 +167,9 @@ export function evaluateClaimAvailability({ identity, owner = null, comments }) 
     return { claimable: null, status: 'invalid-activity', active };
   }
   if (isOwnClaim(active, identity, owner)) return { claimable: true, status: 'already-owned', active };
+  const projection = leaseProjection(active, nowMs);
+  if (projection?.state === 'expired') return { claimable: true, status: 'lease-expired', active, takeoverEligible: true };
+  if (projection?.state === 'stale') return { claimable: false, status: 'lease-stale', active, takeoverEligible: true };
   return { claimable: false, status: 'active-claim', active };
 }
 
@@ -153,6 +187,8 @@ export function activeClaimStatus(comments) {
       || ((comment.body || '').startsWith('Log · ') && /^Claim token: [^\s]+/m.test(comment.body || '')))
     .map((comment, index) => ({ comment, index }))
     .sort((a, b) => {
+      // Preserve legacy replay: invalid dates make the time difference NaN, which
+      // falls through to the same id/input-order tie breakers as origin/main.
       const timeDiff = new Date(a.comment.created_at) - new Date(b.comment.created_at);
       if (timeDiff) return timeDiff;
       if (Number.isInteger(a.comment.id) && Number.isInteger(b.comment.id) && a.comment.id !== b.comment.id) {
@@ -164,12 +200,22 @@ export function activeClaimStatus(comments) {
   for (const { comment } of ordered) {
     const body = comment.body || '';
     if (isClaimComment(comment)) {
-      if (active && FIRST_HOLDS_PATTERN.test(body)) continue;
+      if (active && FIRST_HOLDS_PATTERN.test(body)) {
+        if (!active.lease) continue;
+        const newAt = Date.parse(comment.created_at);
+        const lastAt = active.lastActivityAt;
+        if (!Number.isFinite(newAt) || !Number.isFinite(lastAt)) continue;
+        const expired = newAt >= lastAt + active.lease.ttlMinutes * 60000;
+        const stale = active.lease.escalateMinutes !== null
+          && newAt >= lastAt + active.lease.escalateMinutes * 60000;
+        const takeover = body.match(/^Claim takeover: ([^\s]+)$/m)?.[1];
+        if (!expired && !(stale && takeover === active.token)) continue;
+      }
       const identity = claimIdentityFromBody(body);
       const token = body.match(/^Claim token: ([^\s]+)/m)?.[1]
         || `legacy:${createHash('sha256').update(`${identity}\0${comment.id || comment.html_url || comment.created_at}`).digest('hex').slice(0, 16)}`;
       active = { identity, token, earliest: comment, latest: comment,
-        lastActivityAt: new Date(comment.created_at).getTime() };
+        lastActivityAt: Date.parse(comment.created_at), lease: claimLeaseFromBody(body) };
     } else if (active) {
       const token = body.match(/^Claim token: ([^\s]+)/m)?.[1];
       const identity = body.match(/^Claim identity: (.+)$/m)?.[1];
@@ -177,7 +223,7 @@ export function activeClaimStatus(comments) {
         active = null;
       } else if (token === active.token && identity === active.identity) {
         const timestamp = new Date(comment.created_at).getTime();
-        if (Number.isFinite(timestamp)) active.lastActivityAt = Math.max(active.lastActivityAt, timestamp);
+        if (Number.isFinite(timestamp) && Number.isFinite(active.lastActivityAt)) active.lastActivityAt = Math.max(active.lastActivityAt, timestamp);
       }
     }
   }

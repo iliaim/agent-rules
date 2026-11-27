@@ -59,6 +59,72 @@ test('claim: posts a fresh claim when there is no active claim', async () => {
   assert.match(stdout.text(), /Claimed #5/);
 });
 
+test('claim writes explicit and label-policy lease lines; unconfigured claims keep their body', async () => {
+  const explicit = claimDeps({ comments: [] });
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'maker', '--lease-ttl', '30', '--lease-escalate', '20'], explicit.deps), EXIT_CODES.OK);
+  assert.match(explicit.deps.gh.calls.find((args) => isCmd(args, 'issue', 'comment')).at(-1), /Claim lease: ttl=30m escalate=20m/);
+
+  const configured = claimDeps({ comments: [], issueLabels: [{ name: 'priority:P0' }] });
+  configured.deps.fs.mkdirSync(join(configured.repoDir, '.github'), { recursive: true });
+  configured.deps.fs.writeFileSync(join(configured.repoDir, '.github', 'track-work.json'), JSON.stringify({ claimLeasePolicy: { labels: { 'priority:P0': { ttlMinutes: 30, escalateMinutes: 20 } } } }));
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'maker'], configured.deps), EXIT_CODES.OK);
+  assert.match(configured.deps.gh.calls.find((args) => isCmd(args, 'issue', 'comment')).at(-1), /Claim lease: ttl=30m escalate=20m/);
+
+  const unleased = claimDeps({ comments: [] });
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'maker'], unleased.deps), EXIT_CODES.OK);
+  assert.doesNotMatch(unleased.deps.gh.calls.find((args) => isCmd(args, 'issue', 'comment')).at(-1), /Claim lease:/);
+});
+
+test('renew refuses a non-holder without posting and revives an expired holder when uncontested', async () => {
+  const token = 'lease-token';
+  const comments = [{ id: 1, body: 'Log · claimed: maker\nClaim token: lease-token\nClaim rule: first-holds\nClaim lease: ttl=30m', created_at: '2026-09-25T11:00:00Z' }];
+  const refused = claimDeps({ comments });
+  assert.equal(await run(['renew', '5', '--repo', REPO, '--as', 'other', '--claim-token', token], refused.deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(refused.deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment')).length, 0);
+
+  const revived = claimDeps({ comments });
+  assert.equal(await run(['renew', '5', '--repo', REPO, '--as', 'maker', '--claim-token', token], revived.deps), EXIT_CODES.OK);
+  const posted = revived.deps.gh.calls.find((args) => isCmd(args, 'issue', 'comment')).at(-1);
+  assert.match(posted, /Log · renewed: progress/);
+  assert.match(posted, /Claim identity: maker/);
+  assert.match(posted, /Claim token: lease-token/);
+  assert.equal(activeClaimStatus([...comments, { id: 2, body: posted, created_at: '2026-09-25T12:00:01Z' }]).lastActivityAt, Date.parse('2026-09-25T12:00:01Z'));
+});
+
+test('stale takeover requires exact token; plain claim works only after expiry', async () => {
+  const stale = [{ id: 1, body: 'Log · claimed: maker\nClaim token: lease-token\nClaim rule: first-holds\nClaim lease: ttl=30m escalate=20m', created_at: '2026-09-25T11:35:00Z' }];
+  const early = claimDeps({ comments: stale });
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'other'], early.deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(early.deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment')).length, 0);
+  const takeover = claimDeps({ comments: stale });
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'other', '--take-over'], takeover.deps), EXIT_CODES.OK, takeover.deps.stderr.text());
+  assert.match(takeover.deps.gh.calls.find((args) => isCmd(args, 'issue', 'comment')).at(-1), /Claim takeover: lease-token/);
+
+  const expired = [{ ...stale[0], created_at: '2026-09-25T11:29:59Z' }];
+  const ordinary = claimDeps({ comments: expired });
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'other'], ordinary.deps), EXIT_CODES.OK);
+});
+
+test('takeover confirmation exits 4 when an earlier concurrent takeover wins replay order', async () => {
+  const old = { id: 1, body: 'Log · claimed: maker\nClaim token: lease-token\nClaim rule: first-holds\nClaim lease: ttl=30m escalate=20m', created_at: '2026-09-25T11:35:00Z' };
+  const ctx = claimDeps({ comments: [old] });
+  const gh = ctx.deps.gh;
+  let commentReads = 0;
+  const wrapped = (args, opts) => {
+    const result = gh(args, opts);
+    if (isCmd(args, 'api') && args[1].includes('/comments') && result.status === 0 && ++commentReads === 2) {
+      const comments = JSON.parse(result.stdout);
+      comments.push({ id: 1000, body: 'Log · claimed: other-taker\nClaim token: other-token\nClaim rule: first-holds\nClaim takeover: lease-token', created_at: '2026-09-25T12:00:01Z' });
+      return okJson(comments);
+    }
+    return result;
+  };
+  wrapped.calls = gh.calls;
+  ctx.deps.gh = wrapped;
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'my-taker', '--take-over'], ctx.deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(ctx.deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment')).length, 1);
+});
+
 test('eligible is a read-only view of the same claim admission gate', async () => {
   const { deps, stdout } = claimDeps({ comments: [] });
   let writes = 0;
@@ -158,9 +224,42 @@ test('lease is a read-only current identity and token lookup', async () => {
   assert.equal(await run(['lease', '5', '--json', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.deepEqual(JSON.parse(stdout.text()), {
     number: 5,
-    active: { identity: 'current-worker · widgets', token, lastActivityAt: '2026-09-25T11:30:00.000Z', owner: null, ownerStatus: 'legacy' },
+    active: { identity: 'current-worker · widgets', token, lastActivityAt: '2026-09-25T11:30:00.000Z', owner: null, ownerStatus: 'legacy', lease: null },
   });
   assert.equal(writes, 0);
+});
+
+test('lease --json exposes lease progress and the injected fresh, stale, and expired states', async () => {
+  const claim = { id: 1, body: 'Log · claimed: maker\nClaim token: lease-token\nClaim rule: first-holds\nClaim lease: ttl=30m escalate=20m', created_at: '2026-09-25T11:30:00Z' };
+  const ctx = claimDeps({ comments: [claim] });
+  assert.equal(await run(['lease', '5', '--json', '--repo', REPO], ctx.deps), EXIT_CODES.OK);
+  const active = JSON.parse(ctx.stdout.text()).active;
+  assert.deepEqual(active.lease, {
+    ttlMinutes: 30, escalateMinutes: 20,
+    lastProgressAt: '2026-09-25T11:30:00.000Z',
+    escalateAt: '2026-09-25T11:50:00.000Z', expiresAt: '2026-09-25T12:00:00.000Z', state: 'expired',
+  });
+});
+
+test('renew that loses replay order to a takeover exits 4 after posting', async () => {
+  const initial = { id: 1, body: 'Log · claimed: maker\nClaim token: lease-token\nClaim rule: first-holds\nClaim lease: ttl=30m escalate=20m', created_at: '2026-09-25T11:35:00Z' };
+  const ctx = claimDeps({ comments: [initial] });
+  const gh = ctx.deps.gh;
+  let renewalPosted = false;
+  const wrapped = (args, opts) => {
+    const result = gh(args, opts);
+    if (isCmd(args, 'issue', 'comment')) renewalPosted = true;
+    if (renewalPosted && isCmd(args, 'api') && args[1].includes('/comments') && result.status === 0) {
+      const comments = JSON.parse(result.stdout);
+      comments.push({ id: 9, body: 'Log · claimed: successor\nClaim token: successor-token\nClaim rule: first-holds\nClaim takeover: lease-token', created_at: '2026-09-25T11:56:00Z' });
+      return okJson(comments);
+    }
+    return result;
+  };
+  wrapped.calls = gh.calls;
+  ctx.deps.gh = wrapped;
+  assert.equal(await run(['renew', '5', '--repo', REPO, '--as', 'maker', '--claim-token', 'lease-token'], ctx.deps), EXIT_CODES.CLAIM_LOST);
+  assert.equal(ctx.deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment')).length, 1);
 });
 
 test('lease --metadata keeps routine reads private and derives claim time from the winning current-period claim', async () => {
@@ -190,6 +289,7 @@ test('lease --metadata keeps routine reads private and derives claim time from t
       fields: { provider: 'codex', host: 'mini', session: 'synthetic-session', orchestrator: 'lead' },
       claimedAt: '2026-09-25T11:00:00.000Z',
       claimedAtStatus: 'known',
+      lease: null,
     },
   });
   for (const secret of [token, 'synthetic-native', '/private/path', 'synthetic-private-field']) {
@@ -232,7 +332,7 @@ test('lease --metadata reports unknown claim time and excludes claims from befor
   });
   assert.equal(await run(['lease', '5', '--json', '--metadata', '--repo', REPO], reopened.deps), EXIT_CODES.OK);
   assert.deepEqual(JSON.parse(reopened.stdout.text()).active, {
-    identity: 'new-worker', fields: {}, claimedAt: '2026-09-25T11:31:00.000Z', claimedAtStatus: 'known',
+    identity: 'new-worker', fields: {}, claimedAt: '2026-09-25T11:31:00.000Z', claimedAtStatus: 'known', lease: null,
   });
 });
 

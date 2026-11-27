@@ -138,6 +138,7 @@ import {
   DEFAULT_IDLE_LEASE_MS,
   evaluateClaimAvailability,
   evaluateLeaseAge,
+  leaseProjection,
   FIRST_HOLDS_CLAIM_LINE,
   isClaimComment,
   isOwnClaim,
@@ -189,16 +190,17 @@ const LOG_EVENTS = new Set(['finding', 'handoff', 'verified', 'blocked']);
 const LEGACY_TRACKER_PATHS = [
   '.tasks', 'tasks', 'TASKS.md', '.pm', join('.claude', 'tasks-system'), join('.claude', 'TASKS.md'),
 ];
-const DEFAULT_SETTINGS = { openIssueBudget: 100, automationTitlePrefixes: [], staleClaimDays: 3, openIssueBudgetCounts: null };
+const DEFAULT_SETTINGS = { openIssueBudget: 100, automationTitlePrefixes: [], staleClaimDays: 3, openIssueBudgetCounts: null, claimLeasePolicy: null };
 const VALUE_FLAGS = new Set([
   '--parent', '--blocked-by', '--priority', '--body-file', '--repo',
   '--done', '--deferred-to', '--why', '--duplicate-of', '--as', '--success', '--reconcile-key', '--claim-token', '--owner-file',
   '--provider', '--host', '--session', '--orchestrator',
+  '--lease-ttl', '--lease-escalate', '--note',
   '--owner', '--next', '--acknowledged', '--state',
   '--since', '--within-hours', '--limit', '--text-file', '--blocker-key',
   '--said', '--read-as', '--from', '--source',
 ]);
-const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned', '--claims-only', '--apply', '--metadata']);
+const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned', '--claims-only', '--apply', '--metadata', '--take-over']);
 const DAY = 86400000;
 // Read-only label in `claims`: a claim with no claim activity for this long shows as `idle`. It never moves a claim.
 const IDLE_CLAIM_MS = DEFAULT_IDLE_LEASE_MS;
@@ -492,12 +494,18 @@ function loadRepoSettings(deps, repoRoot, diagnosticStream = deps.stdout) {
     const openIssueBudget = hasOwn(parsed, 'openIssueBudget') ? parsed.openIssueBudget : DEFAULT_SETTINGS.openIssueBudget;
     const staleClaimDays = hasOwn(parsed, 'staleClaimDays') ? parsed.staleClaimDays : DEFAULT_SETTINGS.staleClaimDays;
     const openIssueBudgetCounts = hasOwn(parsed, 'openIssueBudgetCounts') ? parsed.openIssueBudgetCounts : DEFAULT_SETTINGS.openIssueBudgetCounts;
+    const claimLeasePolicy = hasOwn(parsed, 'claimLeasePolicy') ? parsed.claimLeasePolicy : null;
+    const validLeasePolicy = claimLeasePolicy === null || (isRecord(claimLeasePolicy) && isRecord(claimLeasePolicy.labels)
+      && Object.values(claimLeasePolicy.labels).every((policy) => isRecord(policy)
+        && Number.isInteger(policy.ttlMinutes) && policy.ttlMinutes >= 1 && policy.ttlMinutes <= 1440
+        && (policy.escalateMinutes === undefined || (Number.isInteger(policy.escalateMinutes)
+          && policy.escalateMinutes >= 1 && policy.escalateMinutes < policy.ttlMinutes))));
     const invalidCounts = openIssueBudgetCounts !== null && (!Array.isArray(openIssueBudgetCounts)
       || !openIssueBudgetCounts.length || openIssueBudgetCounts.some((lane) => !BUDGET_LANES.includes(lane)));
     const invalidBudget = !Number.isInteger(openIssueBudget) || openIssueBudget < 0;
     const invalidStaleDays = typeof staleClaimDays !== 'number'
       || !Number.isFinite(staleClaimDays) || staleClaimDays < 0;
-    if (invalidPrefixes || invalidBudget || invalidStaleDays || invalidCounts) {
+    if (invalidPrefixes || invalidBudget || invalidStaleDays || invalidCounts || !validLeasePolicy) {
       print(diagnosticStream, msg(
         'track-work settings are incomplete',
         'automationTitlePrefixes must contain non-empty strings, openIssueBudget must be a non-negative integer, staleClaimDays must be a non-negative finite number, and openIssueBudgetCounts must be a non-empty list of lanes (now, waiting, decisions, alerts); refusing a potentially false-clean backlog',
@@ -510,6 +518,7 @@ function loadRepoSettings(deps, repoRoot, diagnosticStream = deps.stdout) {
       automationTitlePrefixes,
       staleClaimDays,
       openIssueBudgetCounts,
+      claimLeasePolicy,
       invalid: false,
     };
   } catch {
@@ -1005,7 +1014,7 @@ function cmdLease(args, flags, deps) {
       number,
       state: 'open',
       claimStatus: active ? 'active' : 'inactive',
-      active: routineClaimMetadata(active),
+      active: routineClaimMetadata(active, deps.now()),
     }));
     return EXIT_CODES.OK;
   }
@@ -1016,6 +1025,7 @@ function cmdLease(args, flags, deps) {
     owner: active.owner,
     ownerStatus: active.ownerStatus,
     ...(Object.keys(active.fields || {}).length ? { fields: active.fields } : {}),
+    lease: leaseProjection(active, deps.now()),
   } : null }));
   return EXIT_CODES.OK;
 }
@@ -1610,11 +1620,33 @@ function cmdClaim(args, flags, deps) {
   }
   const current = resolveCurrentClaimComments(admission.issue, parsedComments.value, deps, repo);
   if (!current.ok) return EXIT_CODES.INCOMPLETE;
-  const availability = evaluateClaimAvailability({ identity, owner, comments: current.comments });
+  const leaseTtl = flags['lease-ttl'] === undefined ? null : Number(flags['lease-ttl']);
+  const leaseEscalate = flags['lease-escalate'] === undefined ? null : Number(flags['lease-escalate']);
+  if ((flags['lease-ttl'] !== undefined && (!/^\d+$/.test(flags['lease-ttl']) || !Number.isInteger(leaseTtl) || leaseTtl < 1 || leaseTtl > 1440))
+      || (flags['lease-escalate'] !== undefined && (!/^\d+$/.test(flags['lease-escalate']) || !Number.isInteger(leaseEscalate) || leaseEscalate < 1))
+      || (leaseEscalate !== null && (leaseTtl === null || leaseEscalate >= leaseTtl))) {
+    printUsage(deps, 'lease minutes must be positive integers, ttl at most 1440, and escalate less than ttl',
+      'a lease must have a safe finite duration', 'use --lease-ttl 30 [--lease-escalate 20]');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  const issueLabels = (admission.issue.labels || []).map((label) => typeof label === 'string' ? label : label.name);
+  let selectedLease = leaseTtl === null ? null : { ttlMinutes: leaseTtl, escalateMinutes: leaseEscalate };
+  if (!selectedLease && settings.claimLeasePolicy) {
+    for (const label of issueLabels) {
+      const policy = settings.claimLeasePolicy.labels[label];
+      if (policy) { selectedLease = { ttlMinutes: policy.ttlMinutes, escalateMinutes: policy.escalateMinutes ?? null }; break; }
+    }
+  }
+  const availability = evaluateClaimAvailability({ identity, owner, comments: current.comments, nowMs: deps.now() });
   const active = availability.active;
+  if (flags['take-over'] && !active) {
+    print(deps.stderr, msg(`there is no active claim to take over on #${n}`, 'takeover requires a stale or expired leased claim', 're-read lease state and retry only when takeover is eligible'));
+    return EXIT_CODES.CLAIM_LOST;
+  }
 
   const claimToken = randomUUID();
   let body = `Log · claimed: ${identity}\nClaim token: ${claimToken}\n${FIRST_HOLDS_CLAIM_LINE}`;
+  if (selectedLease) body += `\nClaim lease: ttl=${selectedLease.ttlMinutes}m${selectedLease.escalateMinutes === null ? '' : ` escalate=${selectedLease.escalateMinutes}m`}`;
 
   if (active) {
     if (availability.status === 'invalid-activity') {
@@ -1622,21 +1654,36 @@ function cmdClaim(args, flags, deps) {
       return EXIT_CODES.INCOMPLETE;
     }
     if (availability.status === 'already-owned') {
+      if (flags['take-over']) return EXIT_CODES.CLAIM_LOST;
       print(deps.stdout, `#${n} is already claimed by you — carrying on.`);
       return EXIT_CODES.OK;
     }
-    // A label match helps find the holder. Authority still comes from evaluateClaimAvailability.
-    if (claimFields.session && claimFields.session === active.fields.session) {
-      const target = `--repo ${shQuote(repo)}`;
-      print(deps.stderr, `The claim records the same session label. Inspect lease ${n} --json ${target}. If independent checkout evidence confirms you are the holder, hand off from the original checkout with the inspected --claim-token, then run claim ${n} ${target} here.`);
+    if (flags['take-over'] && !['lease-stale', 'lease-expired'].includes(availability.status)) {
+      print(deps.stderr, msg(`the active claim on #${n} is not eligible for takeover`, 'only a stale or expired leased claim can be taken over', 'wait until the escalation or expiry boundary and re-read lease state'));
+      return EXIT_CODES.CLAIM_LOST;
     }
-    // Held at any age: quiet comments, no commits, a missing branch or a failed lookup say nothing about the session.
-    print(deps.stderr, msg(
-      `#${n} was already claimed by ${active.identity} at ${active.earliest.created_at} (last claim activity ${new Date(active.lastActivityAt).toISOString()})`,
-      'two agents working the same issue waste effort and can conflict, and a quiet claim may belong to a session that is still working',
-      `pick another issue, ask the claimant to hand off, or ${claimReleaseRoute(n, active.identity)}`
-    ));
-    return EXIT_CODES.CLAIM_LOST;
+    if (!flags['take-over'] && availability.status === 'lease-stale') {
+      print(deps.stderr, msg(`the active claim on #${n} is stale but has not expired`, 'takeover requires naming the active token', `run claim ${n} --take-over after verifying lease ${n} --json`));
+      return EXIT_CODES.CLAIM_LOST;
+    }
+    const mayReplace = availability.status === 'lease-expired'
+      || (flags['take-over'] && availability.status === 'lease-stale');
+    if (mayReplace) {
+      if (flags['take-over']) body += `\nClaim takeover: ${active.token}`;
+    } else {
+      // A label match helps find the holder. Authority still comes from evaluateClaimAvailability.
+      if (claimFields.session && claimFields.session === active.fields.session) {
+        const target = `--repo ${shQuote(repo)}`;
+        print(deps.stderr, `The claim records the same session label. Inspect lease ${n} --json ${target}. If independent checkout evidence confirms you are the holder, hand off from the original checkout with the inspected --claim-token, then run claim ${n} ${target} here.`);
+      }
+      // Quiet age alone does not release an unleased claim or satisfy a leased escalation.
+      print(deps.stderr, msg(
+        `#${n} was already claimed by ${active.identity} at ${active.earliest.created_at} (last claim activity ${new Date(active.lastActivityAt).toISOString()})`,
+        'two agents working the same issue waste effort and can conflict, and a quiet claim may belong to a session that is still working',
+        `pick another issue, ask the claimant to hand off, or ${claimReleaseRoute(n, active.identity)}`
+      ));
+      return EXIT_CODES.CLAIM_LOST;
+    }
   }
 
   if (owner) {
@@ -1689,6 +1736,61 @@ function cmdClaim(args, flags, deps) {
     return EXIT_CODES.CLAIM_LOST;
   }
   print(deps.stdout, `Claimed #${n}: ${posted.result.stdout.trim()}`);
+  return EXIT_CODES.OK;
+}
+
+function cmdRenew(args, flags, deps) {
+  const n = parseIssueNumber(args[0]);
+  const identity = flags.as;
+  const token = flags['claim-token'];
+  const note = flags.note ?? 'progress';
+  if (n === null || typeof identity !== 'string' || !identity.trim() || typeof token !== 'string' || !token.trim()
+      || typeof note !== 'string' || !note.trim() || /[\r\n\u0000-\u001f\u007f]/.test(identity + note)
+      || /[\r\n\s]/.test(token)) {
+    printUsage(deps, 'renew needs an issue, --as identity, --claim-token token and optional single-line --note',
+      'renewal must name the current holder exactly', 'run `issue.mjs renew N --as "identity" --claim-token "token" [--note "progress"]`');
+    return EXIT_CODES.USAGE_ERROR;
+  }
+  const repo = repoOrFail(flags, deps);
+  if (!repo) return EXIT_CODES.GH_FAILURE;
+  const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate'];
+  const readCurrent = () => {
+    const issueRead = loadClaimIssue(deps, repo, n);
+    if (!issueRead.ok || issueRead.issue.state !== 'open') return { ok: false };
+    const result = execGh(deps, commentsArgs);
+    if (!result) return { ok: false };
+    const parsed = readPaginated(result, 'renew comments', isIssueComment);
+    if (!parsed.ok) return { ok: false };
+    const current = resolveCurrentClaimComments(issueRead.issue, parsed.value, deps, repo);
+    return current.ok ? { ok: true, active: activeClaimStatus(current.comments) } : { ok: false };
+  };
+  const before = readCurrent();
+  if (!before.ok) {
+    print(deps.stderr, msg(`claim state for #${n} could not be confirmed`, 'renewal requires a complete current issue read', 'repair issue access and retry'));
+    return EXIT_CODES.INCOMPLETE;
+  }
+  if (before.active?.token !== token || before.active?.identity !== identity) {
+    print(deps.stderr, msg(`the active claim on #${n} does not match this identity and token`, 'only its current holder can renew', 're-read lease state and retry with the active holder values'));
+    return EXIT_CODES.CLAIM_LOST;
+  }
+  const body = `Log · renewed: ${note}\nClaim token: ${token}\nClaim identity: ${identity}`;
+  const commentArgs = ['issue', 'comment', String(n), '--repo', repo, '--body', body];
+  if (flags['dry-run']) {
+    printDryRun(deps, [commentArgs]);
+    return EXIT_CODES.OK;
+  }
+  const posted = execMutation(deps, commentArgs);
+  if (!posted.ok) return posted.code;
+  const after = readCurrent();
+  if (!after.ok) {
+    print(deps.stdout, `Renewal on #${n} may have applied, but active ownership could not be confirmed; re-read before continuing.`);
+    return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
+  }
+  if (after.active?.token !== token || after.active?.identity !== identity) {
+    print(deps.stderr, msg(`renewal on #${n} did not land on the active claim`, 'a takeover or replacement won the replay order', 'stop work and re-read the active lease'));
+    return EXIT_CODES.CLAIM_LOST;
+  }
+  print(deps.stdout, `Renewed claim on #${n}.`);
   return EXIT_CODES.OK;
 }
 
@@ -3443,6 +3545,8 @@ function printHelp(deps) {
     'Commands:',
     '  new <kind> "<title>" [--parent N] [--blocked-by N,M] [--priority P0|P1] [--body-file F] [--reconcile-key K] [--dry-run] [--repo O/R]',
     '  claim <N> [--as "<identity>"] [--owner-file F] [--provider P] [--host H] [--session S] [--orchestrator O] [--dry-run] [--repo O/R]',
+    '      [--lease-ttl MINUTES] [--lease-escalate MINUTES] [--take-over] (lease flags are opt-in; takeover names the active stale lease token)',
+    '  renew <N> --as "<identity>" --claim-token T [--note TEXT] [--dry-run] [--repo O/R] (records holder progress)',
     '      (the four fields are optional and informational; they default from TRACK_WORK_PROVIDER/HOST/SESSION/ORCHESTRATOR and never affect ownership)',
     '  lease <N> --json [--metadata] [--repo O/R] (read-only active claim; metadata omits handoff token and owner record)',
     '  claims [--json] [--within-hours N] [--repo O/R] (read-only list of every active claim: issue, identity, claimed-at, last activity, age, live/idle/stale label (labels never move a claim); 1 search + 1 comments call per issue with a claim comment; --within-hours N lists only issues updated in the last N hours)',
@@ -3483,7 +3587,7 @@ function printHelp(deps) {
 // C0/C1 controls (includes CR, LF, NEL, DEL) plus the Unicode line and paragraph separators.
 const CLAIM_IDENTITY_FORBIDDEN = /\p{Cc}|\p{Zl}|\p{Zp}/u;
 
-const COMMANDS = { new: cmdNew, claim: cmdClaim, lease: cmdLease, claims: cmdClaims, ready: cmdReady, sweep: cmdSweep, eligible: cmdEligible, owner: cmdOwner, log: cmdLog, state: cmdState, close: cmdClose, answer: cmdAnswer, link: cmdLink, report: cmdReport, setup: cmdSetup };
+const COMMANDS = { new: cmdNew, claim: cmdClaim, renew: cmdRenew, lease: cmdLease, claims: cmdClaims, ready: cmdReady, sweep: cmdSweep, eligible: cmdEligible, owner: cmdOwner, log: cmdLog, state: cmdState, close: cmdClose, answer: cmdAnswer, link: cmdLink, report: cmdReport, setup: cmdSetup };
 
 export async function run(argv, deps) {
   if (argv.includes('--claims-only') && argv[0] !== 'report') {
