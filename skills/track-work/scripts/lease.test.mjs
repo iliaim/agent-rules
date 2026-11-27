@@ -101,6 +101,31 @@ test('claim fields are informational: they never change who owns a claim', async
 
 const FIRST_HOLDS = '\nClaim rule: first-holds';
 
+test('invalid legacy claim timestamps preserve origin/main replay ordering', () => {
+  const claim = (id, identity, created_at) => ({
+    id, created_at, body: `Log · claimed: ${identity}\nClaim token: ${identity}-token`,
+  });
+  // With an invalid date the origin comparator falls through to numeric id. The valid claim therefore
+  // replays after the invalid one and remains active, even though it appears earlier in the input.
+  const validWinner = claim(3, 'valid', '2026-10-20T00:00:00Z');
+  const oneInvalid = activeClaimStatus([
+    validWinner,
+    claim(1, 'invalid', 'not-a-timestamp'),
+  ]);
+  assert.equal(oneInvalid.identity, 'valid');
+  assert.equal(oneInvalid.token, 'valid-token');
+
+  // Mixed valid and invalid unleased claims also follow the old id/input fallback.
+  const mixed = activeClaimStatus([
+    claim(3, 'valid-last-by-id', '2026-10-20T00:00:00Z'),
+    claim(2, 'invalid-middle', 'not-a-timestamp'),
+    claim(1, 'invalid-first', 'also-not-a-timestamp'),
+  ]);
+  assert.equal(mixed.identity, 'valid-last-by-id');
+  assert.equal(mixed.token, 'valid-last-by-id-token');
+  assert.equal(mixed.lastActivityAt, Date.parse('2026-10-20T00:00:00Z'));
+});
+
 test('claim lease lines require one valid line and valid escalation bounds', () => {
   assert.deepEqual(claimLeaseFromBody('Log · claimed: w\nClaim lease: ttl=30m escalate=20m'), { ttlMinutes: 30, escalateMinutes: 20 });
   assert.deepEqual(claimLeaseFromBody('Log · claimed: w\nClaim lease: ttl=30m'), { ttlMinutes: 30, escalateMinutes: null });

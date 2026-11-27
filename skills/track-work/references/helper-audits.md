@@ -9,15 +9,18 @@ an ambiguous mutation or closure audit.
   released work; there is no cooldown or override flag. Comment dates do not create waits;
   unresolved prerequisites remain enforced through the canonical issue body, labels and dependencies.
 - For the ordinary claim/handoff workflow, see [Working an issue](issue-operations.md#working-an-issue).
-- **A claim moves on evidence about its session, never on age.** Another session's active claim changes hands
-  in exactly two ways: its holder hands it off, or someone holding evidence that the holding session has ended
-  records a handoff for it (below). Nothing else moves it: not how long it has been quiet, not missing comments or
-  commits, not a branch that is missing from GitHub, not a failed, timed-out or empty lookup. `claim N` exits 4
-  on any foreign claim, however old, and names both routes; `eligible` answers `claimable: false`,
-  `claimStatus: active-claim`. No evidence and an unknown answer both mean hold, and the case is reported.
-  The helper never reads provider or host session records and cannot verify evidence: it records the evidence
-  with the release, and whoever writes the handoff answers for it.
-- **What counts as evidence that a session ended:**
+- **Unleased claims do not move on age.** A foreign unleased claim changes hands when its holder hands it off,
+  or someone holding evidence that the holding session has ended records a handoff for it (below). `claim N`
+  exits 4 and `eligible` reports `claimable: false`, `claimStatus: active-claim` until then. No evidence and an
+  unknown answer both mean hold, and the case is reported. The helper never reads provider or host session
+  records and cannot verify evidence: it records the evidence with the release, and whoever writes the handoff
+  answers for it.
+- **Leased claims use progress age.** Renew progress with `renew N` or matching token-bearing `Log ·` activity
+  before the TTL. At the escalation time the lease is `lease-stale`; `eligible` reports
+  `claimable: false`, `takeoverEligible: true`, and `claim --take-over` can claim it. At the TTL it is
+  `lease-expired`; `eligible` reports `claimable: true` and a plain `claim N` can claim it. A fresh leased
+  claim and an unleased claim both report `active-claim` while held. Lease age does not alter unleased claims.
+- **What counts as evidence that an unleased session ended:**
   - a provider or host record that the session recorded on the claim has stopped and cannot carry on: a
     stopped, killed or exited worker-lifecycle record, or a provider record that the session ended, re-checked
     immediately before the handoff (a resumable session that ended can be resumed);

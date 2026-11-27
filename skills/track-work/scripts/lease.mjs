@@ -187,11 +187,10 @@ export function activeClaimStatus(comments) {
       || ((comment.body || '').startsWith('Log · ') && /^Claim token: [^\s]+/m.test(comment.body || '')))
     .map((comment, index) => ({ comment, index }))
     .sort((a, b) => {
-      const at = Date.parse(a.comment.created_at);
-      const bt = Date.parse(b.comment.created_at);
-      if (Number.isFinite(at) !== Number.isFinite(bt)) return Number.isFinite(at) ? -1 : 1;
-      const timeDiff = at - bt;
-      if (Number.isFinite(timeDiff) && timeDiff) return timeDiff;
+      // Preserve legacy replay: invalid dates make the time difference NaN, which
+      // falls through to the same id/input-order tie breakers as origin/main.
+      const timeDiff = new Date(a.comment.created_at) - new Date(b.comment.created_at);
+      if (timeDiff) return timeDiff;
       if (Number.isInteger(a.comment.id) && Number.isInteger(b.comment.id) && a.comment.id !== b.comment.id) {
         return a.comment.id - b.comment.id;
       }
