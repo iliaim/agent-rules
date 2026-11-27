@@ -3,7 +3,7 @@ name: Bug
 about: Something is broken or wrong (including a live incident)
 title: ""
 labels: ["type:bug"]
-required: ["What is wrong", "Expected", "Impact", "Acceptance criteria", "Verification"]
+required: ["What is wrong", "Expected", "Impact", "Touch surface", "Acceptance criteria", "Verification"]
 ---
 
 ## What is wrong
@@ -29,8 +29,10 @@ Evidence limits: <what the current evidence cannot establish>
 Executor: <provider, exact session and host when available; never invent an identity>
 Approach / next action: <one short line; update at meaningful milestones, no approval or clock wait>
 
+## Touch surface
+- `<path/to/file>` (`<create|modify|delete|migrate|config|docs|read-only>`) — <what changes, or `- None — <reason>`>
+
 ## Root cause
-Files: <known file or folder to start from, if useful>
 <supported cause and source, if known>
 
 ## Acceptance criteria

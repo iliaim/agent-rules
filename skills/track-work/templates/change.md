@@ -3,7 +3,7 @@ name: Change request
 about: A new capability, improvement, removal or refactor with a real outcome
 title: ""
 labels: ["type:change"]
-required: ["Objective", "Proposed change", "Success criteria", "Acceptance criteria", "Verification"]
+required: ["Objective", "Proposed change", "Touch surface", "Success criteria", "Acceptance criteria", "Verification"]
 ---
 
 ## Objective
@@ -14,8 +14,10 @@ Executor: <provider, exact session and host when available; never invent an iden
 Approach / next action: <one short line; update at meaningful milestones, no approval or clock wait>
 
 ## Proposed change
-Files: <known file or folder to start from, if useful>
 <what changes for users or operators; include a relevant route or owning record when it helps locate the work>
+
+## Touch surface
+- `<path/to/file>` (`<create|modify|delete|migrate|config|docs|read-only>`) — <what changes, or `- None — <reason>`>
 
 ## Success criteria
 <target or explicit decision rule, evidence source, observation window and when it will be checked. Keep later proof as an unchecked criterion with its review trigger; create a `Verify:` child only when it needs its own owner, worker or independently managed check, following deliver-change>

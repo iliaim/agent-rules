@@ -1074,3 +1074,100 @@ test('new decide: a Search words search that times out says so in one line and t
   assert.equal(limited[0][1].timeoutMs, 15000);
   assert.ok(isWordsSearch(limited[0][0]));
 });
+
+test('parseTouchSurface: parses all 8 ops, None, globs, normalization, and flags malformed lines', async () => {
+  const { parseTouchSurface } = await import('./issue-content.mjs');
+  const body = [
+    '## Touch surface',
+    '- `./scripts//a.mjs` (`create`) — new script',
+    '- `scripts/b.mjs` (`modify`) — edit script',
+    '- `scripts/old.mjs` (`delete`) — remove old',
+    '- `infra/db/001.sql` (`migrate`) — schema change',
+    '- `package.json` (`config`) — bump script',
+    '- `docs/guide.md` (`docs`) — update docs',
+    '- `scripts/build/*.mjs` (`read-only`) — contract ref',
+    '<!-- - `ignored.mjs` (`modify`) — inside comment -->',
+    '```markdown',
+    '- `fenced.mjs` (`modify`) — inside fence',
+    '```',
+    '- `<placeholder/path>` (`<create|modify>`) — <ignored>',
+    '- `bad/broad/*` (`modify`) — valid folder glob',
+    '- `*` (`modify`) — overly broad',
+    '- `https://example.com/a` (`modify`) — URL rejected',
+    '- `scripts/c.mjs` (`bogus`) — invalid op',
+  ].join('\n');
+  const parsed = parseTouchSurface(body);
+  assert.equal(parsed.present, true);
+  assert.equal(parsed.hasNone, false);
+  assert.equal(parsed.entries.length, 8);
+  assert.equal(parsed.entries[0].path, 'scripts/a.mjs');
+  assert.equal(parsed.entries[0].isWrite, true);
+  assert.equal(parsed.entries[6].isGlob, true);
+  assert.equal(parsed.entries[6].isWrite, false);
+  assert.equal(parsed.malformed.length, 3);
+
+  const noneParsed = parseTouchSurface('## Touch surface\n* None — GitHub-only label cleanup');
+  assert.equal(noneParsed.present, true);
+  assert.equal(noneParsed.hasNone, true);
+  assert.equal(noneParsed.entries.length, 1);
+  assert.equal(noneParsed.entries[0].op, 'none');
+  assert.equal(noneParsed.entries[0].isWrite, false);
+  assert.deepEqual(noneParsed.malformed, []);
+});
+
+test('findProseDependencies: detects blocked-by and parent prose while ignoring safe contexts', async () => {
+  const { findProseDependencies } = await import('./issue-content.mjs');
+  const body = [
+    '## Objective',
+    'This depends on #10 and is blocked by #11, #12.',
+    'Also part of #20 and after #10.',
+    'Related: #30',
+    'Refs #31',
+    'Waiting: Needs: #32',
+    '<!-- depends on #40 -->',
+    '```',
+    'depends on #41',
+    '```',
+    '## Verification',
+    'Run after #50 lands.',
+    '## Acceptance decisions',
+    '- AC1: dropped — depends on #60',
+  ].join('\n');
+  const deps = findProseDependencies(body);
+  assert.deepEqual(
+    deps.map((d) => ({ number: d.number, kind: d.kind })),
+    [
+      { number: 10, kind: 'blocked-by' },
+      { number: 11, kind: 'blocked-by' },
+      { number: 12, kind: 'blocked-by' },
+      { number: 20, kind: 'parent' },
+    ],
+  );
+});
+
+test('new: warns on malformed Touch surface and unlinked prose dependencies without blocking, and suppresses when linked', async () => {
+  const createOk = [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }];
+  const badTs = makeDeps({ gh: routerGh([noDuplicates, zeroBacklog, createOk]) });
+  const badBody = GOOD_BUG_BODY.replace(
+    '- `scripts/check-odds.mjs` (`modify`) — restore odds feed',
+    '- `https://example.com` (`bogus`) — bad'
+  ) + '\nDepends on #42 and part of #9.\n';
+  const badPath = writeFixture(badTs.repoDir, 'bad.md', badBody);
+  assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', badPath], badTs.deps), EXIT_CODES.OK);
+  assert.match(badTs.stdout.text(), /Touch surface.*malformed line/);
+  assert.match(badTs.stdout.text(), /prose dependency \(Depends on #42\) is not linked via --blocked-by/);
+  assert.match(badTs.stdout.text(), /prose dependency \(part of #9\) is not linked via --parent/);
+
+  const linked = makeDeps({
+    gh: routerGh([
+      noDuplicates,
+      zeroBacklog,
+      [(a) => isCmd(a, 'api', 'repos/acme/widgets/issues/9'), okJson({ number: 9, state: 'open', labels: [] })],
+      createOk,
+    ]),
+  });
+  const linkedBody = GOOD_BUG_BODY + '\nDepends on #42 and part of #9.\n';
+  const linkedPath = writeFixture(linked.repoDir, 'linked.md', linkedBody);
+  assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--blocked-by', '42', '--parent', '9', '--body-file', linkedPath], linked.deps), EXIT_CODES.OK);
+  assert.doesNotMatch(linked.stdout.text(), /prose dependency/);
+});

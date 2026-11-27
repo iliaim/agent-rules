@@ -27,6 +27,9 @@ Every visitor to the odds page for the main event sees no odds right now.
 ## Evidence
 See https://example.com/screenshot.png
 
+## Touch surface
+- \`scripts/check-odds.mjs\` (\`modify\`) — restore odds feed
+
 ## Root cause
 Data feed stopped updating after the last deploy.
 
@@ -43,6 +46,9 @@ Redesigning the odds table layout
 
 const TASK_BODY = (criteria) => `## Objective
 Make the odds table refresh on its own.
+
+## Touch surface
+- \`scripts/check-odds.mjs\` (\`modify\`) — refresh odds table
 
 ## Acceptance criteria
 ${criteria}

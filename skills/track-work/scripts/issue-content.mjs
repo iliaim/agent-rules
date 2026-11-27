@@ -84,12 +84,10 @@ export function parseAcceptanceCriteria(body) {
 
 const GATED_CHECKLIST_SECTIONS = new Set(['Acceptance criteria', 'Success criteria']);
 
-// Unticked task-list items in sections other than Acceptance/Success criteria. CommonMark fences
-// close only on the same delimiter and at least the opener length. Only a line starting with <!--
-// opens a multi-line HTML comment; inline/unclosed markers remain visible. Untouched template
-// placeholders (- [ ] 1. <...>) aren't work. An epic's unchecked build-order item still is.
-export function uncheckedTaskItems(body) {
-  const items = [];
+// Iterate non-fenced, non-HTML-comment lines with their enclosing `## Heading` section.
+// CommonMark fences close only on the same delimiter and at least the opener length.
+// Only a line starting with <!-- opens a multi-line HTML comment; inline/unclosed markers remain visible.
+function forEachVisibleLine(body, onLine) {
   let section = null;
   let fence = null;
   let inComment = false;
@@ -121,14 +119,119 @@ export function uncheckedTaskItems(body) {
       section = heading[1].trim();
       continue;
     }
-    if (GATED_CHECKLIST_SECTIONS.has(section)) continue;
-    const item = line.match(/^\s*(?:[-*+]|\d+[.)])\s+\[ \]\s+(\S.*)$/);
-    if (!item) continue;
-    const text = item[1].replace(/\p{Cc}/gu, ' ').trim();
-    if (/^(?:\d+[.)]\s*)?<[^<>]{3,}>\.?$/.test(text)) continue;
-    items.push(text);
+    onLine(line, section);
   }
+}
+
+// Unticked task-list items in sections other than Acceptance/Success criteria. Untouched template
+// placeholders (- [ ] 1. <...>) aren't work. An epic's unchecked build-order item still is.
+export function uncheckedTaskItems(body) {
+  const items = [];
+  forEachVisibleLine(body, (line, section) => {
+    if (GATED_CHECKLIST_SECTIONS.has(section)) return;
+    const item = line.match(/^\s*(?:[-*+]|\d+[.)])\s+\[ \]\s+(\S.*)$/);
+    if (!item) return;
+    const text = item[1].replace(/\p{Cc}/gu, ' ').trim();
+    if (/^(?:\d+[.)]\s*)?<[^<>]{3,}>\.?$/.test(text)) return;
+    items.push(text);
+  });
   return items;
+}
+
+export const TOUCH_SURFACE_OPS = new Set(['create', 'modify', 'delete', 'migrate', 'config', 'docs', 'read-only', 'none']);
+export const WRITE_TOUCH_OPS = new Set(['create', 'modify', 'delete', 'migrate', 'config', 'docs']);
+
+const BROAD_GLOBS = new Set(['*', '**', '**/*', '.', '/', './']);
+
+export function parseTouchSurface(body) {
+  const rawSection = parseSections(body)['Touch surface'];
+  if (rawSection === undefined) return { present: false, entries: [], malformed: [], hasNone: false };
+
+  const entries = [];
+  const malformed = [];
+  let hasNone = false;
+
+  forEachVisibleLine(rawSection, (line) => {
+    const trimmed = line.trim();
+    if (!trimmed || /<[^<>\n]{3,}>/.test(trimmed)) return;
+
+    const noneMatch = trimmed.match(/^(?:[-*+])\s+`?none`?\s*[—–-]\s*(.*)$/i);
+    if (noneMatch) {
+      entries.push({ path: null, op: 'none', description: noneMatch[1].trim(), isGlob: false, isWrite: false });
+      hasNone = true;
+      return;
+    }
+
+    const entryMatch = trimmed.match(/^(?:[-*+])\s+`?([^`\s()]+)`?\s+\(`?([a-zA-Z-]+)`?\)(?:\s*[—–-]\s*(.*))?$/);
+    if (!entryMatch) {
+      malformed.push(trimmed);
+      return;
+    }
+
+    if (/^https?:\/\//i.test(entryMatch[1])) {
+      malformed.push(trimmed);
+      return;
+    }
+    const rawPath = entryMatch[1].replace(/^\.\//, '').replace(/\/{2,}/g, '/');
+    const op = entryMatch[2].toLowerCase();
+    const description = (entryMatch[3] || '').trim();
+
+    if (!rawPath || BROAD_GLOBS.has(rawPath)) {
+      malformed.push(trimmed);
+      return;
+    }
+    if (!TOUCH_SURFACE_OPS.has(op) || op === 'none') {
+      malformed.push(trimmed);
+      return;
+    }
+
+    entries.push({
+      path: rawPath,
+      op,
+      description,
+      isGlob: /[*?[\]]/.test(rawPath),
+      isWrite: WRITE_TOUCH_OPS.has(op),
+    });
+  });
+
+  return { present: true, entries, malformed, hasNone };
+}
+
+const PROSE_IGNORED_SECTIONS = new Set(['Verification', 'Acceptance decisions']);
+const BLOCKED_BY_PHRASE = /\b(depends\s+on|blocked\s+by|waits?\s+(?:on|for)|requires|after|follows|builds\s+on)\s+(#\d+(?:\s*(?:,|and)\s*#\d+)*)\b/gi;
+const PARENT_PHRASE = /\b(part\s+of|child\s+of|sub-?issue\s+of|under\s+epic)\s+#([1-9]\d*)\b/gi;
+
+export function findProseDependencies(body) {
+  const results = [];
+  const seen = new Set();
+
+  forEachVisibleLine(body, (line, section) => {
+    if (PROSE_IGNORED_SECTIONS.has(section)) return;
+    const trimmed = line.trim();
+    if (!trimmed || /^(?:Related:|Refs\s|Waiting:)/i.test(trimmed)) return;
+
+    for (const match of trimmed.matchAll(BLOCKED_BY_PHRASE)) {
+      const phrase = match[1].replace(/\s+/g, ' ').trim();
+      for (const numMatch of match[2].matchAll(/#([1-9]\d*)\b/g)) {
+        const number = Number(numMatch[1]);
+        const key = `blocked-by:${number}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        results.push({ number, kind: 'blocked-by', phrase, line: trimmed });
+      }
+    }
+
+    for (const match of trimmed.matchAll(PARENT_PHRASE)) {
+      const phrase = match[1].replace(/\s+/g, ' ').trim();
+      const number = Number(match[2]);
+      const key = `parent:${number}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      results.push({ number, kind: 'parent', phrase, line: trimmed });
+    }
+  });
+
+  return results;
 }
 
 export function uncheckedTaskItemsSummary(items) {

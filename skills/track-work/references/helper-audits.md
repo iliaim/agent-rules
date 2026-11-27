@@ -130,7 +130,7 @@ message and exits 6 before emitting report JSON; pass `--repo owner/name` to byp
 This result is not a full backlog or closure audit. Plain `report` and mutation commands retain their
 existing synchronous behavior.
 
-Run `report` when you triage or need an audited backlog count. A parent whose
+Run `report` when you triage or need an audited backlog count. `report` and `report --json` also surface advisory-only `touchSurfaceCollisions` and `proseDependencies` without changing exit codes (`new` and `report` never block on these signals). A parent whose
 children are all closed is a prompt to check it, not a reason to close it: its own criteria often reach
 beyond the children that were filed, so close it only when those criteria are met.
 
