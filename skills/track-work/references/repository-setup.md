@@ -31,8 +31,8 @@ implications and forward-fix path; "revert the PR" is not universal.
 
 Optional `.github/track-work.json`: `openIssueBudget` (default 100), `automationTitlePrefixes`
 (default none), `staleClaimDays` (default 3; only the age at which read-only output labels a claim quiet;
-quiet reporting never releases or takes over a claim), `claimLeasePolicy` (optional label-to-TTL defaults
-for claims), `openIssueBudgetCounts` (default absent: every non-automation
+quiet reporting never releases or takes over a claim), `claimLeasePolicy` (optional `labels` and `default` TTL/escalate policy
+for claims), `domainLabels` (optional allowed `domain:<name>` labels for `new --domain`), `openIssueBudgetCounts` (default absent: every non-automation
 open issue counts). Set it to a list of lanes, e.g. `["now", "decisions"]`, to count only those. Lanes, first
 match wins: `alerts` (automation prefix or `[bot-alert]`), `waiting` (`Verify:` title or `waiting` label),
 `decisions` (`needs:owner`), `now` (the rest); the pinned `Backlog health` issue never counts. `report`

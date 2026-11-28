@@ -73,6 +73,31 @@ test('claim writes explicit and label-policy lease lines; unconfigured claims ke
   const unleased = claimDeps({ comments: [] });
   assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'maker'], unleased.deps), EXIT_CODES.OK);
   assert.doesNotMatch(unleased.deps.gh.calls.find((args) => isCmd(args, 'issue', 'comment')).at(-1), /Claim lease:/);
+
+  const multi = claimDeps({ comments: [], issueLabels: [{ name: 'type:bug' }, { name: 'priority:P0' }] });
+  multi.deps.fs.mkdirSync(join(multi.repoDir, '.github'), { recursive: true });
+  multi.deps.fs.writeFileSync(join(multi.repoDir, '.github', 'track-work.json'), JSON.stringify({
+    claimLeasePolicy: {
+      labels: {
+        'type:bug': { ttlMinutes: 120, escalateMinutes: 60 },
+        'priority:P0': { ttlMinutes: 30, escalateMinutes: 20 },
+      },
+      default: { ttlMinutes: 720, escalateMinutes: 480 },
+    },
+  }));
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'maker'], multi.deps), EXIT_CODES.OK);
+  assert.match(multi.deps.gh.calls.find((args) => isCmd(args, 'issue', 'comment')).at(-1), /Claim lease: ttl=30m escalate=20m/);
+
+  const fallback = claimDeps({ comments: [], issueLabels: [{ name: 'type:task' }, { name: 'priority:P2' }] });
+  fallback.deps.fs.mkdirSync(join(fallback.repoDir, '.github'), { recursive: true });
+  fallback.deps.fs.writeFileSync(join(fallback.repoDir, '.github', 'track-work.json'), JSON.stringify({
+    claimLeasePolicy: {
+      labels: { 'priority:P0': { ttlMinutes: 30, escalateMinutes: 20 } },
+      default: { ttlMinutes: 720, escalateMinutes: 480 },
+    },
+  }));
+  assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'maker'], fallback.deps), EXIT_CODES.OK);
+  assert.match(fallback.deps.gh.calls.find((args) => isCmd(args, 'issue', 'comment')).at(-1), /Claim lease: ttl=720m escalate=480m/);
 });
 
 test('renew refuses a non-holder without posting and revives an expired holder when uncontested', async () => {

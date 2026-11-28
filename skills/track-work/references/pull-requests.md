@@ -46,9 +46,10 @@ Replace example placeholders with observed facts before publishing; no passing c
 
 ## Reference versus automatic closure
 
-**Default for helper-managed issues: `Refs #N`, verified evidence, then helper `close`.** `Refs` is
-our non-closing convention, not a GitHub closing keyword. Use it for partial implementation and for
-deployment, event, traffic or business proof that remains outstanding.
+**Use `Closes #N` for single-PR tasks** when all acceptance criteria are verified before merge and no
+post-deploy `Verify:` proof remains. **Reserve `Refs #N`** for multi-PR slices (partial
+implementation) or when post-deploy, event, traffic or business proof remains outstanding (followed by
+helper `close`).
 
 GitHub closing keywords such as `Closes #42` operate from PR descriptions targeting the default
 branch. Repeat the keyword for each issue; use `Closes owner/repo#42` across repositories. Commit

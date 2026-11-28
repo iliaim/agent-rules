@@ -1162,7 +1162,7 @@ test('new: warns on malformed Touch surface and unlinked prose dependencies with
     gh: routerGh([
       noDuplicates,
       zeroBacklog,
-      [(a) => isCmd(a, 'api', 'repos/acme/widgets/issues/9'), okJson({ number: 9, state: 'open', labels: [] })],
+      [(a) => isCmd(a, 'api') && a[1] === 'repos/acme/widgets/issues/9', okJson({ number: 9, state: 'open', title: 'Parent epic', body: '', labels: [] })],
       createOk,
     ]),
   });
@@ -1170,4 +1170,53 @@ test('new: warns on malformed Touch surface and unlinked prose dependencies with
   const linkedPath = writeFixture(linked.repoDir, 'linked.md', linkedBody);
   assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--blocked-by', '42', '--parent', '9', '--body-file', linkedPath], linked.deps), EXIT_CODES.OK);
   assert.doesNotMatch(linked.stdout.text(), /prose dependency/);
+});
+
+test('new: --domain validates against domainLabels, inherits domain with --parent even when --priority is set, and warns when omitted', async () => {
+  const createOk = [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' }];
+  const withDomains = (routes) => {
+    const ctx = makeDeps({ gh: routerGh(routes), git: (args) => args[0] === 'config' ? { status: 0, stdout: 'https://github.com/acme/widgets.git\n', stderr: '' } : { status: 0, stdout: '', stderr: '' } });
+    ctx.deps.fs.mkdirSync(join(ctx.repoDir, '.github'), { recursive: true });
+    ctx.deps.fs.writeFileSync(join(ctx.repoDir, '.github', 'track-work.json'), JSON.stringify({
+      domainLabels: ['domain:picks', 'domain:site-ui', 'domain:agents'],
+    }));
+    return ctx;
+  };
+
+  for (const flagVal of ['picks', 'domain:site-ui']) {
+    const ctx = withDomains([noDuplicates, zeroBacklog, createOk]);
+    const bodyPath = writeFixture(ctx.repoDir, 'bug.md', GOOD_BUG_BODY);
+    assert.equal(await run(['new', 'bug', 'Odds broken', '--domain', flagVal, '--repo', REPO, '--body-file', bodyPath], ctx.deps), EXIT_CODES.OK);
+    const createCall = ctx.deps.gh.calls.find((a) => isCmd(a, 'issue', 'create'));
+    const labels = createCall[createCall.indexOf('--label') + 1].split(',');
+    assert.ok(labels.includes(flagVal.startsWith('domain:') ? flagVal : `domain:${flagVal}`), `expected domain label in ${labels}`);
+    assert.doesNotMatch(ctx.stdout.text(), /no domain label set/);
+  }
+
+  const bad = withDomains([noDuplicates, zeroBacklog, createOk]);
+  const badPath = writeFixture(bad.repoDir, 'bug.md', GOOD_BUG_BODY);
+  assert.equal(await run(['new', 'bug', 'Odds broken', '--domain', 'needs:owner', '--repo', REPO, '--body-file', badPath], bad.deps), EXIT_CODES.USAGE_ERROR);
+  assert.equal(bad.deps.gh.calls.filter((a) => isCmd(a, 'issue', 'create')).length, 0);
+
+  const inherited = withDomains([
+    noDuplicates,
+    zeroBacklog,
+    [(a) => isCmd(a, 'api', 'repos/acme/widgets/issues/9'), okJson({
+      number: 9, state: 'open', title: 'Parent epic', body: '', html_url: `https://github.com/${REPO}/issues/9`, url: `https://api.github.com/repos/${REPO}/issues/9`, labels: [{ name: 'priority:P1' }, { name: 'domain:site-ui' }, { name: 'domain:agents' }],
+    })],
+    createOk,
+  ]);
+  const inhPath = writeFixture(inherited.repoDir, 'bug.md', GOOD_BUG_BODY);
+  assert.equal(await run(['new', 'bug', 'Odds broken', '--parent', '9', '--priority', 'P0', '--repo', REPO, '--body-file', inhPath], inherited.deps), EXIT_CODES.OK);
+  const inhCreate = inherited.deps.gh.calls.find((a) => isCmd(a, 'issue', 'create'));
+  const inhLabels = inhCreate[inhCreate.indexOf('--label') + 1].split(',');
+  assert.ok(inhLabels.includes('priority:P0'));
+  assert.ok(!inhLabels.includes('priority:P1'));
+  assert.ok(inhLabels.includes('domain:agents'), `expected deterministic sorted domain:agents in ${inhLabels}`);
+  assert.match(inherited.stdout.text(), /Inherited domain:agents from parent #9/);
+
+  const omitted = withDomains([noDuplicates, zeroBacklog, createOk]);
+  const omPath = writeFixture(omitted.repoDir, 'bug.md', GOOD_BUG_BODY);
+  assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', omPath], omitted.deps), EXIT_CODES.OK);
+  assert.match(omitted.stdout.text(), /no domain label set/);
 });

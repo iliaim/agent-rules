@@ -134,6 +134,7 @@ export function positiveEvidenceProblem(line) {
     .replace(/\b(?:the\s+)?baseline\s+failed\s+and\s+(?:the\s+)?candidate\s+passed\b/gi, 'before-after regression passed')
     // A negative scenario before a passing test result describes the test's subject.
     .replace(/\b(?:missing|blocked|broken|error|failure)[\w\s,/-]*?\b(?:tests?|fixtures?|cases|suite)\b\s+(?:passed|checked)\b/gi, 'refusal tests passed')
+    .replace(/\bfails?[- ]open\b/gi, 'open-mode')
     .replace(/\bfailure(?=[-/]state\b|\/symlink\b)/gi, 'scenario')
     .replace(/\b(?:actual|historical|earlier)\s+failures\s+(?:retained|recorded)\b/gi, 'historical observations retained');
   const contextProblem = evidenceContextProblem(result);
