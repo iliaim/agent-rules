@@ -1707,3 +1707,32 @@ test('close --done --success: zero tests and missing proof remain non-passing', 
     assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
   });
 });
+
+test('answer: treats any <...> placeholder without a URL as unfilled, while protecting real recorded answers', async () => {
+  for (const placeholder of ['<pending owner decision>', '<pending review>', '<filled when decided>']) {
+    const { deps } = answerDeps({ body: `## Decision\nPick one.\n\nAnswer: ${placeholder}\n` });
+    const code = await run(['answer', '7', '--said', 'Option A', '--read-as', 'Option A', '--repo', REPO], deps);
+    assert.equal(code, EXIT_CODES.OK, `expected ${placeholder} to be treated as unfilled`);
+    const issue = JSON.parse(deps.gh(['api', `repos/${REPO}/issues/7`]).stdout);
+    assert.ok(!issue.body.includes(placeholder), `expected ${placeholder} to be replaced`);
+  }
+
+  const realBody = `## Decision\nPick one.\n\nAnswer: https://github.com/${REPO}/issues/7#issuecomment-500 — Keep <legacy> support (recorded 2026-09-25)\n`;
+  const protectedCtx = answerDeps({ body: realBody });
+  assert.equal(await run(['answer', '7', '--said', 'Option B', '--read-as', 'Option B', '--repo', REPO], protectedCtx.deps), EXIT_CODES.INCOMPLETE);
+  assert.match(protectedCtx.stdout.text(), /already has a recorded Answer/);
+});
+
+test('close --done: passing ✔ evidence lines describing fail-open / fails open do not warn as unfinished', async () => {
+  for (const line of [
+    'Log · verified: AC1 ✔ verified fail-open fallback behavior at https://example.com/run/1',
+    'Log · verified: AC1 ✔ confirmed service fails open on timeout https://example.com/run/2',
+  ]) {
+    const { deps, stdout } = closeDeps({
+      issueBody: '## Acceptance criteria\n- [ ] AC1: fallback\n',
+      comments: [{ body: line, created_at: '2026-09-25T12:00:00Z' }],
+    });
+    assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+    assert.doesNotMatch(stdout.text(), /evidence wording reads as unfinished/, `unexpected warning for: ${line}`);
+  }
+});

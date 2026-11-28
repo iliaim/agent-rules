@@ -44,8 +44,8 @@
   and extend a leased claim. A `log N finding|verified|blocked` written with the current token and
   identity also renews it. Renewal is refused after another claim becomes active.
 - **Lease flags:** `claim N --lease-ttl MINUTES [--lease-escalate MINUTES]` opts into a renewable lease.
-  Without flags, the first matching issue label in `.github/track-work.json` `claimLeasePolicy.labels`
-  supplies `ttlMinutes` and optional `escalateMinutes`; without either source, the claim stays unleased.
+  Without flags, `.github/track-work.json` `claimLeasePolicy` picks the minimum `ttlMinutes` across
+  matching `labels` (or `default` when none match); without either source, the claim stays unleased.
   `lease N --json` exposes lease progress and fresh/stale/expired state.
 - **Several chats in one checkout:** `claim N --owner-file <file>` records which chat holds the claim.
   The file is a JSON object with non-empty string fields `provider`, `nativeId`, `host`, `cwd` (an

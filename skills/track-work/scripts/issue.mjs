@@ -190,9 +190,9 @@ const LOG_EVENTS = new Set(['finding', 'handoff', 'verified', 'blocked']);
 const LEGACY_TRACKER_PATHS = [
   '.tasks', 'tasks', 'TASKS.md', '.pm', join('.claude', 'tasks-system'), join('.claude', 'TASKS.md'),
 ];
-const DEFAULT_SETTINGS = { openIssueBudget: 100, automationTitlePrefixes: [], staleClaimDays: 3, openIssueBudgetCounts: null, claimLeasePolicy: null };
+const DEFAULT_SETTINGS = { openIssueBudget: 100, automationTitlePrefixes: [], staleClaimDays: 3, openIssueBudgetCounts: null, claimLeasePolicy: null, domainLabels: [] };
 const VALUE_FLAGS = new Set([
-  '--parent', '--blocked-by', '--priority', '--body-file', '--repo',
+  '--parent', '--blocked-by', '--priority', '--domain', '--body-file', '--repo',
   '--done', '--deferred-to', '--why', '--duplicate-of', '--as', '--success', '--reconcile-key', '--claim-token', '--owner-file',
   '--provider', '--host', '--session', '--orchestrator',
   '--lease-ttl', '--lease-escalate', '--note',
@@ -200,7 +200,7 @@ const VALUE_FLAGS = new Set([
   '--since', '--within-hours', '--limit', '--text-file', '--blocker-key',
   '--said', '--read-as', '--from', '--source',
 ]);
-const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned', '--claims-only', '--apply', '--metadata', '--take-over']);
+const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned', '--claims-only', '--apply', '--replace', '--metadata', '--take-over']);
 const DAY = 86400000;
 // Read-only label in `claims`: a claim with no claim activity for this long shows as `idle`. It never moves a claim.
 const IDLE_CLAIM_MS = DEFAULT_IDLE_LEASE_MS;
@@ -494,22 +494,32 @@ function loadRepoSettings(deps, repoRoot, diagnosticStream = deps.stdout) {
     const openIssueBudget = hasOwn(parsed, 'openIssueBudget') ? parsed.openIssueBudget : DEFAULT_SETTINGS.openIssueBudget;
     const staleClaimDays = hasOwn(parsed, 'staleClaimDays') ? parsed.staleClaimDays : DEFAULT_SETTINGS.staleClaimDays;
     const openIssueBudgetCounts = hasOwn(parsed, 'openIssueBudgetCounts') ? parsed.openIssueBudgetCounts : DEFAULT_SETTINGS.openIssueBudgetCounts;
+    const hasDomainLabels = hasOwn(parsed, 'domainLabels');
+    const domainLabels = hasDomainLabels && Array.isArray(parsed.domainLabels)
+      ? parsed.domainLabels
+      : DEFAULT_SETTINGS.domainLabels;
+    const invalidDomainLabels = (hasDomainLabels && !Array.isArray(parsed.domainLabels))
+      || domainLabels.some((label) => typeof label !== 'string' || !/^domain:\S+$/.test(label));
+    const isValidLeaseRule = (policy) => isRecord(policy)
+      && Number.isInteger(policy.ttlMinutes) && policy.ttlMinutes >= 1 && policy.ttlMinutes <= 1440
+      && (policy.escalateMinutes === undefined || (Number.isInteger(policy.escalateMinutes)
+        && policy.escalateMinutes >= 1 && policy.escalateMinutes < policy.ttlMinutes));
     const claimLeasePolicy = hasOwn(parsed, 'claimLeasePolicy') ? parsed.claimLeasePolicy : null;
-    const validLeasePolicy = claimLeasePolicy === null || (isRecord(claimLeasePolicy) && isRecord(claimLeasePolicy.labels)
-      && Object.values(claimLeasePolicy.labels).every((policy) => isRecord(policy)
-        && Number.isInteger(policy.ttlMinutes) && policy.ttlMinutes >= 1 && policy.ttlMinutes <= 1440
-        && (policy.escalateMinutes === undefined || (Number.isInteger(policy.escalateMinutes)
-          && policy.escalateMinutes >= 1 && policy.escalateMinutes < policy.ttlMinutes))));
+    const validLeasePolicy = claimLeasePolicy === null || (isRecord(claimLeasePolicy)
+      && (claimLeasePolicy.labels !== undefined || claimLeasePolicy.default !== undefined)
+      && (claimLeasePolicy.labels === undefined || (isRecord(claimLeasePolicy.labels)
+        && Object.values(claimLeasePolicy.labels).every(isValidLeaseRule)))
+      && (claimLeasePolicy.default === undefined || isValidLeaseRule(claimLeasePolicy.default)));
     const invalidCounts = openIssueBudgetCounts !== null && (!Array.isArray(openIssueBudgetCounts)
       || !openIssueBudgetCounts.length || openIssueBudgetCounts.some((lane) => !BUDGET_LANES.includes(lane)));
     const invalidBudget = !Number.isInteger(openIssueBudget) || openIssueBudget < 0;
     const invalidStaleDays = typeof staleClaimDays !== 'number'
       || !Number.isFinite(staleClaimDays) || staleClaimDays < 0;
-    if (invalidPrefixes || invalidBudget || invalidStaleDays || invalidCounts || !validLeasePolicy) {
+    if (invalidPrefixes || invalidBudget || invalidStaleDays || invalidCounts || invalidDomainLabels || !validLeasePolicy) {
       print(diagnosticStream, msg(
         'track-work settings are incomplete',
-        'automationTitlePrefixes must contain non-empty strings, openIssueBudget must be a non-negative integer, staleClaimDays must be a non-negative finite number, and openIssueBudgetCounts must be a non-empty list of lanes (now, waiting, decisions, alerts); refusing a potentially false-clean backlog',
-        'repair the numeric settings and title prefixes'
+        'automationTitlePrefixes must contain non-empty strings, openIssueBudget must be a non-negative integer, staleClaimDays must be a non-negative finite number, domainLabels must be domain:<name> strings, and openIssueBudgetCounts must be a non-empty list of lanes (now, waiting, decisions, alerts); refusing a potentially false-clean backlog',
+        'repair the numeric settings, domainLabels, and title prefixes'
       ));
       return { ...DEFAULT_SETTINGS, invalid: true };
     }
@@ -519,6 +529,7 @@ function loadRepoSettings(deps, repoRoot, diagnosticStream = deps.stdout) {
       staleClaimDays,
       openIssueBudgetCounts,
       claimLeasePolicy,
+      domainLabels,
       invalid: false,
     };
   } catch {
@@ -1146,7 +1157,25 @@ function cmdNew(args, flags, deps) {
   const repo = repoOrFail(flags, deps);
   if (!repo) return EXIT_CODES.GH_FAILURE;
   const repoRoot = findRepoRoot(deps);
-  if (!explicitRepoBinding(flags, repo, deps).ok) return EXIT_CODES.INCOMPLETE;
+  const settings = loadSettingsForRepo(flags, repo, deps);
+  if (settings.invalid) return EXIT_CODES.INCOMPLETE;
+  let requestedDomain = null;
+  if (flags.domain !== undefined) {
+    const rawDomain = String(flags.domain || '').trim();
+    const candidate = rawDomain.startsWith('domain:') ? rawDomain : `domain:${rawDomain}`;
+    if (!settings.domainLabels.length) {
+      printUsage(deps, '--domain cannot be used here because .github/track-work.json defines no domainLabels',
+        'domain labels are repository-configured', 'configure domainLabels in .github/track-work.json or omit --domain');
+      return EXIT_CODES.USAGE_ERROR;
+    }
+    if (!settings.domainLabels.includes(candidate)) {
+      printUsage(deps, `--domain '${flags.domain}' is not a configured domainLabel`,
+        `allowed domains: ${settings.domainLabels.join(', ')}`,
+        `pass one of ${settings.domainLabels.map((l) => l.slice('domain:'.length)).join(', ')}`);
+      return EXIT_CODES.USAGE_ERROR;
+    }
+    requestedDomain = candidate;
+  }
   const kindDef = KINDS[kind];
 
   let finalTitle = title.trim();
@@ -1265,26 +1294,45 @@ function cmdNew(args, flags, deps) {
   deps.fs.writeFileSync(createBodyPath, finalBody);
 
   const labels = [...kindDef.labels];
-  if (flags.priority) {
-    labels.push(`priority:${flags.priority}`);
-  } else if (flags.parent) {
-    const parentNumber = parseIssueNumber(flags.parent);
+  let parentNumber = null;
+  let parentLabels = null;
+  const needsParentLabels = Boolean(flags.parent && (!flags.priority || (settings.domainLabels.length && !requestedDomain)));
+  if (needsParentLabels) {
+    parentNumber = parseIssueNumber(flags.parent);
     if (parentNumber !== null) {
       const parentResult = deps.gh(['api', `repos/${repo}/issues/${parentNumber}`]);
       if (processSucceeded(parentResult)) {
         const parsedParent = readIssueFor(repo, parentNumber, parentResult, 'parent issue');
         if (parsedParent.ok && Array.isArray(parsedParent.value.labels)) {
-          const prioLabel = parsedParent.value.labels
-            .map((l) => (typeof l === 'string' ? l : l.name))
-            .find((name) => /^priority:P[0-3]$/i.test(name));
-          if (prioLabel) {
-            const inherited = prioLabel.slice('priority:'.length).toUpperCase();
-            labels.push(`priority:${inherited}`);
-            print(deps.stdout, `Inherited priority:${inherited} from parent #${parentNumber}`);
-          }
+          parentLabels = parsedParent.value.labels.map((l) => (typeof l === 'string' ? l : l.name));
         }
       }
     }
+  }
+  if (flags.priority) {
+    labels.push(`priority:${flags.priority}`);
+  } else if (parentLabels) {
+    const prioLabel = parentLabels.find((name) => /^priority:P[0-3]$/i.test(name));
+    if (prioLabel) {
+      const inherited = prioLabel.slice('priority:'.length).toUpperCase();
+      labels.push(`priority:${inherited}`);
+      print(deps.stdout, `Inherited priority:${inherited} from parent #${parentNumber}`);
+    }
+  }
+  let selectedDomain = requestedDomain;
+  if (!selectedDomain && parentLabels && settings.domainLabels.length) {
+    const parentDomains = parentLabels.filter((name) => settings.domainLabels.includes(name)).sort();
+    if (parentDomains.length) {
+      selectedDomain = parentDomains[0];
+      print(deps.stdout, `Inherited ${selectedDomain} from parent #${parentNumber}`);
+    }
+  }
+  if (selectedDomain) {
+    labels.push(selectedDomain);
+  } else if (settings.domainLabels.length && ['task', 'bug', 'change', 'epic'].includes(kind)) {
+    print(deps.stdout, msg('no domain label set',
+      `this repository configures domainLabels (${settings.domainLabels.join(', ')})`,
+      'pass --domain <name> or inherit from --parent <N>'));
   }
 
   const createArgs = ['issue', 'create', '--repo', repo, '--title', finalTitle, '--body-file', createBodyPath, '--label', labels.join(',')];
@@ -1632,9 +1680,16 @@ function cmdClaim(args, flags, deps) {
   const issueLabels = (admission.issue.labels || []).map((label) => typeof label === 'string' ? label : label.name);
   let selectedLease = leaseTtl === null ? null : { ttlMinutes: leaseTtl, escalateMinutes: leaseEscalate };
   if (!selectedLease && settings.claimLeasePolicy) {
-    for (const label of issueLabels) {
-      const policy = settings.claimLeasePolicy.labels[label];
-      if (policy) { selectedLease = { ttlMinutes: policy.ttlMinutes, escalateMinutes: policy.escalateMinutes ?? null }; break; }
+    const matching = issueLabels
+      .map((label) => settings.claimLeasePolicy.labels?.[label])
+      .filter(Boolean);
+    if (matching.length) {
+      matching.sort((a, b) => (a.ttlMinutes - b.ttlMinutes)
+        || ((a.escalateMinutes ?? Infinity) - (b.escalateMinutes ?? Infinity)));
+      selectedLease = { ttlMinutes: matching[0].ttlMinutes, escalateMinutes: matching[0].escalateMinutes ?? null };
+    } else if (settings.claimLeasePolicy.default) {
+      const def = settings.claimLeasePolicy.default;
+      selectedLease = { ttlMinutes: def.ttlMinutes, escalateMinutes: def.escalateMinutes ?? null };
     }
   }
   const availability = evaluateClaimAvailability({ identity, owner, comments: current.comments, nowMs: deps.now() });
@@ -2545,6 +2600,28 @@ function cmdAnswer(args, flags, deps) {
       'file the question with `issue.mjs new decide`, or reopen the issue if the owner changed an earlier answer'));
     return EXIT_CODES.INCOMPLETE;
   }
+  const existingAnswer = String((String(issue.body || '').match(/^Answer:\s*(.+)$/im) || [])[1] || '').trim();
+  const isTemplatePlaceholder = !existingAnswer
+    || (/<[^<>\n]+>/.test(existingAnswer) && !/https?:\/\//i.test(existingAnswer));
+  const existingParsed = existingAnswer.match(/^(\S+)\s+—\s+(.+?)(?:\s+\(recorded \d{4}-\d{2}-\d{2}\))?$/);
+  const existingSourceLinks = existingParsed ? decisionCommentLinks(existingParsed[1], repo, n) : [];
+  const requestedSourceLinks = flags.source ? decisionCommentLinks(flags.source, repo, n) : [];
+  const isSameSavedSource = Boolean(
+    flags.source
+    && existingParsed
+    && existingSourceLinks.length === 1
+    && requestedSourceLinks.length === 1
+    && existingSourceLinks[0].canonical
+    && requestedSourceLinks[0].canonical
+    && existingSourceLinks[0].id === requestedSourceLinks[0].id
+    && existingSourceLinks[0].url.toLowerCase() === requestedSourceLinks[0].url.toLowerCase()
+    && existingParsed[2].trim() === readAs,
+  );
+  if (!isTemplatePlaceholder && !isSameSavedSource && !flags.replace) {
+    print(deps.stdout, msg(`#${n} already has a recorded Answer`, 'an agent or scope note must not overwrite an existing owner Answer',
+      'keep scope notes in a plain comment or on the affected task; pass --replace only when recording a later owner answer'));
+    return EXIT_CODES.INCOMPLETE;
+  }
   if (flags.source !== undefined) {
     const link = decisionCommentLinks(flags.source, repo, n);
     if (link.length !== 1 || !link[0].canonical) {
@@ -2559,6 +2636,7 @@ function cmdAnswer(args, flags, deps) {
   const commentArgs = ['issue', 'comment', String(n), '--repo', repo, '--body', commentBody];
   const today = deps.now().toISOString().slice(0, 10);
   const composeBody = (url) => {
+    if (isSameSavedSource && !flags.replace) return issue.body || '';
     const line = `Answer: ${url} — ${readAs} (recorded ${today})`;
     const body = issue.body || '';
     return /^Answer:.*$/im.test(body) ? body.replace(/^Answer:.*$/im, () => line) : `${body.trimEnd()}\n\n${line}\n`;
@@ -2572,12 +2650,80 @@ function cmdAnswer(args, flags, deps) {
   }
   let answerUrl = flags.source;
   if (!answerUrl) {
+    const userResult = execGh(deps, ['api', 'user']);
+    if (!userResult) return EXIT_CODES.GH_FAILURE;
+    const actor = parseJson(userResult.stdout, null);
+    if (!actor || typeof actor.login !== 'string' || !actor.login) {
+      print(deps.stderr, msg('GitHub user lookup returned incomplete data',
+        'cannot verify actor before posting an owner-answer comment', 'repair the GitHub response and retry'));
+      return EXIT_CODES.INCOMPLETE;
+    }
+    if (actor.type === 'Bot' || actor.login.endsWith('[bot]')) {
+      print(deps.stdout, msg('answer --said cannot record an owner decision from a bot account',
+        'bot comments fail the owner-comment check', 'pass --source <owner comment URL>, or post scope notes as a plain comment'));
+      return EXIT_CODES.INCOMPLETE;
+    }
     const posted = execMutation(deps, commentArgs);
     if (!posted.ok) return posted.code;
     answerUrl = (posted.result.stdout || '').trim().split('\n').pop();
     if (decisionCommentLinks(answerUrl, repo, n).length !== 1) {
       print(deps.stdout, `The answer comment on #${n} was posted but its link was not returned; do not retry. Copy its link into the Answer line, then run close.`);
       return EXIT_CODES.MUTATION_RECONCILE_REQUIRED;
+    }
+  }
+  const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate'];
+  const commentsResult = execGh(deps, commentsArgs);
+  if (!commentsResult) {
+    if (!flags.source) print(deps.stdout, `The answer comment was posted at ${answerUrl} but comments could not be verified; do not retry. Reconcile the comment before continuing.`);
+    return flags.source ? EXIT_CODES.GH_FAILURE : EXIT_CODES.MUTATION_RECONCILE_REQUIRED;
+  }
+  const parsedComments = readPaginated(commentsResult, 'answer comments', isIssueComment);
+  if (!parsedComments.ok) {
+    print(deps.stderr, msg('answer comments returned incomplete data', parsedComments.reason, 'repair the GitHub response and retry'));
+    if (!flags.source) print(deps.stdout, `The answer comment was posted at ${answerUrl} but comments were incomplete; do not retry. Reconcile the comment before continuing.`);
+    return flags.source ? EXIT_CODES.INCOMPLETE : EXIT_CODES.MUTATION_RECONCILE_REQUIRED;
+  }
+  const answerPointer = validateDecisionAnswerPointer(repo, n, answerUrl, parsedComments.value, deps.gh);
+  if (!answerPointer.ok) {
+    print(deps.stdout, msg('Decide issue answer pointer is not resolvable', answerPointer.reason,
+      'Answer must point to an owner comment; leave existing Answer unchanged and post scope notes as a plain comment or on the affected task'));
+    if (!flags.source) print(deps.stdout, `The answer comment was posted at ${answerUrl} and needs reconciliation; Answer was not updated.`);
+    return flags.source ? EXIT_CODES.INCOMPLETE : EXIT_CODES.MUTATION_RECONCILE_REQUIRED;
+  }
+  if (!isTemplatePlaceholder && flags.replace) {
+    if (flags.source) {
+      const candidateComments = decisionCommentLinks(answerUrl, repo, n)
+        .map((link) => parsedComments.value.find((item) => item.id === link.id))
+        .filter(Boolean);
+      const isDecisionText = candidateComments.length > 0
+        && candidateComments.every((item) => /^\s*(?:ANSWER:|Owner answer,\s*said in\b)/.test(String(item.body || '')));
+      if (!isDecisionText) {
+        print(deps.stdout, msg('replacement Answer must point to an owner decision comment',
+          '--source does not start with ANSWER: or Owner answer, said in',
+          'point --source at an explicit owner decision comment, or leave the existing Answer untouched'));
+        return EXIT_CODES.INCOMPLETE;
+      }
+    }
+    const commentTime = (urlText) => decisionCommentLinks(urlText, repo, n)
+      .map((link) => Date.parse(parsedComments.value.find((item) => item.id === link.id)?.created_at || ''))
+      .filter(Number.isFinite);
+    const savedPointerToken = existingAnswer.split(/\s+/, 1)[0] || '';
+    const existingTimes = commentTime(savedPointerToken);
+    const newTimes = commentTime(answerUrl);
+    if (!existingTimes.length) {
+      print(deps.stdout, msg('existing Answer comment timestamp could not be verified',
+        'cannot prove the replacement comment is newer than the existing Answer',
+        'verify or reconcile the existing Answer pointer before replacing it'));
+      if (!flags.source) print(deps.stdout, `The answer comment was posted at ${answerUrl} and needs reconciliation; Answer was not updated.`);
+      return flags.source ? EXIT_CODES.INCOMPLETE : EXIT_CODES.MUTATION_RECONCILE_REQUIRED;
+    }
+    const existingMaxMs = Math.max(...existingTimes);
+    if (!newTimes.length || Math.min(...newTimes) <= existingMaxMs) {
+      print(deps.stdout, msg('replacement Answer must point to a newer owner comment',
+        'the candidate comment is not newer than the existing Answer comment',
+        'point --source at a newer owner comment, or leave the existing Answer untouched'));
+      if (!flags.source) print(deps.stdout, `The answer comment was posted at ${answerUrl} and needs reconciliation; Answer was not updated.`);
+      return flags.source ? EXIT_CODES.INCOMPLETE : EXIT_CODES.MUTATION_RECONCILE_REQUIRED;
     }
   }
   deps.fs.writeFileSync(bodyPath, composeBody(answerUrl), { mode: 0o600 });
