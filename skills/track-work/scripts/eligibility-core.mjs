@@ -1,8 +1,10 @@
 // Pure admission rules shared by the CLI and issue workflows.
 
+import { isVerifyTitle, parseSections, verifyDueDate } from './issue-content.mjs';
+
 const WAIT_BLOCK = /<!-- track-work:wait\s+([\s\S]*?)\s*-->/gi;
 
-function parseReviewInstant(value) {
+export function parseReviewInstant(value) {
   if (typeof value !== 'string') return null;
   const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   const datetime = /^(\d{4})-(\d{2})-(\d{2})T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,3})?)?(?:Z|[+-]\d{2}:\d{2})$/.exec(value);
@@ -109,8 +111,14 @@ export function evaluateIssueEligibility({ issue, dependencies, now = new Date()
 
   const labels = issue.labels.map((label) => typeof label === 'string' ? label : label.name);
   if (labels.includes('type:epic')) reasons.push('umbrella-issue');
-  const waitRecord = parseWaitRecord(issue.body);
-  if (waitRecord?.invalid) reasons.push('invalid-wait-record');
+  const parsedWait = parseWaitRecord(issue.body);
+  if (parsedWait?.invalid) reasons.push('invalid-wait-record');
+  const verifyDue = !parsedWait && isVerifyTitle(issue.title)
+    ? verifyDueDate(parseSections(issue.body)['Check when'])
+    : null;
+  const waitRecord = parsedWait ?? (verifyDue
+    ? { reason: 'scheduled verification', resolution: 'check date reached', reviewBy: verifyDue, condition: 'time', reviewOnly: false }
+    : null);
   if (labels.includes('needs:owner')) reasons.push('owner-needed');
 
   const byNumber = new Map();

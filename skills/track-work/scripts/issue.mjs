@@ -114,7 +114,7 @@ import {
 } from './issue-log.mjs';
 // Compatibility exports retained for callers; tests import from the owning modules.
 export { extractWaitingSummary, normalizeLogContent, readNextState };
-import { evaluateIssueEligibility, parseWaitRecord } from './eligibility-core.mjs';
+import { evaluateIssueEligibility, parseReviewInstant, parseWaitRecord } from './eligibility-core.mjs';
 import {
   expectsAcceptanceCriteria,
   isEmptyOrPlaceholder,
@@ -2783,7 +2783,15 @@ function cmdLink(args, flags, deps) {
 function overdueVerifyDate(issue, today) {
   if (!isVerifyTitle(issue.title)) return null;
   const due = verifyDueDate(parseSections(issue.body)['Check when']);
-  return due && due < today ? due : null;
+  return due && due <= today ? due : null;
+}
+
+function latestNextState(comments) {
+  for (let i = comments.length - 1; i >= 0; i -= 1) {
+    const state = readNextState(comments[i]?.body || '');
+    if (state) return state;
+  }
+  return null;
 }
 
 function quietClaimsData({
@@ -3085,7 +3093,16 @@ function cmdReady(args, flags, deps) {
       if (age.stale) quietClaims.push({ number: issue.number, title: issue.title, identity: lease.identity, ageDays: Math.round(age.elapsedDays * 10) / 10 });
       continue;
     }
-    ready.push({ number: issue.number, title: issue.title, priority: readyPriority(issue), createdAt: issue.created_at, ...readStartedBefore(deps, repo, issue.number, comments.value) });
+    const commentState = latestNextState(comments.value);
+    let commentReviewDue = false;
+    if (commentState?.startsWith('waiting until ')) {
+      const untilMs = parseReviewInstant(commentState.slice('waiting until '.length));
+      if (untilMs !== null && nowMs < untilMs) { notEligible++; continue; }
+      if (untilMs !== null && nowMs >= untilMs) commentReviewDue = true;
+    }
+    const item = { number: issue.number, title: issue.title, priority: readyPriority(issue), createdAt: issue.created_at, ...readStartedBefore(deps, repo, issue.number, comments.value) };
+    if (loaded.decision.reviewDue || commentReviewDue) item.reviewDue = true;
+    ready.push(item);
   }
   const complete = unknown.length === 0;
   if (flags.json) {
@@ -3138,7 +3155,9 @@ async function cmdSweep(args, flags, deps) {
   const finishedParents = [];
   const parentsWithOpenItems = [];
   const overdueVerifies = [];
+  const dueReviews = [];
   const today = localDateString(deps.now());
+  const nowMs = deps.now().getTime();
   let parentsKnown = true;
   try {
     const openResult = await deps.ghAsync(issueSearchArgs(repo, 'open'));
@@ -3155,6 +3174,16 @@ async function cmdSweep(args, flags, deps) {
           who: isUnspecifiedVerifyField(who) ? null : who.split('\n')[0].trim(),
           command: shJoin(['issue.mjs', 'claim', issue.number, '--repo', repo]),
         });
+      } else if (!isVerifyTitle(issue.title) && !hasLabel(issue, 'type:epic') && !hasLabel(issue, 'needs:owner')) {
+        const wait = parseWaitRecord(issue.body);
+        const dueMs = wait?.reviewBy ? parseReviewInstant(wait.reviewBy) : null;
+        if (dueMs !== null && dueMs <= nowMs) {
+          dueReviews.push({
+            number: issue.number, title: issue.title,
+            due: wait.reviewBy,
+            command: shJoin(['issue.mjs', 'claim', issue.number, '--repo', repo]),
+          });
+        }
       }
       const summary = issue.sub_issues_summary;
       if (!summary || !(summary.total > 0) || summary.completed !== summary.total) continue;
@@ -3202,13 +3231,14 @@ async function cmdSweep(args, flags, deps) {
   } catch { parentsKnown = false; }
 
   const complete = failedCandidates.length === 0 && examined === candidates.length && parentsKnown;
-  const data = { dryRun, releasedClaims, heldClaims, overdueVerifies, finishedParents, parentsWithOpenItems, failedCandidates, coverage: { eligible: candidates.length, examined, callsUsed, complete }, complete };
+  const data = { dryRun, releasedClaims, heldClaims, overdueVerifies, dueReviews, finishedParents, parentsWithOpenItems, failedCandidates, coverage: { eligible: candidates.length, examined, callsUsed, complete }, complete };
   if (flags.json) {
     print(deps.stdout, JSON.stringify(data, null, 2));
   } else {
     print(deps.stdout, `Sweep never releases claims${dryRun ? '' : ' (--apply has no claim to act on)'}: ${heldClaims.length} quiet claim(s) held (${settings.staleClaimDays}+ days without claim activity); ${finishedParents.length} parent(s) with every child closed.`);
     for (const c of heldClaims) print(deps.stdout, `#${c.number} ${c.identity} (${c.ageDays}d) ${c.reason}; ${c.route}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
     for (const v of overdueVerifies) print(deps.stdout, `#${v.number} ${v.title} — check due ${v.due}, checker: ${v.who ?? 'not named'}; to act: ${v.command}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
+    for (const r of dueReviews) print(deps.stdout, `#${r.number} ${r.title} — review due ${r.due}; to act: ${r.command}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
     for (const p of finishedParents) print(deps.stdout, `#${p.number} all ${p.children.length} children closed — ${p.command}`.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
     for (const p of parentsWithOpenItems) print(deps.stdout, `#${p.number} all ${p.children.length} children closed but ${p.openItems} unticked task-list item(s) in its body — not finished; tick, move to sub-issues or mark dropped`);
     if (!complete) print(deps.stdout, `Incomplete: ${failedCandidates.length} claim read(s) failed${parentsKnown ? '' : ', parent list unreadable'}.`);

@@ -366,3 +366,65 @@ test('#17685 ready does not offer a quietly claimed issue; it lists it as held',
   assert.deepEqual(data.ready.map((item) => item.number), [2]);
   assert.deepEqual(data.quietClaims.map((item) => item.number), [1]);
 });
+
+test('ready defers unclaimed issues with comment Next state: waiting until YYYY-MM-DD until due date', async () => {
+  const comments = new Map([
+    [1, [{ id: 1, body: 'Log · state: recorded by a reader; no claim held\nNext state: waiting until 2026-12-09', created_at: '2026-12-04T11:00:00Z', html_url: 'x' }]],
+  ]);
+  const before = readyDeps({
+    issues: [readyIssue(1), readyIssue(2)],
+    comments,
+  });
+  before.deps.now = () => new Date('2026-12-05T12:00:00Z');
+  assert.equal(await run(['ready', '--json', '--repo', REPO], before.deps), EXIT_CODES.OK);
+  const beforeData = JSON.parse(before.stdout.text());
+  assert.deepEqual(beforeData.ready.map((item) => item.number), [2]);
+
+  const onDue = readyDeps({
+    issues: [readyIssue(1), readyIssue(2)],
+    comments,
+  });
+  onDue.deps.now = () => new Date('2026-12-09T00:00:00Z');
+  assert.equal(await run(['ready', '--json', '--repo', REPO], onDue.deps), EXIT_CODES.OK);
+  const onDueData = JSON.parse(onDue.stdout.text());
+  assert.deepEqual(onDueData.ready.map((item) => item.number), [1, 2]);
+  assert.equal(onDueData.ready[0].reviewDue, true);
+});
+
+test('sweep includes Verify: issues due today and non-Verify issues with Review by <= today in dueReviews', async () => {
+  const verifyToday = {
+    number: 60,
+    title: 'Verify: due today check',
+    labels: [],
+    body: '## What to confirm\nx\n\n## Check when\n2026-09-25\n\n## How to check\ny\n',
+  };
+  const reviewDue = {
+    number: 61,
+    title: 'Check R2 prune purge receipt',
+    labels: [],
+    body: '## Objective\nx\n\n## Review by\nWaiting: soak window\nReview by: 2026-09-25\n',
+  };
+  const ownerReview = {
+    number: 62,
+    title: 'Owner decision waiting',
+    labels: ['needs:owner'],
+    body: '## Review by\nReview by: 2026-09-20\n',
+  };
+  const futureReview = {
+    number: 63,
+    title: 'Future review',
+    labels: [],
+    body: '## Review by\nReview by: 2026-10-01\n',
+  };
+  const { deps, stdout } = sweepDeps({ parents: [verifyToday, reviewDue, ownerReview, futureReview] });
+  assert.equal(await run(['sweep', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  const data = JSON.parse(stdout.text());
+  assert.deepEqual(data.overdueVerifies.map((item) => [item.number, item.due]), [[60, '2026-09-25']]);
+  assert.deepEqual(data.dueReviews.map((item) => [item.number, item.due]), [[61, '2026-09-25']]);
+  assert.match(data.dueReviews[0].command, /issue\.mjs claim 61 --repo acme\/widgets/);
+
+  const text = sweepDeps({ parents: [verifyToday, reviewDue] });
+  assert.equal(await run(['sweep', '--repo', REPO], text.deps), EXIT_CODES.OK);
+  assert.match(text.stdout.text(), /#60 .*Verify.*due 2026-09-25/);
+  assert.match(text.stdout.text(), /#61 Check R2 prune purge receipt — review due 2026-09-25.*issue\.mjs claim 61/);
+});
