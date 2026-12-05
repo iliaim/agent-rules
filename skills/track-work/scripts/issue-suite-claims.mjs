@@ -77,6 +77,51 @@ test('claim --release-only refuses an expired predecessor instead of taking it o
   assert.match(ctx.stderr.text(), /exact incumbent release/);
 });
 
+test('claim --release-only loses when an expired predecessor appears only at readback', async () => {
+  const ctx = claimDeps();
+  const gh = ctx.deps.gh;
+  let postedBody;
+  ctx.deps.gh = (args) => {
+    if (isCmd(args, 'issue', 'comment')) postedBody = args[args.indexOf('--body') + 1];
+    if (postedBody && isCmd(args, 'api') && args[1].includes('/comments')) return okJson([
+      {
+        body: 'Log · claimed: old\nClaim token: old-token\nClaim rule: first-holds\nClaim lease: ttl=1m',
+        created_at: '2026-09-25T10:00:00Z',
+      },
+      { body: postedBody, created_at: '2026-09-25T12:00:01Z' },
+    ]);
+    return gh(args);
+  };
+  assert.equal(await run([...ownerArgs(ctx), '--release-only'], ctx.deps), EXIT_CODES.CLAIM_LOST);
+  assert.match(postedBody, /^Claim custody: release-only$/m);
+});
+
+test('release-only handoff and its retry reconcile when the claim epoch changes mid-write', async () => {
+  let reopened = false;
+  const ctx = claimDeps({
+    comments: [{
+      body: 'Log · claimed: holder\nClaim token: protected-token\nClaim rule: first-holds\nClaim custody: release-only',
+      created_at: '2026-09-25T10:00:00Z',
+    }],
+    timelineResult: () => okJson(reopened ? [{ event: 'reopened', created_at: '2026-09-25T12:00:00Z' }] : []),
+  });
+  const gh = ctx.deps.gh;
+  let postCount = 0;
+  ctx.deps.gh = (args) => {
+    if (isCmd(args, 'issue', 'comment')) {
+      reopened = true;
+      postCount += 1;
+    }
+    return gh(args);
+  };
+  const argv = ['log', '5', 'handoff', 'Stopped; next is claim; no uncommitted work.', '--repo', REPO,
+    '--as', 'holder', '--claim-token', 'protected-token'];
+  assert.equal(await run(argv, ctx.deps), EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+  assert.equal(await run(argv, ctx.deps), EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+  assert.equal(postCount, 1);
+  assert.doesNotMatch(ctx.stdout.text(), /Your claim on #5 is released/);
+});
+
 test('claim: posts a fresh claim when there is no active claim', async () => {
   const { deps, stdout } = claimDeps({ comments: [] });
   const code = await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps);

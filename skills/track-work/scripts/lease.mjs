@@ -227,7 +227,8 @@ export function activeClaimStatus(comments) {
   for (const { comment } of ordered) {
     const body = comment.body || '';
     if (isClaimComment(comment)) {
-      if (active?.releaseOnly) continue;
+      const releaseOnly = RELEASE_ONLY_PATTERN.test(body);
+      if (active && (active.releaseOnly || releaseOnly)) continue;
       if (active && FIRST_HOLDS_PATTERN.test(body)) {
         if (!active.lease) continue;
         const newAt = Date.parse(comment.created_at);
@@ -242,7 +243,6 @@ export function activeClaimStatus(comments) {
       const identity = claimIdentityFromBody(body);
       const token = body.match(/^Claim token: ([^\s]+)/m)?.[1]
         || `legacy:${createHash('sha256').update(`${identity}\0${comment.id || comment.html_url || comment.created_at}`).digest('hex').slice(0, 16)}`;
-      const releaseOnly = RELEASE_ONLY_PATTERN.test(body);
       active = { identity, token, earliest: comment, latest: comment,
         lastActivityAt: Date.parse(comment.created_at), lease: claimLeaseFromBody(body),
         ...(releaseOnly ? { releaseOnly, activity: claimTimingFromBody(body, 'activity') } : {}) };
