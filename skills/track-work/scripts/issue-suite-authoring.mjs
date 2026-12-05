@@ -83,6 +83,46 @@ test('new: writes a draft to tmpdir and exits 3 when no --body-file is given', a
   assert.doesNotMatch(content, /^---/); // front matter stripped
 });
 
+test('new: same-kind drafts written at the same time keep separate files', async () => {
+  const { deps, stdout } = makeDeps({ gh: routerGh([noDuplicates]) });
+
+  for (const title of ['First odds issue', 'Second odds issue']) {
+    assert.equal(await run(['new', 'bug', title, '--repo', REPO], deps), EXIT_CODES.DRAFT_WRITTEN);
+  }
+
+  const drafts = stdout.text().split('\n')
+    .filter((line) => line.startsWith('Draft: ')).map((line) => line.slice('Draft: '.length));
+  assert.equal(drafts.length, 2);
+  assert.notEqual(drafts[0], drafts[1], 'draft continuations must keep independent files');
+});
+
+test('new: an overlapping same-kind submission cannot replace the body passed to gh', async () => {
+  const firstTitle = 'First odds issue';
+  const secondTitle = 'Second odds issue';
+  const second = makeDeps({ gh: routerGh([noDuplicates, zeroBacklog]) });
+  let overlap;
+  let firstPosted;
+  let secondPosted;
+  const first = makeDeps({ gh: routerGh([noDuplicates, zeroBacklog,
+    [(a) => isCmd(a, 'issue', 'create'), (a) => {
+      // Stage the second body before this simulated gh process opens the first one.
+      overlap = run(['new', 'bug', secondTitle, '--repo', REPO, '--body-file', secondBody, '--dry-run'], second.deps);
+      const retained = second.stdout.text().split('\n').find((line) => line.startsWith('Body file kept: '));
+      secondPosted = fs.readFileSync(retained.slice('Body file kept: '.length), 'utf8');
+      firstPosted = fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8');
+      return { status: 0, stdout: 'https://github.com/acme/widgets/issues/1\n', stderr: '' };
+    }],
+  ]) });
+  second.deps.tmpdir = first.deps.tmpdir;
+  const firstBody = writeFixture(first.repoDir, 'first-body.md', GOOD_BUG_BODY + '\n' + firstTitle);
+  const secondBody = writeFixture(second.repoDir, 'second-body.md', GOOD_BUG_BODY + '\n' + secondTitle);
+
+  assert.equal(await run(['new', 'bug', firstTitle, '--repo', REPO, '--body-file', firstBody], first.deps), EXIT_CODES.OK);
+  assert.equal(await overlap, EXIT_CODES.OK);
+  assert.ok(firstPosted.includes(firstTitle), 'gh must receive the body for the first title');
+  assert.ok(secondPosted.includes(secondTitle), 'the second staged body must retain its content');
+});
+
 test('new: the Re-run line echoes the script path, kind, title and original flags with --body-file appended', async () => {
   const { deps, stdout } = makeDeps({ gh: routerGh([noDuplicates]) });
   deps.scriptPath = () => '/repo/scripts/issue.mjs';
