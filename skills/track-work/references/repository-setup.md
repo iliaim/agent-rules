@@ -38,3 +38,23 @@ match wins: `alerts` (automation prefix or `[bot-alert]`), `waiting` (`Verify:` 
 `decisions` (`needs:owner`), `now` (the rest); the pinned `Backlog health` issue never counts. `report`
 prints which basis is in use. A lease policy can look like `{"claimLeasePolicy":{"labels":{"priority:P0":{"ttlMinutes":30,"escalateMinutes":20}}}}`.
 Anything else specific to a repo — priority meanings, labels other tools depend on, a pinned launch line — belongs in that repo's `AGENTS.md`, not here.
+
+### Release-only claims
+
+Managed callers can use `claim N --owner-file <path> --release-only` when they can retain the
+executor identity and verify its release. `--lease-ttl`, `--lease-escalate` and the matching
+repository policy still select timing. It is stored as advisory activity and reported under
+`activity` in `lease --json` and `lease --json --metadata`. `custody` is `release-only` and
+`lease` is null. An overdue activity deadline supports inspection and escalation.
+
+If a claim already exists, the caller establishes exact incumbent release before acquiring
+release-only custody. An exact same-owner repeat preserves an existing release-only claim.
+Handoff uses the releasing generation's recorded identity and token. Prove that the executor
+can no longer write, or that the target excludes it, and reconcile any in-flight effect.
+
+Existing first-holds readers see an unleased claim. Before enabling this mode at a mutation
+boundary, drain or fence any older writer that can post unmarked claims or release without the
+incumbent token. Require the protected mode at every successor admission. Issue close and reopen
+retain their current epoch semantics. A consumer must prove the previous writer's release before
+closing or reopening a protected issue, or independently enforce writer exclusion across epochs.
+Any missing custody evidence holds the mutation and names the exact route to reconcile it.

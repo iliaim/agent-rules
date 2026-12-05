@@ -141,6 +141,8 @@ import {
   evaluateLeaseAge,
   leaseProjection,
   FIRST_HOLDS_CLAIM_LINE,
+  RELEASE_ONLY_CLAIM_LINE,
+  claimCustodyMetadata,
   isClaimComment,
   isOwnClaim,
   validClaimModel,
@@ -201,7 +203,7 @@ const VALUE_FLAGS = new Set([
   '--since', '--within-hours', '--limit', '--text-file', '--blocker-key',
   '--said', '--read-as', '--from', '--source',
 ]);
-const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned', '--claims-only', '--apply', '--replace', '--metadata', '--take-over']);
+const BOOL_FLAGS = new Set(['--dry-run', '--json', '--not-planned', '--claims-only', '--apply', '--replace', '--metadata', '--take-over', '--release-only']);
 const DAY = 86400000;
 // Read-only label in `claims`: a claim with no claim activity for this long shows as `idle`. It never moves a claim.
 const IDLE_CLAIM_MS = DEFAULT_IDLE_LEASE_MS;
@@ -1038,6 +1040,7 @@ function cmdLease(args, flags, deps) {
     ownerStatus: active.ownerStatus,
     ...(Object.keys(active.fields || {}).length ? { fields: active.fields } : {}),
     lease: leaseProjection(active, deps.now()),
+    ...claimCustodyMetadata(active, deps.now()),
   } : null }));
   return EXIT_CODES.OK;
 }
@@ -1638,6 +1641,12 @@ function cmdClaim(args, flags, deps) {
   const ownerRead = readClaimOwnerFile(flags, deps);
   if (!ownerRead.ok) return EXIT_CODES.USAGE_ERROR;
   const owner = ownerRead.owner;
+  if (flags['release-only'] && (!owner || flags['take-over'])) {
+    printUsage(deps, 'release-only claims require a structured owner and cannot request takeover',
+      'writer custody requires a recorded executor and exact predecessor release',
+      'pass --owner-file and acquire after the incumbent releases');
+    return EXIT_CODES.USAGE_ERROR;
+  }
   const claimFields = readClaimFields(flags, deps);
   if (!claimFields) return EXIT_CODES.USAGE_ERROR;
 
@@ -1702,9 +1711,20 @@ function cmdClaim(args, flags, deps) {
 
   const claimToken = randomUUID();
   let body = `Log · claimed: ${identity}\nClaim token: ${claimToken}\n${FIRST_HOLDS_CLAIM_LINE}`;
-  if (selectedLease) body += `\nClaim lease: ttl=${selectedLease.ttlMinutes}m${selectedLease.escalateMinutes === null ? '' : ` escalate=${selectedLease.escalateMinutes}m`}`;
+  const releaseOnly = flags['release-only'];
+  if (releaseOnly) body += `\n${RELEASE_ONLY_CLAIM_LINE}`;
+  if (selectedLease) {
+    const field = releaseOnly ? 'activity' : 'lease';
+    body += `\nClaim ${field}: ttl=${selectedLease.ttlMinutes}m${selectedLease.escalateMinutes === null ? '' : ` escalate=${selectedLease.escalateMinutes}m`}`;
+  }
 
   if (active) {
+    if (releaseOnly && (availability.status !== 'already-owned' || !active.releaseOnly)) {
+      print(deps.stderr, msg(`#${n} already has an active claim`,
+        'release-only custody cannot replace an active holder based on its activity deadline',
+        'confirm exact incumbent release and retry with a fresh claim'));
+      return EXIT_CODES.CLAIM_LOST;
+    }
     if (availability.status === 'invalid-activity') {
       print(deps.stderr, msg(`the active claim on #${n} has an invalid activity timestamp`, 'ownership age cannot be established safely', 'repair the claim log using the documented legacy migration route, then retry'));
       return EXIT_CODES.INCOMPLETE;
@@ -1782,7 +1802,7 @@ function cmdClaim(args, flags, deps) {
   }
   const winner = activeClaimStatus(winnerComments.comments);
   const winnerActive = winner?.token ? winner : null;
-  const ownClaim = winnerActive?.latest?.body.includes(`Claim token: ${claimToken}`) || false;
+  const ownClaim = winnerActive?.token === claimToken;
   if (!winnerActive) {
     print(deps.stdout, 'Claim succeeded, but the final read is not yet authoritative; do not retry the claim. Re-read the issue after GitHub consistency catches up.');
     return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
@@ -2126,6 +2146,12 @@ function cmdLog(args, flags, deps) {
       return EXIT_CODES.CLAIM_LOST;
     }
     if (event === 'handoff') {
+      if (leaseActive?.releaseOnly && !claimToken) {
+        print(deps.stderr, msg(`handoff for #${n} requires the releasing generation's exact claim token`,
+          'release-only custody cannot be released by a display identity alone',
+          'use the token already bound to the releasing executor'));
+        return EXIT_CODES.CLAIM_LOST;
+      }
       if (priorHandoff) {
         const priorToken = priorHandoff.body.match(/^Claim token: ([^\s]+)/m)?.[1];
         if (!leaseActive || (leaseActive.token !== priorToken && leaseActive.identity !== identity)) {
@@ -3863,7 +3889,7 @@ function printHelp(deps) {
     'Commands:',
     '  new <kind> "<title>" [--parent N] [--blocked-by N,M] [--priority P0|P1] [--body-file F] [--reconcile-key K] [--dry-run] [--repo O/R]',
     '  claim <N> [--as "<identity>"] [--owner-file F] [--provider P] [--host H] [--session S] [--orchestrator O] [--dry-run] [--repo O/R]',
-    '      [--lease-ttl MINUTES] [--lease-escalate MINUTES] [--take-over] (lease flags are opt-in; takeover names the active stale lease token)',
+    '      [--lease-ttl MINUTES] [--lease-escalate MINUTES] [--take-over | --release-only] (release-only needs --owner-file; times are advisory)',
     '  renew <N> --as "<identity>" --claim-token T [--note TEXT] [--dry-run] [--repo O/R] (records holder progress)',
     '      (the four fields are optional and informational; they default from TRACK_WORK_PROVIDER/HOST/SESSION/ORCHESTRATOR and never affect ownership)',
     '  lease <N> --json [--metadata] [--repo O/R] (read-only active claim; metadata omits handoff token and owner record)',
