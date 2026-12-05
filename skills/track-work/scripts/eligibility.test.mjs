@@ -254,3 +254,27 @@ test('F003: review date arrival does NOT resolve if Waiting: explicitly names un
   assert.ok(arbitraryResult.reasons.includes('waiting'));
   assert.equal(arbitraryResult.reviewDue, true);
 });
+
+test('Verify: Check when leading date gates eligibility until due date even without Review by:', () => {
+  const verifyIssue = openIssue({
+    title: 'Verify: extended CWV check',
+    body: '## What to confirm\nx\n\n## Check when\n2026-12-29 (30 days after epic landing)\n',
+  });
+  const before = evaluateIssueEligibility({
+    issue: verifyIssue,
+    dependencies: [],
+    now: new Date('2026-12-05T12:00:00Z'),
+  });
+  assert.equal(before.eligible, false);
+  assert.ok(before.reasons.includes('waiting'));
+  assert.equal(before.reviewDue, false);
+
+  const onDue = evaluateIssueEligibility({
+    issue: verifyIssue,
+    dependencies: [],
+    now: new Date('2026-12-29T00:00:00Z'),
+  });
+  assert.equal(onDue.eligible, true);
+  assert.deepEqual(onDue.reasons, []);
+  assert.equal(onDue.reviewDue, true);
+});
