@@ -1225,19 +1225,23 @@ test('close: reconciles done and not-planned closures after the final close appl
         { body: 'Log · verified: AC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/2' },
       ]
       : [];
-    let issueReads = 0;
+    let currentBody = CLOSE_BODY;
     let closeAttempts = 0;
     const { deps } = makeDeps({ gh: routerGh([
       [(a) => isCmd(a, 'api') && a[1] === 'repos/' + REPO + '/issues/7', () => okJson({
-        state: issueReads++ === 0 ? 'open' : 'closed',
+        state: closeAttempts === 0 ? 'open' : 'closed',
         title: 'Bug: test issue',
         labels: [{ name: 'type:bug' }],
-        body: CLOSE_BODY,
+        body: currentBody,
         closed_at: '2026-09-25T12:02:00Z',
         events_url: 'https://api.github.com/repos/' + REPO + '/issues/7/timeline',
       })],
       [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+      [(a) => isCmd(a, 'issue', 'edit'), (a) => {
+        currentBody = fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8');
+        return { status: 0, stdout: '', stderr: '' };
+      }],
       [(a) => isCmd(a, 'issue', 'comment'), (a) => {
         comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:01:00Z' });
         return { status: 0, stdout: 'https://x/closure\n', stderr: '' };
@@ -1264,24 +1268,29 @@ test('close: reconciliation rejects typed issues whose acceptance criteria disap
       { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/1' },
       { body: 'Log · verified: AC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/2' },
     ];
-    let issueReads = 0;
+    let currentBody = CLOSE_BODY;
+    let closeAttempts = 0;
     const { deps, stdout } = makeDeps({ gh: routerGh([
       [(a) => isCmd(a, 'api') && a[1] === 'repos/' + REPO + '/issues/7', () => {
-        const open = issueReads++ === 0;
+        const open = closeAttempts === 0;
         return okJson({
           state: open ? 'open' : 'closed', title: 'Track outcome', labels: [{ name: 'type:' + kind }],
-          body: open ? CLOSE_BODY : '## Objective\nThe original acceptance contract was removed.\n',
+          body: open ? currentBody : '## Objective\nThe original acceptance contract was removed.\n',
           closed_at: '2026-09-25T12:02:00Z',
           events_url: 'https://api.github.com/repos/' + REPO + '/issues/7/timeline',
         });
       }],
       [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
+      [(a) => isCmd(a, 'issue', 'edit'), (a) => {
+        currentBody = fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8');
+        return { status: 0, stdout: '', stderr: '' };
+      }],
       [(a) => isCmd(a, 'issue', 'comment'), (a) => {
         comments.push({ body: a[a.indexOf('--body') + 1], created_at: '2026-09-25T12:01:00Z' });
         return { status: 0, stdout: 'https://x/closure\n', stderr: '' };
       }],
-      [(a) => isCmd(a, 'issue', 'close'), { status: 1, stdout: '', stderr: 'connection reset' }],
+      [(a) => isCmd(a, 'issue', 'close'), () => { closeAttempts++; return { status: 1, stdout: '', stderr: 'connection reset' }; }],
       zeroBacklog,
     ]) });
     const args = ['close', '7', '--done', 'shipped the fix', '--repo', REPO];
@@ -1298,12 +1307,17 @@ test('close: retry after a partial write does not duplicate the closure comment'
     { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/1' },
     { body: 'Log · verified: AC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/2' },
   ];
+  let currentBody = CLOSE_BODY;
   let closeAttempts = 0;
   const { deps } = makeDeps({ gh: routerGh([
-    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({
-      state: 'open', title: 'Bug: test issue', labels: [{ name: 'type:bug' }], body: CLOSE_BODY,
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, () => okJson({
+      state: 'open', title: 'Bug: test issue', labels: [{ name: 'type:bug' }], body: currentBody,
       events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline`,
     })],
+    [(a) => isCmd(a, 'issue', 'edit'), (a) => {
+      currentBody = fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8');
+      return { status: 0, stdout: '', stderr: '' };
+    }],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => {
@@ -1323,6 +1337,7 @@ test('close: retry after a partial write does not duplicate the closure comment'
   assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.equal(comments.filter((comment) => comment.body.startsWith('Done: shipped the fix\nEvidence:')).length, 1);
   assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment')).length, 1);
+  assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'edit')).length, 1);
 });
 
 test('close: forged evidence does not reconcile an already-closed issue', async () => {
@@ -1735,4 +1750,289 @@ test('close --done: passing ✔ evidence lines describing fail-open / fails open
     assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
     assert.doesNotMatch(stdout.text(), /evidence wording reads as unfinished/, `unexpected warning for: ${line}`);
   }
+});
+
+
+test('close --done: ticks verified ACs, preserves formatting/fences, and leaves deferred/disposed ACs unticked', async () => {
+  // 1. Ticks verified ACs, preserves CRLF, indentation, prose, and fenced code blocks
+  const crlfBody = [
+    '## Objective',
+    'Fix something.',
+    '',
+    '## Acceptance criteria',
+    '  - [ ] AC1: first criterion',
+    '- [ ] AC2: second criterion',
+    '',
+    'Notes below checklist:',
+    '- [ ] AC1: example inside prose should stay unticked',
+    '\`\`\`md',
+    '- [ ] AC2: example inside fence should stay unticked',
+    '\`\`\`',
+    '',
+  ].join('\r\n');
+  let editedBody = null;
+  const { deps, stdout } = (() => {
+    const ctx = closeDeps({
+      issueBody: crlfBody,
+      comments: [
+        { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' },
+        { body: 'Log · verified: AC2 ✔ regression passed https://x/2', created_at: '2026-09-25T12:00:00Z' },
+      ],
+    });
+    const origGh = ctx.deps.gh;
+    ctx.deps.gh = (args) => {
+      if (isCmd(args, 'issue', 'edit')) {
+        editedBody = ctx.deps.fs.readFileSync(args[args.indexOf('--body-file') + 1], 'utf8');
+      }
+      return origGh(args);
+    };
+    return ctx;
+  })();
+  assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+  assert.ok(editedBody, 'expected issue edit to be called');
+  assert.ok(editedBody.includes('\r\n'), 'expected CRLF preserved');
+  assert.match(editedBody, /^  - \[x\] AC1: first criterion\r\n/m);
+  assert.match(editedBody, /^- \[x\] AC2: second criterion\r\n/m);
+  assert.match(editedBody, /^- \[ \] AC1: example inside prose/m);
+  assert.match(editedBody, /^- \[ \] AC2: example inside fence/m);
+
+  // 2. --deferred-to leaves deferred AC unticked while ticking verified AC
+  let deferredEdited = null;
+  const deferredCtx = closeDeps({
+    issueBody: '## Acceptance criteria\n- [ ] AC1: verified now\n- [ ] AC2: deferred check\n',
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const origDeferredGh = deferredCtx.deps.gh;
+  deferredCtx.deps.gh = (args) => {
+    if (isCmd(args, 'issue', 'edit')) {
+      deferredEdited = deferredCtx.deps.fs.readFileSync(args[args.indexOf('--body-file') + 1], 'utf8');
+    }
+    return origDeferredGh(args);
+  };
+  assert.equal(await run(['close', '7', '--done', 'shipped', '--deferred-to', '99', '--repo', REPO], deferredCtx.deps), EXIT_CODES.OK, deferredCtx.stdout.text());
+  assert.match(deferredEdited, /^- \[x\] AC1: verified now/m);
+  assert.match(deferredEdited, /^- \[ \] AC2: deferred check/m);
+
+  // 3. Disposition: dropped AC stays unticked
+  let disposedEdited = null;
+  const disposedCtx = closeDeps({
+    issueBody: `Answer: https://github.com/${REPO}/issues/7#issuecomment-500\n\n## Acceptance decisions\n- AC2: dropped — owner agreed to skip.\n\n## Acceptance criteria\n- [ ] AC1: verified now\n- [ ] AC2: dropped by owner\n`,
+    comments: [
+      ownerDecisionComment(7, 500),
+      { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' },
+    ],
+  });
+  const origDisposedGh = disposedCtx.deps.gh;
+  disposedCtx.deps.gh = (args) => {
+    if (isCmd(args, 'issue', 'edit')) {
+      disposedEdited = disposedCtx.deps.fs.readFileSync(args[args.indexOf('--body-file') + 1], 'utf8');
+    }
+    return origDisposedGh(args);
+  };
+  assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], disposedCtx.deps), EXIT_CODES.OK, disposedCtx.stdout.text());
+  assert.match(disposedEdited, /^- \[x\] AC1: verified now/m);
+  assert.match(disposedEdited, /^- \[ \] AC2: dropped by owner/m);
+
+  // 4. Already ticked [x] skips issue edit
+  const alreadyCtx = closeDeps({
+    issueBody: '## Acceptance criteria\n- [x] AC1: already done\n',
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], alreadyCtx.deps), EXIT_CODES.OK);
+  assert.equal(alreadyCtx.deps.gh.calls.filter((a) => isCmd(a, 'issue', 'edit')).length, 0);
+});
+
+test('close --done --dry-run: previews issue edit without writing files or mutating GitHub', async () => {
+  const { deps, stdout } = closeDeps({
+    issueBody: '## Acceptance criteria\n- [ ] AC1: works\n',
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  let writes = 0;
+  const origWrite = deps.fs.writeFileSync;
+  deps.fs = { ...deps.fs, writeFileSync: (...args) => { writes++; return origWrite(...args); } };
+  assert.equal(await run(['close', '7', '--done', 'shipped', '--dry-run', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.equal(writes, 0, 'dry-run must not write temp files');
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'edit') || isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
+  const out = stdout.text();
+  const editIdx = out.indexOf('gh issue edit 7');
+  const commentIdx = out.indexOf('gh issue comment 7');
+  const closeIdx = out.indexOf('gh issue close 7');
+  assert.ok(editIdx >= 0 && commentIdx > editIdx && closeIdx > commentIdx, 'expected edit -> comment -> close in dry-run output');
+});
+
+test('close --done: pre-edit re-read preserves safe concurrent edits and rejects new unverified ACs or unchecked tasks', async () => {
+  // 1. Safe concurrent edit in Context is preserved
+  let readCount = 0;
+  let editedBody = null;
+  const safeBody1 = '## Context\nOriginal.\n\n## Acceptance criteria\n- [ ] AC1: works\n';
+  const safeBody2 = '## Context\nOriginal.\nAdded concurrently.\n\n## Acceptance criteria\n- [ ] AC1: works\n';
+  const { deps: safeDeps } = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, () => okJson({
+      number: 7, state: 'open', title: 'Bug: test', labels: [], body: readCount++ === 0 ? safeBody1 : safeBody2,
+      events_url: `https://api.github.com/repos/${REPO}/issues/7/events`,
+    })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([
+      { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/1' },
+    ])],
+    [(a) => isCmd(a, 'issue', 'edit'), (a) => {
+      editedBody = safeDeps.fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8');
+      return { status: 0, stdout: '', stderr: '' };
+    }],
+    [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/c\n', stderr: '' }],
+    [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
+    zeroBacklog,
+  ]) });
+  assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], safeDeps), EXIT_CODES.OK);
+  assert.match(editedBody, /Added concurrently\./);
+  assert.match(editedBody, /^- \[x\] AC1: works/m);
+
+  // 2. Concurrent new unverified AC or unticked checklist item refuses closure before any write
+  for (const unsafeBody2 of [
+    '## Acceptance criteria\n- [ ] AC1: works\n- [ ] AC2: added concurrently\n',
+    '## Tasks\n- [ ] Added concurrently\n\n## Acceptance criteria\n- [ ] AC1: works\n',
+  ]) {
+    let reads = 0;
+    const { deps: unsafeDeps } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, () => okJson({
+        number: 7, state: 'open', title: 'Bug: test', labels: [], body: reads++ === 0 ? safeBody1 : unsafeBody2,
+        events_url: `https://api.github.com/repos/${REPO}/issues/7/events`,
+      })],
+      [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([
+        { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/1' },
+      ])],
+      zeroBacklog,
+    ]) });
+    assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], unsafeDeps), EXIT_CODES.INCOMPLETE);
+    assert.equal(unsafeDeps.gh.calls.filter((a) => isCmd(a, 'issue', 'edit') || isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
+  }
+});
+
+test('close --done: partial-write retry after issue edit succeeded does not call issue edit twice', async () => {
+  let currentBody = '## Acceptance criteria\n- [ ] AC1: works\n';
+  let commentAttempts = 0;
+  const { deps, stdout } = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, () => okJson({
+      number: 7, state: 'open', title: 'Bug: test', labels: [], body: currentBody,
+      events_url: `https://api.github.com/repos/${REPO}/issues/7/events`,
+    })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([
+      { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/1' },
+    ])],
+    [(a) => isCmd(a, 'issue', 'edit'), (a) => {
+      currentBody = deps.fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8');
+      return { status: 0, stdout: '', stderr: '' };
+    }],
+    [(a) => isCmd(a, 'issue', 'comment'), () => {
+      commentAttempts++;
+      return commentAttempts === 1
+        ? { status: 1, stdout: '', stderr: 'temporary failure' }
+        : { status: 0, stdout: 'https://x/closure\n', stderr: '' };
+    }],
+    [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
+    zeroBacklog,
+  ]) });
+  assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], deps), EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+  assert.match(stdout.text(), /partially applied; do not retry/);
+  assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'edit')).length, 1);
+});
+
+
+test('close --done: rejects concurrent AC removal, added Success criteria, or altered Acceptance decisions; Verify skips edit; edit failure cleans temp file', async () => {
+  const safeBody1 = '## Context\nOriginal.\n\n## Acceptance criteria\n- [ ] AC1: works\n';
+  for (const unsafeBody2 of [
+    '## Context\nOriginal.\n',
+    '## Acceptance criteria\n- [ ] AC1: works\n\n## Success criteria\n- [ ] Latency < 100ms\n',
+    'Answer: https://github.com/acme/widgets/issues/7#issuecomment-500\n\n## Acceptance decisions\n- AC1: dropped — dropped concurrently.\n\n## Acceptance criteria\n- [ ] AC1: works\n',
+  ]) {
+    let reads = 0;
+    const { deps } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, () => okJson({
+        number: 7, state: 'open', title: 'Bug: test', labels: [{ name: 'type:bug' }], body: reads++ === 0 ? safeBody1 : unsafeBody2,
+        events_url: `https://api.github.com/repos/${REPO}/issues/7/events`,
+      })],
+      [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([
+        { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/1' },
+      ])],
+      zeroBacklog,
+    ]) });
+    assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+    assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'edit') || isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
+  }
+
+  const verifyCtx = closeDeps({
+    issueTitle: 'Verify: post-deploy check',
+    issueBody: '## What to confirm\nCheck live.\n\n## Check when\n2026-10-01\n\n## How to check\nCurl.\n\n## Who checks\nAgent.\n',
+  });
+  assert.equal(await run(['close', '7', '--done', 'pass: live check passed at https://x/1', '--repo', REPO], verifyCtx.deps), EXIT_CODES.OK);
+  assert.equal(verifyCtx.deps.gh.calls.filter((a) => isCmd(a, 'issue', 'edit')).length, 0);
+
+  let writtenPath = null;
+  let writtenMode = null;
+  const failCtx = closeDeps({
+    issueBody: '## Acceptance criteria\n- [ ] AC1: works\n',
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const origWrite = failCtx.deps.fs.writeFileSync;
+  failCtx.deps.fs = {
+    ...failCtx.deps.fs,
+    writeFileSync: (filePath, data, opts) => {
+      writtenPath = filePath;
+      writtenMode = opts?.mode;
+      return origWrite(filePath, data, opts);
+    },
+  };
+  const origFailGh = failCtx.deps.gh;
+  failCtx.deps.gh = (args) => {
+    if (isCmd(args, 'issue', 'edit')) return { status: 1, stdout: '', stderr: 'network error' };
+    return origFailGh(args);
+  };
+  assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], failCtx.deps), EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+  assert.equal(writtenMode, 0o600);
+  assert.ok(writtenPath && !fs.existsSync(writtenPath), 'expected temp body file cleaned up in finally');
+  assert.equal(origFailGh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
+});
+
+
+test('close --done: rejects concurrent Success criteria edit with --success and concurrent Answer removal', async () => {
+  // 1. --success supplied, ## Success criteria changed concurrently
+  const scBody1 = '## Acceptance criteria\n- [ ] AC1: works\n\n## Success criteria\n- Latency < 100ms\n';
+  const scBody2 = '## Acceptance criteria\n- [ ] AC1: works\n\n## Success criteria\n- Latency < 10ms\n';
+  let scReads = 0;
+  const scCtx = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, () => okJson({
+      number: 7, state: 'open', title: 'Change: test', labels: [{ name: 'type:change' }], body: scReads++ === 0 ? scBody1 : scBody2,
+      events_url: `https://api.github.com/repos/${REPO}/issues/7/events`,
+    })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([
+      { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/1' },
+    ])],
+    zeroBacklog,
+  ]) });
+  assert.equal(await run(['close', '7', '--done', 'shipped', '--success', 'observed p95 40ms at https://x/2', '--repo', REPO], scCtx.deps), EXIT_CODES.INCOMPLETE);
+  assert.equal(scCtx.deps.gh.calls.filter((a) => isCmd(a, 'issue', 'edit') || isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
+
+  // 2. Answer: line outside ## Acceptance decisions removed concurrently
+  const ansBody1 = `Answer: https://github.com/${REPO}/issues/7#issuecomment-500\n\n## Acceptance decisions\n- AC2: dropped — owner agreed.\n\n## Acceptance criteria\n- [ ] AC1: works\n- [ ] AC2: dropped\n`;
+  const ansBody2 = `## Acceptance decisions\n- AC2: dropped — owner agreed.\n\n## Acceptance criteria\n- [ ] AC1: works\n- [ ] AC2: dropped\n`;
+  let ansReads = 0;
+  const ansCtx = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, () => okJson({
+      number: 7, state: 'open', title: 'Bug: test', labels: [{ name: 'type:bug' }], body: ansReads++ === 0 ? ansBody1 : ansBody2,
+      events_url: `https://api.github.com/repos/${REPO}/issues/7/events`,
+    })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([
+      ownerDecisionComment(7, 500),
+      { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/1' },
+    ])],
+    zeroBacklog,
+  ]) });
+  assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], ansCtx.deps), EXIT_CODES.INCOMPLETE);
+  assert.equal(ansCtx.deps.gh.calls.filter((a) => isCmd(a, 'issue', 'edit') || isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
 });
