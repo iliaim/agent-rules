@@ -178,6 +178,37 @@ whenever one task can only start after another ("depends on", "after", "follows"
 record it with `--blocked-by` instead of in the text. Loose relations get
 one `Related: #N` line.
 
+## Refine an epic into outcomes and tasks
+
+Use native links for **epic → outcome issue → task** when work belongs to an epic. Keep ordinary
+standalone work on its own record. Reuse an existing issue and its evidence wherever it already owns
+the result. Each level answers a different question.
+
+| Record | Keep here | Link out to |
+| --- | --- | --- |
+| Epic | Why this matters, scope, overall success measures, and how the outcome evidence will be combined | Outcome issues through the native child list, governing decisions and shared constraints |
+| Outcome issue | One independently demonstrable result, its effect and acceptance, interfaces with other outcomes, and how task evidence combines | Native tasks, exact decisions, owned surfaces, and reusable evidence |
+| Task | The action and its result, first place to read or work, exact inputs and applicable constraints, touch surface, pass/fail criteria, runnable check, and where to record proof | Its outcome through the native parent, and direct links to only the inputs it consumes |
+
+At epic kickoff, inspect existing records and established approaches, define the outcome slices, and file
+the tasks that can already be picked up. Refine later slices as inputs become known. Use the checklist
+for ordered steps inside one task. Create a separate task when it has a distinct claim, write surface,
+proof trigger or start prerequisite. Use a blocking edge only when the specific result is required
+before work can start. Hierarchy records contribution and rollup.
+
+**Cold pickup.** Begin dispatch with the exact task issue and checkout or source revision. The issue
+body is the brief. A fresh reader should find the goal, first concrete action, consumed evidence and
+its validity, allowable writes, applicable hard constraints, and how to tell whether the work is done.
+Use a direct link to a particular decision, receipt, source revision or test. Give the link a short
+explanation of what to use from it. If an input is still unknown, give the discovery step and the
+decision it resolves. Carry a decision that changes the leaf in its body and link its source. Comments
+preserve findings, proof and history. The rest of the epic and chat transcripts stay available for
+context when a specific question needs them.
+
+Use authoring checks and backlog reports to catch missing structure early and name the repair.
+Read the brief cold to judge whether its inputs and verification are usable. Existing claim, safety,
+and delivery rules govern action.
+
 ## One home per fact class
 
 - The description holds current requirements, progress and next action. Re-read before replacing
