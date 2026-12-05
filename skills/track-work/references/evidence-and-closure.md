@@ -36,9 +36,9 @@ a marked line names more than one criterion.
 For a passing line, include at least two descriptive words for the observed scenario, result or
 context, including an observation or result signal such as `checked`, `passed`, `failed`, `observed`,
 or `rendered`; `AC1 ✔ <link>` is not evidence. It
-goes in a comment, not the description: comments are added atomically, while two writers editing a
-description overwrite each other. Ticking the checkbox in the description is fine as a convenience,
-but the verified comment is what counts. For medium/high-risk work, the verifier must be distinct from
+goes in a comment, not the description: `log verified` stays body-read-only because two writers editing a
+description overwrite each other. `close --done` re-reads the body and ticks verified `- [ ] ACn:`
+checkboxes automatically (leaving deferred and disposed ACs unticked). For medium/high-risk work, the verifier must be distinct from
 the implementer or the check must be independently controlled; low-risk work may be self-verified.
 
 The `report` command checks that each PR cited as evidence is merged and references the issue. It

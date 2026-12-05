@@ -24,6 +24,7 @@ import {
   isVerifyTitle,
   parseAcceptanceCriteria,
   parseSections,
+  tickAcceptanceCriteria,
   uncheckedTaskItems,
   uncheckedTaskItemsSummary,
 } from './issue-content.mjs';
@@ -249,5 +250,20 @@ export function evaluateDoneClosePlan({ issue, number, repo, flags, closureKey, 
   const existingClosure = latestClosure && closureCommentMatches(latestClosure, flags, closureKey, repo, number, isVerifyIssue);
   if (!existingClosure) writeCommands.push(['issue', 'comment', String(number), '--repo', repo, '--body', closingBody]);
   writeCommands.push(['issue', 'close', String(number), '--repo', repo, '--reason', 'completed']);
-  return { status: 'ready', writeCommands };
+  const tickableACs = [...verifiedACs].filter((ac) => !acceptanceDecisions.decisions.has(ac));
+  const tickResult = tickableACs.length
+    ? tickAcceptanceCriteria(issue.body || '', new Set(tickableACs))
+    : { body: issue.body || '', changed: false, ticked: [] };
+  return {
+    status: 'ready',
+    writeCommands,
+    bodyEdit: tickResult.changed
+      ? {
+          tickableACs,
+          requiredACs: [...requiredACs],
+          ticked: tickResult.ticked,
+          body: tickResult.body,
+        }
+      : null,
+  };
 }

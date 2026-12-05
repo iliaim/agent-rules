@@ -61,6 +61,68 @@ export function expectsAcceptanceCriteria(title, labelNames, sections) {
       || ['type:bug', 'type:change', 'type:task'].some((label) => labelNames.includes(label)));
 }
 
+// Tick verified `- [ ] ACn:` checkboxes in the last `## Acceptance criteria` section, preserving line endings and prose/fences.
+export function tickAcceptanceCriteria(body, acNumbers) {
+  const source = String(body || "");
+  const acSet = acNumbers instanceof Set ? acNumbers : new Set(acNumbers || []);
+  if (!acSet.size) return { body: source, changed: false, ticked: [] };
+  const parts = source.split(/(\r?\n)/);
+  const lines = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    lines.push({ text: parts[i], eol: parts[i + 1] ?? "" });
+  }
+  let fence = null;
+  let inComment = false;
+  let acHeadingIndex = -1;
+  for (let i = 0; i < lines.length; i++) {
+    const rawLine = lines[i].text;
+    if (fence) {
+      const close = rawLine.match(/^\s*(`{3,}|~{3,})\s*$/);
+      if (close && close[1][0] === fence.char && close[1].length >= fence.length) fence = null;
+      continue;
+    }
+    let visible = rawLine;
+    if (inComment) {
+      const end = visible.indexOf("-->");
+      if (end < 0) continue;
+      visible = visible.slice(end + 3);
+      inComment = false;
+    }
+    visible = visible.replace(/<!--[\s\S]*?-->/g, "");
+    if (/^ {0,3}<!--/.test(visible)) {
+      inComment = true;
+      continue;
+    }
+    const open = visible.match(/^\s*(`{3,}|~{3,})(.*)$/);
+    if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
+      fence = { char: open[1][0], length: open[1].length };
+      continue;
+    }
+    const heading = visible.match(/^##\s+(.+?)\s*$/);
+    if (heading && heading[1].trim() === "Acceptance criteria") acHeadingIndex = i;
+  }
+  if (acHeadingIndex < 0) return { body: source, changed: false, ticked: [] };
+  const ticked = [];
+  for (let i = acHeadingIndex + 1; i < lines.length; i++) {
+    const rawLine = lines[i].text;
+    if (/^##\s+/.test(rawLine)) break;
+    const trimmed = rawLine.trim();
+    if (!trimmed) continue;
+    if (!/^(?:[-*+]|\d+[.)])\s*\[/.test(trimmed)) break;
+    const match = rawLine.match(/^(\s*- )\[ \]( AC(\d+):\s*.+)$/);
+    if (match && acSet.has(match[3]) && match[2].trim()) {
+      lines[i].text = `${match[1]}[x]${match[2]}`;
+      ticked.push(match[3]);
+    }
+  }
+  if (!ticked.length) return { body: source, changed: false, ticked: [] };
+  return {
+    body: lines.map((entry) => entry.text + entry.eol).join(""),
+    changed: true,
+    ticked,
+  };
+}
+
 export function parseAcceptanceCriteria(body) {
   const numbers = new Set();
   const malformed = [];

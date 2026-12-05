@@ -31,13 +31,18 @@ function closeDeps({ repo = REPO, issueNumber = 7, issueBody, comments, deferred
       ? { html_url: `https://x/c/${index + 1}` }
       : {}),
   }));
+  let currentBody = issueBody;
   return makeDeps({
     gh: routerGh([
-      [(a) => isCmd(a, 'api') && a[1] === `repos/${repo}/issues/${issueNumber}`, okJson({ number: issueNumber, state: issueState, title: issueTitle, labels: issueLabels, body: issueBody, html_url: `https://github.com/${repo}/issues/${issueNumber}`, url: `https://api.github.com/repos/${repo}/issues/${issueNumber}`, ...(issueState === 'closed' ? { closed_at: '2026-09-25T12:00:00Z' } : {}), events_url: `https://api.github.com/repos/${repo}/issues/${issueNumber}/events`, timeline_url: `https://api.github.com/repos/${repo}/issues/${issueNumber}/timeline` })],
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${repo}/issues/${issueNumber}`, () => okJson({ number: issueNumber, state: issueState, title: issueTitle, labels: issueLabels, body: currentBody, html_url: `https://github.com/${repo}/issues/${issueNumber}`, url: `https://api.github.com/repos/${repo}/issues/${issueNumber}`, ...(issueState === 'closed' ? { closed_at: '2026-09-25T12:00:00Z' } : {}), events_url: `https://api.github.com/repos/${repo}/issues/${issueNumber}/events`, timeline_url: `https://api.github.com/repos/${repo}/issues/${issueNumber}/timeline` })],
       [(a) => isCmd(a, 'api') && a[1].includes(`/issues/${issueNumber}/timeline`), timelineResult || okJson(events || [])],
       ...(nativeParentResult !== undefined ? [[(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99/parent`, nativeParentResult]] : []),
       [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/99`, okJson(verify)],
       [(a) => isCmd(a, 'api') && a[1].includes('/comments'), commentsResult || okJson(comments)],
+      [(a) => isCmd(a, 'issue', 'edit'), (a) => {
+        currentBody = fs.readFileSync(a[a.indexOf('--body-file') + 1], 'utf8');
+        return { status: 0, stdout: '', stderr: '' };
+      }],
       [(a) => isCmd(a, 'issue', 'comment'), commentResult || { status: 0, stdout: 'https://x/c\n', stderr: '' }],
       [(a) => isCmd(a, 'issue', 'close'), closeResult || { status: 0, stdout: '', stderr: '' }],
       zeroBacklog,
