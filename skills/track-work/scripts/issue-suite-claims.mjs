@@ -1823,6 +1823,7 @@ test('log verified: echoes verified AC wording, lists remaining unverified non-d
   // 2. Logging the final remaining AC (AC2) prints active vs disposed counts accurately
   const comments2 = [
     { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T11:30:00Z', html_url: 'https://x/1' },
+    { body: 'Log · verified: AC3 ✔ verified before owner dropped AC3 https://x/3', created_at: '2026-09-25T11:35:00Z', html_url: 'https://x/3' },
   ];
   const ctx2 = makeDeps({ gh: routerGh([
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({

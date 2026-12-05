@@ -1984,7 +1984,7 @@ function printVerifiedAcSummary(deps, repo, n, loadedIssue, commentsList, commen
       print(deps.stdout, `Remaining unverified ACs (${remaining.length}):`);
       for (const ac of remaining) print(deps.stdout, `  - AC${ac}: ${criteria.get(ac)}`);
     } else {
-      const verifiedCount = [...numbers].filter((ac) => allVerified.has(ac)).length;
+      const verifiedCount = [...numbers].filter((ac) => allVerified.has(ac) && !decisions.has(ac)).length;
       const activeCount = numbers.size - decisions.size;
       print(deps.stdout, decisions.size
         ? `All active acceptance criteria verified (${verifiedCount}/${activeCount}; ${decisions.size} disposed).`
