@@ -1262,7 +1262,7 @@ function cmdNew(args, flags, deps) {
   if (!flags['body-file']) {
     const templatePath = resolveTemplatePath(kind, repoRoot, deps);
     const stripped = stripFrontMatter(deps.fs.readFileSync(templatePath, 'utf8'));
-    const draftPath = join(deps.tmpdir(), `track-work-${kind}-${deps.now().getTime()}.md`);
+    const draftPath = join(deps.tmpdir(), `track-work-${kind}-${randomUUID()}.md`);
     deps.fs.writeFileSync(draftPath, stripped);
     print(deps.stdout, msg('draft written, nothing filed yet', 'fill in the template before it becomes a real issue',
       `re-run with --body-file ${draftPath}`));
@@ -1295,7 +1295,7 @@ function cmdNew(args, flags, deps) {
     finalBody = finalBody.replace(/\s*$/, '') + `\n\nPossible duplicates: ${duplicates.map((d) => '#' + d.number).join(' ')}\n`;
   }
   finalBody = finalBody.replace(/\s*$/, '') + `\n\n<!-- track-work submission-key: ${submissionKey} -->\n`;
-  const createBodyPath = join(deps.tmpdir(), `track-work-${kind}-create-${deps.now().getTime()}.md`);
+  const createBodyPath = join(deps.tmpdir(), `track-work-${kind}-create-${randomUUID()}.md`);
   deps.fs.writeFileSync(createBodyPath, finalBody);
 
   const labels = [...kindDef.labels];
