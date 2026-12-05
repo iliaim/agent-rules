@@ -1,6 +1,43 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activeClaimStatus, DEFAULT_IDLE_LEASE_MS, evaluateLeaseAge, evaluateClaimAvailability, claimLeaseFromBody, leaseProjection } from './lease.mjs';
+import { activeClaimStatus, claimCustodyMetadata, DEFAULT_IDLE_LEASE_MS, evaluateLeaseAge, evaluateClaimAvailability, claimLeaseFromBody, leaseProjection } from './lease.mjs';
+
+test('release-only custody survives advisory deadlines and unmarked incoming claims', () => {
+  const at = (minute) => new Date(Date.UTC(2026, 11, 5, 12, minute)).toISOString();
+  const claimed = {
+    body: 'Log · claimed: holder\nClaim token: original\nClaim rule: first-holds\nClaim custody: release-only\nClaim activity: ttl=30m escalate=20m',
+    created_at: at(0),
+  };
+  const challenger = {
+    body: 'Log · claimed: challenger\nClaim token: challenger\nClaim takeover: original',
+    created_at: at(30),
+  };
+  const active = activeClaimStatus([claimed, challenger]);
+  assert.equal(active.token, 'original');
+  assert.equal(leaseProjection(active), null);
+  for (const [minute, state] of [[19, 'fresh'], [20, 'stale'], [30, 'overdue']]) {
+    const nowMs = Date.parse(at(minute));
+    assert.deepEqual(claimCustodyMetadata(active, nowMs), {
+      custody: 'release-only',
+      activity: { lastActivityAt: at(0), escalateAt: at(20), deadlineAt: at(30), state },
+    });
+    assert.equal(evaluateClaimAvailability({ identity: 'challenger', comments: [claimed], nowMs }).claimable, false);
+  }
+  const matchingHandoff = {
+    body: 'Log · handoff: stopped\nClaim token: original\nClaim identity: holder',
+    created_at: at(31),
+  };
+  assert.equal(activeClaimStatus([claimed, challenger, matchingHandoff]), null);
+  assert.equal(activeClaimStatus([claimed, matchingHandoff, { ...challenger, created_at: at(32) }]).token, 'challenger');
+});
+
+test('malformed advisory metadata does not create an expiring protected claim', () => {
+  const body = 'Log · claimed: holder\nClaim token: original\nClaim custody: release-only\nClaim activity: malformed\nClaim lease: ttl=1m';
+  const active = activeClaimStatus([{ body, created_at: '2026-12-05T12:00:00Z' }]);
+  assert.equal(active.releaseOnly, true);
+  assert.equal(leaseProjection(active), null);
+  assert.equal(claimCustodyMetadata(active).activity.state, 'unknown');
+});
 
 test('lease age evaluator uses exact millisecond boundaries and fractional stale days', () => {
   const lastActivityAt = Date.parse('2026-10-20T00:00:00Z');

@@ -37,12 +37,16 @@ function claimIdentityFromBody(body) {
 // active one: their records lean on it (a release older helpers wrote without a token was superseded by the next
 // claim), so reading them first-holds would leave long-released issues held.
 export const FIRST_HOLDS_CLAIM_LINE = 'Claim rule: first-holds';
+export const RELEASE_ONLY_CLAIM_LINE = 'Claim custody: release-only';
 const FIRST_HOLDS_PATTERN = /^Claim rule: first-holds\r?$/m;
+const RELEASE_ONLY_PATTERN = /^Claim custody: release-only\r?$/m;
 
-export function claimLeaseFromBody(body = '') {
-  const lines = String(body).split(/\r?\n/).filter((line) => /^\s*Claim\s+lease\s*:/i.test(line));
-  if (lines.length !== 1 || !lines[0].startsWith('Claim lease: ')) return null;
-  const match = lines[0].match(/^Claim lease: ttl=(\d+)m(?: escalate=(\d+)m)?$/);
+function claimTimingFromBody(body, field) {
+  const pattern = new RegExp(`^\\s*Claim\\s+${field}\\s*:`, 'i');
+  const lines = String(body).split(/\r?\n/).filter((line) => pattern.test(line));
+  const prefix = `Claim ${field}: `;
+  if (lines.length !== 1 || !lines[0].startsWith(prefix)) return null;
+  const match = lines[0].slice(prefix.length).match(/^ttl=(\d+)m(?: escalate=(\d+)m)?$/);
   if (!match) return null;
   const ttlMinutes = Number(match[1]);
   const escalateMinutes = match[2] === undefined ? null : Number(match[2]);
@@ -51,22 +55,44 @@ export function claimLeaseFromBody(body = '') {
   return { ttlMinutes, escalateMinutes };
 }
 
-export function leaseProjection(active, nowMs = Date.now()) {
-  if (!active?.lease) return null;
-  const lastProgressAt = active.lastActivityAt;
-  if (!Number.isFinite(lastProgressAt)) return { ...active.lease, lastProgressAt: null, escalateAt: null, expiresAt: null, state: 'fresh' };
-  const expiresMs = lastProgressAt + active.lease.ttlMinutes * 60000;
-  const escalateMs = active.lease.escalateMinutes === null ? null : lastProgressAt + active.lease.escalateMinutes * 60000;
+export function claimLeaseFromBody(body = '') {
+  return RELEASE_ONLY_PATTERN.test(body) ? null : claimTimingFromBody(body, 'lease');
+}
+
+function timingProjection(timing, lastProgressAt, nowMs) {
+  if (!timing) return null;
+  if (!Number.isFinite(lastProgressAt)) return { ...timing, lastProgressAt: null, escalateAt: null, expiresAt: null, state: 'fresh' };
+  const expiresMs = lastProgressAt + timing.ttlMinutes * 60000;
+  const escalateMs = timing.escalateMinutes === null ? null : lastProgressAt + timing.escalateMinutes * 60000;
   const currentMs = nowMs instanceof Date ? nowMs.getTime() : Number(nowMs);
   const state = Number.isFinite(currentMs) && currentMs >= expiresMs ? 'expired'
     : Number.isFinite(currentMs) && escalateMs !== null && currentMs >= escalateMs ? 'stale' : 'fresh';
   return {
-    ...active.lease,
+    ...timing,
     lastProgressAt: new Date(lastProgressAt).toISOString(),
     escalateAt: escalateMs === null ? null : new Date(escalateMs).toISOString(),
     expiresAt: new Date(expiresMs).toISOString(),
     state,
   };
+}
+
+export function leaseProjection(active, nowMs = Date.now()) {
+  return timingProjection(active?.lease, active?.lastActivityAt, nowMs);
+}
+
+export function claimCustodyMetadata(active, nowMs = Date.now()) {
+  if (!active?.releaseOnly) return {};
+  const timing = timingProjection(active.activity, active.lastActivityAt, nowMs);
+  const activity = timing && timing.lastProgressAt !== null ? {
+    lastActivityAt: timing.lastProgressAt,
+    escalateAt: timing.escalateAt,
+    deadlineAt: timing.expiresAt,
+    state: timing.state === 'expired' ? 'overdue' : timing.state,
+  } : {
+    lastActivityAt: Number.isFinite(active.lastActivityAt) ? new Date(active.lastActivityAt).toISOString() : null,
+    escalateAt: null, deadlineAt: null, state: 'unknown',
+  };
+  return { custody: 'release-only', activity };
 }
 
 const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -138,6 +164,7 @@ export function routineClaimMetadata(active, nowMs = Date.now()) {
     claimedAt: Number.isFinite(claimedAtMs) ? new Date(claimedAtMs).toISOString() : null,
     claimedAtStatus: Number.isFinite(claimedAtMs) ? 'known' : 'unknown',
     lease: leaseProjection(active, nowMs),
+    ...claimCustodyMetadata(active, nowMs),
   };
 }
 
@@ -181,7 +208,7 @@ export function isClaimComment(comment) {
 // A handoff or activity only applies when both the active identity and token match the claim.
 // A first-holds claim written while another claim is active never becomes active, whoever wrote it, so two sessions
 // racing for the same issue cannot both end up holding it (claim confirms against this same reading).
-export function activeClaimStatus(comments) {
+export function activeClaimStatus(comments, onRelease) {
   const ordered = comments
     .filter((comment) => isClaimComment(comment)
       || ((comment.body || '').startsWith('Log · ') && /^Claim token: [^\s]+/m.test(comment.body || '')))
@@ -200,6 +227,8 @@ export function activeClaimStatus(comments) {
   for (const { comment } of ordered) {
     const body = comment.body || '';
     if (isClaimComment(comment)) {
+      const releaseOnly = RELEASE_ONLY_PATTERN.test(body);
+      if (active && (active.releaseOnly || releaseOnly)) continue;
       if (active && FIRST_HOLDS_PATTERN.test(body)) {
         if (!active.lease) continue;
         const newAt = Date.parse(comment.created_at);
@@ -215,11 +244,13 @@ export function activeClaimStatus(comments) {
       const token = body.match(/^Claim token: ([^\s]+)/m)?.[1]
         || `legacy:${createHash('sha256').update(`${identity}\0${comment.id || comment.html_url || comment.created_at}`).digest('hex').slice(0, 16)}`;
       active = { identity, token, earliest: comment, latest: comment,
-        lastActivityAt: Date.parse(comment.created_at), lease: claimLeaseFromBody(body) };
+        lastActivityAt: Date.parse(comment.created_at), lease: claimLeaseFromBody(body),
+        ...(releaseOnly ? { releaseOnly, activity: claimTimingFromBody(body, 'activity') } : {}) };
     } else if (active) {
       const token = body.match(/^Claim token: ([^\s]+)/m)?.[1];
       const identity = body.match(/^Claim identity: (.+)$/m)?.[1];
       if (token === active.token && identity === active.identity && body.startsWith('Log · handoff')) {
+        onRelease?.(comment, active);
         active = null;
       } else if (token === active.token && identity === active.identity) {
         const timestamp = new Date(comment.created_at).getTime();
@@ -231,4 +262,13 @@ export function activeClaimStatus(comments) {
     return { ...active, ...claimOwnerFromBody(active.latest.body), fields: claimFieldsFromBody(active.latest.body), lastCommentAt: active.lastActivityAt };
   }
   return null;
+}
+
+export function confirmsProtectedRelease(comments, handoff, token) {
+  if (!handoff || !token) return false;
+  let confirmed = false;
+  activeClaimStatus(comments, (event, released) => {
+    if (event === handoff && released.releaseOnly && released.token === token) confirmed = true;
+  });
+  return confirmed;
 }
