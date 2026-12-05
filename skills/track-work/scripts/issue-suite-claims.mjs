@@ -122,6 +122,36 @@ test('release-only handoff and its retry reconcile when the claim epoch changes 
   assert.doesNotMatch(ctx.stdout.text(), /Your claim on #5 is released/);
 });
 
+test('release-only handoff and its retry reconcile when replay keeps the earlier incumbent', async () => {
+  const ctx = claimDeps({ comments: [{
+    body: 'Log · claimed: holder\nClaim token: protected-token\nClaim rule: first-holds\nClaim custody: release-only',
+    created_at: '2026-09-25T11:00:00Z',
+  }] });
+  const gh = ctx.deps.gh;
+  let postedBody;
+  let postCount = 0;
+  ctx.deps.gh = (args) => {
+    if (isCmd(args, 'issue', 'comment')) {
+      postedBody = args[args.indexOf('--body') + 1];
+      postCount += 1;
+    }
+    if (postedBody && isCmd(args, 'api') && args[1].includes('/comments')) {
+      return okJson([
+        { body: 'Log · claimed: incumbent\nClaim token: incumbent-token', created_at: '2026-09-25T10:00:00Z' },
+        { body: 'Log · claimed: holder\nClaim token: protected-token\nClaim rule: first-holds\nClaim custody: release-only', created_at: '2026-09-25T11:00:00Z' },
+        { body: postedBody, created_at: '2026-09-25T12:00:01Z' },
+      ]);
+    }
+    return gh(args);
+  };
+  const argv = ['log', '5', 'handoff', 'Stopped; next is claim; no uncommitted work.', '--repo', REPO,
+    '--as', 'holder', '--claim-token', 'protected-token'];
+  const outcomes = [await run(argv, ctx.deps), await run(argv, ctx.deps)];
+  assert.deepEqual(outcomes, [EXIT_CODES.MUTATION_RECONCILE_REQUIRED, EXIT_CODES.MUTATION_RECONCILE_REQUIRED]);
+  assert.equal(postCount, 1);
+  assert.doesNotMatch(ctx.stdout.text(), /Your claim on #5 is released/);
+});
+
 test('claim: posts a fresh claim when there is no active claim', async () => {
   const { deps, stdout } = claimDeps({ comments: [] });
   const code = await run(['claim', '5', '--repo', REPO, '--as', 'feature-x · widgets'], deps);

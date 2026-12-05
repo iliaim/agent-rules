@@ -143,6 +143,7 @@ import {
   FIRST_HOLDS_CLAIM_LINE,
   RELEASE_ONLY_CLAIM_LINE,
   claimCustodyMetadata,
+  confirmsProtectedRelease,
   isClaimComment,
   isOwnClaim,
   validClaimModel,
@@ -2067,7 +2068,7 @@ function cmdLog(args, flags, deps) {
     : `${repo}\0${n}\0${event}\0${keyedText}`).digest('hex').slice(0, 16);
   let claimToken = flags['claim-token'];
   let claimIdentity = null;
-  let releaseOnlyHandoffClaim = null;
+  let releaseOnlyHandoff = false;
   let parsedComments = null;
   let loadedIssue = null;
   let currentEpochComments = null;
@@ -2108,10 +2109,8 @@ function cmdLog(args, flags, deps) {
         && (!claimToken || body.split(/\r?\n/).includes(`Claim token: ${claimToken}`));
     }) : null;
     if (priorHandoff?.body.split(/\r?\n/).includes(RELEASE_ONLY_CLAIM_LINE)) {
-      if (!claimToken || !claimComments.some((comment) => isClaimComment(comment)
-        && comment.body.split(/\r?\n/).includes(`Claim token: ${claimToken}`)
-        && comment.body.split(/\r?\n/).includes(RELEASE_ONLY_CLAIM_LINE))) {
-        print(deps.stdout, 'Protected handoff is recorded, but its exact token and claim epoch cannot be confirmed; reconcile before relying on release.');
+      if (!confirmsProtectedRelease(claimComments, priorHandoff, claimToken)) {
+        print(deps.stdout, 'Protected handoff is recorded, but replay did not confirm that it released active custody in this issue epoch; reconcile before relying on release.');
         return EXIT_CODES.MUTATION_RECONCILE_REQUIRED;
       }
     }
@@ -2181,14 +2180,14 @@ function cmdLog(args, flags, deps) {
     if (leaseActive && leaseActive.identity === identity) {
       if (event === 'handoff') {
         claimToken = leaseActive.token;
-        if (leaseActive.releaseOnly) releaseOnlyHandoffClaim = leaseActive.earliest.body;
+        releaseOnlyHandoff = Boolean(leaseActive.releaseOnly);
       } else if (!claimToken) {
         claimToken = leaseActive.token;
       }
       claimIdentity = identity;
     }
   }
-  const custodyLine = releaseOnlyHandoffClaim ? `\n${RELEASE_ONLY_CLAIM_LINE}` : '';
+  const custodyLine = releaseOnlyHandoff ? `\n${RELEASE_ONLY_CLAIM_LINE}` : '';
   const commentBody = `Log · ${event}: ${text}\nLog key: ${logKey}${flags['blocker-key'] && event === 'blocked' ? `\nBlocker key: ${flags['blocker-key']}` : ''}${claimToken ? `\nClaim token: ${claimToken}\nClaim identity: ${claimIdentity}` : ''}${custodyLine}${nextState ? `\n${nextStateLine(nextState)}` : ''}`;
   const commentArgs = ['issue', 'comment', String(n), '--repo', repo, '--body', commentBody];
 
@@ -2241,9 +2240,9 @@ function cmdLog(args, flags, deps) {
       print(deps.stdout, 'Handoff comment is recorded, but the current reopen epoch is unknown; re-read before relying on claim release.');
       return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
     }
-    if (releaseOnlyHandoffClaim && (!currentAfter.comments.some((comment) => comment.body === releaseOnlyHandoffClaim)
-      || !currentAfter.comments.some((comment) => comment.body === commentBody))) {
-      print(deps.stdout, 'Protected handoff and its claim are not confirmed in the same issue epoch; reconcile before relying on release.');
+    const currentHandoff = currentAfter.comments.find((comment) => comment.body === commentBody);
+    if (releaseOnlyHandoff && !confirmsProtectedRelease(currentAfter.comments, currentHandoff, claimToken)) {
+      print(deps.stdout, 'Protected handoff is recorded, but replay did not confirm that it released active custody in this issue epoch; reconcile before relying on release.');
       return EXIT_CODES.MUTATION_RECONCILE_REQUIRED;
     }
     const after = activeClaimStatus(currentAfter.comments);

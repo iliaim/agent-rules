@@ -208,7 +208,7 @@ export function isClaimComment(comment) {
 // A handoff or activity only applies when both the active identity and token match the claim.
 // A first-holds claim written while another claim is active never becomes active, whoever wrote it, so two sessions
 // racing for the same issue cannot both end up holding it (claim confirms against this same reading).
-export function activeClaimStatus(comments) {
+export function activeClaimStatus(comments, onRelease) {
   const ordered = comments
     .filter((comment) => isClaimComment(comment)
       || ((comment.body || '').startsWith('Log · ') && /^Claim token: [^\s]+/m.test(comment.body || '')))
@@ -250,6 +250,7 @@ export function activeClaimStatus(comments) {
       const token = body.match(/^Claim token: ([^\s]+)/m)?.[1];
       const identity = body.match(/^Claim identity: (.+)$/m)?.[1];
       if (token === active.token && identity === active.identity && body.startsWith('Log · handoff')) {
+        onRelease?.(comment, active);
         active = null;
       } else if (token === active.token && identity === active.identity) {
         const timestamp = new Date(comment.created_at).getTime();
@@ -261,4 +262,13 @@ export function activeClaimStatus(comments) {
     return { ...active, ...claimOwnerFromBody(active.latest.body), fields: claimFieldsFromBody(active.latest.body), lastCommentAt: active.lastActivityAt };
   }
   return null;
+}
+
+export function confirmsProtectedRelease(comments, handoff, token) {
+  if (!handoff || !token) return false;
+  let confirmed = false;
+  activeClaimStatus(comments, (event, released) => {
+    if (event === handoff && released.releaseOnly && released.token === token) confirmed = true;
+  });
+  return confirmed;
 }
