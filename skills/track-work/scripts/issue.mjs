@@ -2783,7 +2783,7 @@ function cmdLink(args, flags, deps) {
 function overdueVerifyDate(issue, today) {
   if (!isVerifyTitle(issue.title)) return null;
   const due = verifyDueDate(parseSections(issue.body)['Check when']);
-  return due && due <= today ? due : null;
+  return due && due < today ? due : null;
 }
 
 function latestNextState(comments) {
@@ -3093,7 +3093,7 @@ function cmdReady(args, flags, deps) {
       if (age.stale) quietClaims.push({ number: issue.number, title: issue.title, identity: lease.identity, ageDays: Math.round(age.elapsedDays * 10) / 10 });
       continue;
     }
-    const commentState = latestNextState(comments.value);
+    const commentState = latestNextState(current.comments);
     let commentReviewDue = false;
     if (commentState?.startsWith('waiting until ')) {
       const untilMs = parseReviewInstant(commentState.slice('waiting until '.length));
@@ -3164,13 +3164,14 @@ async function cmdSweep(args, flags, deps) {
     const openParsed = processSucceeded(openResult) ? readIssueSearch(openResult, 'open issue list', { repo }) : { ok: false };
     if (!openParsed.ok) throw new Error('open list unreadable');
     for (const issue of countedOpenIssues(openParsed.value, settings)) {
-      const due = overdueVerifyDate(issue, today);
-      if (due) {
+      const verifyDue = isVerifyTitle(issue.title) ? verifyDueDate(parseSections(issue.body)['Check when']) : null;
+      const verifyDueMs = verifyDue ? parseReviewInstant(verifyDue) : null;
+      if (verifyDueMs !== null && verifyDueMs <= nowMs) {
         const sections = parseSections(issue.body || '');
         const who = (sections['Who checks'] || '').trim();
         overdueVerifies.push({
           number: issue.number, title: issue.title,
-          due,
+          due: verifyDue,
           who: isUnspecifiedVerifyField(who) ? null : who.split('\n')[0].trim(),
           command: shJoin(['issue.mjs', 'claim', issue.number, '--repo', repo]),
         });
