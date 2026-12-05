@@ -1996,3 +1996,43 @@ test('close --done: rejects concurrent AC removal, added Success criteria, or al
   assert.ok(writtenPath && !fs.existsSync(writtenPath), 'expected temp body file cleaned up in finally');
   assert.equal(origFailGh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
 });
+
+
+test('close --done: rejects concurrent Success criteria edit with --success and concurrent Answer removal', async () => {
+  // 1. --success supplied, ## Success criteria changed concurrently
+  const scBody1 = '## Acceptance criteria\n- [ ] AC1: works\n\n## Success criteria\n- Latency < 100ms\n';
+  const scBody2 = '## Acceptance criteria\n- [ ] AC1: works\n\n## Success criteria\n- Latency < 10ms\n';
+  let scReads = 0;
+  const scCtx = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, () => okJson({
+      number: 7, state: 'open', title: 'Change: test', labels: [{ name: 'type:change' }], body: scReads++ === 0 ? scBody1 : scBody2,
+      events_url: `https://api.github.com/repos/${REPO}/issues/7/events`,
+    })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([
+      { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/1' },
+    ])],
+    zeroBacklog,
+  ]) });
+  assert.equal(await run(['close', '7', '--done', 'shipped', '--success', 'observed p95 40ms at https://x/2', '--repo', REPO], scCtx.deps), EXIT_CODES.INCOMPLETE);
+  assert.equal(scCtx.deps.gh.calls.filter((a) => isCmd(a, 'issue', 'edit') || isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
+
+  // 2. Answer: line outside ## Acceptance decisions removed concurrently
+  const ansBody1 = `Answer: https://github.com/${REPO}/issues/7#issuecomment-500\n\n## Acceptance decisions\n- AC2: dropped — owner agreed.\n\n## Acceptance criteria\n- [ ] AC1: works\n- [ ] AC2: dropped\n`;
+  const ansBody2 = `## Acceptance decisions\n- AC2: dropped — owner agreed.\n\n## Acceptance criteria\n- [ ] AC1: works\n- [ ] AC2: dropped\n`;
+  let ansReads = 0;
+  const ansCtx = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, () => okJson({
+      number: 7, state: 'open', title: 'Bug: test', labels: [{ name: 'type:bug' }], body: ansReads++ === 0 ? ansBody1 : ansBody2,
+      events_url: `https://api.github.com/repos/${REPO}/issues/7/events`,
+    })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([
+      ownerDecisionComment(7, 500),
+      { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/1' },
+    ])],
+    zeroBacklog,
+  ]) });
+  assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], ansCtx.deps), EXIT_CODES.INCOMPLETE);
+  assert.equal(ansCtx.deps.gh.calls.filter((a) => isCmd(a, 'issue', 'edit') || isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
+});
