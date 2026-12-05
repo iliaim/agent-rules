@@ -1946,6 +1946,53 @@ function hasConcreteCheckInstruction(text) {
 }
 
 // Match full ISO timestamps anywhere, or date-only strings only when preceded by an explicit temporal marker (at/since/until/re-check/review by), preserving standalone semantic dates.
+// Best-effort non-blocking AC echo after `log verified`: never fails the command if the issue read fails.
+function printVerifiedAcSummary(deps, repo, n, loadedIssue, commentsList, commentBody) {
+  try {
+    let issueObj = loadedIssue;
+    if (!issueObj) {
+      const issueRes = deps.gh(['api', `repos/${repo}/issues/${n}`]);
+      if (!processSucceeded(issueRes)) return;
+      const parsed = readIssueFor(repo, n, issueRes, `issue #${n}`);
+      if (!parsed.ok) return;
+      issueObj = parsed.value;
+    }
+    const body = issueObj.body || '';
+    const { numbers, criteria } = parseAcceptanceCriteria(body);
+    if (!numbers.size) return;
+    const decisions = parseAcceptanceDecisions(body, numbers).decisions;
+    let epochComments = commentsList || [];
+    if (loadedIssue === null && canonicalTimelineUrl(issueObj, repo)) {
+      const quietDeps = { ...deps, stdout: { write() {} }, stderr: { write() {} } };
+      const reopen = latestReopenTime(issueObj, quietDeps, deps.gh, repo);
+      if (reopen.ok) epochComments = evidenceAfterEpoch(epochComments, reopen);
+    }
+    const justVerified = extractVerifiedEvidence([{ body: commentBody }]).verifiedACs;
+    const allVerified = extractVerifiedEvidence([
+      ...epochComments,
+      { body: commentBody, created_at: deps.now().toISOString() },
+    ]).verifiedACs;
+    for (const ac of justVerified) {
+      if (criteria.has(ac)) {
+        print(deps.stdout, `Verified AC${ac}: ${criteria.get(ac)}`);
+      } else {
+        print(deps.stdout, `Note: AC${ac} is not in ## Acceptance criteria (${[...numbers].map((k) => 'AC' + k).join(', ')}).`);
+      }
+    }
+    const remaining = [...numbers].filter((ac) => !allVerified.has(ac) && !decisions.has(ac));
+    if (remaining.length) {
+      print(deps.stdout, `Remaining unverified ACs (${remaining.length}):`);
+      for (const ac of remaining) print(deps.stdout, `  - AC${ac}: ${criteria.get(ac)}`);
+    } else {
+      const verifiedCount = [...numbers].filter((ac) => allVerified.has(ac) && !decisions.has(ac)).length;
+      const activeCount = numbers.size - decisions.size;
+      print(deps.stdout, decisions.size
+        ? `All active acceptance criteria verified (${verifiedCount}/${activeCount}; ${decisions.size} disposed).`
+        : `All acceptance criteria verified (${verifiedCount}/${activeCount}).`);
+    }
+  } catch { /* non-blocking enabler: never fail log verified */ }
+}
+
 function cmdLog(args, flags, deps) {
   const [nRaw, event] = args;
   const n = parseIssueNumber(nRaw);
@@ -2001,6 +2048,8 @@ function cmdLog(args, flags, deps) {
   let claimToken = flags['claim-token'];
   let claimIdentity = null;
   let parsedComments = null;
+  let loadedIssue = null;
+  let currentEpochComments = null;
   const needsCommentRead = event === 'handoff' || Boolean(claimToken) || !flags['dry-run'];
   if (needsCommentRead) {
     const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate'];
@@ -2020,9 +2069,11 @@ function cmdLog(args, flags, deps) {
         print(deps.stderr, msg(`claim state for #${n} could not be confirmed`, issueRead.reason, 'repair issue access and retry the log'));
         return EXIT_CODES.INCOMPLETE;
       }
+      loadedIssue = issueRead.issue;
       const current = resolveCurrentClaimComments(issueRead.issue, commentsList, deps, repo);
       if (!current.ok) return EXIT_CODES.INCOMPLETE;
       claimComments = current.comments;
+      currentEpochComments = current.comments;
     }
     const active = activeClaimStatus(claimComments);
     const leaseActive = active?.token ? active : null;
@@ -2161,6 +2212,9 @@ function cmdLog(args, flags, deps) {
     return EXIT_CODES.OK;
   }
   print(deps.stdout, `Logged on #${n}: ${posted.result.stdout.trim()}`);
+  if (event === 'verified' && !flags.json) {
+    printVerifiedAcSummary(deps, repo, n, loadedIssue, currentEpochComments ?? parsedComments.value, commentBody);
+  }
   return EXIT_CODES.OK;
 }
 
@@ -2499,6 +2553,8 @@ function cmdClose(args, flags, deps) {
   }
   const writeCommands = [];
   let bodyEdit = null;
+  let acSummary = null;
+  let latestCriteria = null;
 
   if (flags.done !== undefined) {
     const plan = evaluateDoneClosePlan({
@@ -2508,6 +2564,7 @@ function cmdClose(args, flags, deps) {
     if (plan.status !== 'ready') return plan.status === 'gh-failure' ? EXIT_CODES.GH_FAILURE : EXIT_CODES.INCOMPLETE;
     writeCommands.push(...plan.writeCommands);
     bodyEdit = plan.bodyEdit || null;
+    acSummary = plan.acSummary || null;
   } else if (flags['not-planned']) {
     const commentsArgs = ['api', `repos/${repo}/issues/${n}/comments`, '--paginate'];
     const commentsResult = deps.gh(commentsArgs);
@@ -2576,6 +2633,7 @@ function cmdClose(args, flags, deps) {
     const latestSections = parseSections(latestBody);
     const latestLabels = (latestParsed.value.labels || []).map(labelName);
     const latestACs = parseAcceptanceCriteria(latestBody);
+    latestCriteria = latestACs.criteria;
     if (latestACs.malformed.length) {
       print(deps.stdout, msg('the issue has malformed acceptance criteria', latestACs.malformed.join('; '), 'repair the acceptance criteria before closing'));
       return EXIT_CODES.INCOMPLETE;
@@ -2635,6 +2693,18 @@ function cmdClose(args, flags, deps) {
     }
   }
   print(deps.stdout, `Closed #${n}.`);
+  if (acSummary?.length) {
+    for (const item of acSummary) {
+      const text = latestCriteria?.get(item.ac) || item.text;
+      if (item.status === 'deferred') {
+        print(deps.stdout, `  [ ] AC${item.ac} (deferred to #${item.deferredTo}): ${text}`);
+      } else if (item.status === 'disposed') {
+        print(deps.stdout, `  [ ] AC${item.ac} (${item.disposition}): ${text}`);
+      } else {
+        print(deps.stdout, `  [x] AC${item.ac}: ${text}`);
+      }
+    }
+  }
   return EXIT_CODES.OK;
 }
 

@@ -2036,3 +2036,55 @@ test('close --done: rejects concurrent Success criteria edit with --success and 
   assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], ansCtx.deps), EXIT_CODES.INCOMPLETE);
   assert.equal(ansCtx.deps.gh.calls.filter((a) => isCmd(a, 'issue', 'edit') || isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
 });
+
+
+test('close --done: prints ticked, already-ticked, deferred, and disposed AC receipt lines after Closed #N.', async () => {
+  // 1. Ticked AC1 + deferred AC2
+  const defCtx = closeDeps({
+    issueBody: '## Acceptance criteria\n- [ ] AC1: verified now\n- [ ] AC2: deferred check\n',
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  assert.equal(await run(['close', '7', '--done', 'shipped', '--deferred-to', '99', '--repo', REPO], defCtx.deps), EXIT_CODES.OK);
+  const defOut = defCtx.stdout.text();
+  const closedIdx = defOut.indexOf('Closed #7.');
+  assert.ok(closedIdx >= 0);
+  const receipt = defOut.slice(closedIdx);
+  assert.match(receipt, /  \[x\] AC1: verified now/);
+  assert.match(receipt, /  \[ \] AC2 \(deferred to #99\): deferred check/);
+
+  // 2. Already-ticked AC1 + disposed AC2
+  const dispCtx = closeDeps({
+    issueBody: `Answer: https://github.com/${REPO}/issues/7#issuecomment-500\n\n## Acceptance decisions\n- AC2: dropped — owner agreed.\n\n## Acceptance criteria\n- [x] AC1: already done\n- [ ] AC2: dropped by owner\n`,
+    comments: [
+      ownerDecisionComment(7, 500),
+      { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' },
+    ],
+  });
+  assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], dispCtx.deps), EXIT_CODES.OK);
+  const dispReceipt = dispCtx.stdout.text().slice(dispCtx.stdout.text().indexOf('Closed #7.'));
+  assert.match(dispReceipt, /  \[x\] AC1: already done/);
+  assert.match(dispReceipt, /  \[ \] AC2 \(dropped\): dropped by owner/);
+});
+
+
+test('close --done: close receipt uses latestCriteria when pre-edit re-read sees updated AC wording', async () => {
+  let reads = 0;
+  const body1 = '## Acceptance criteria\n- [ ] AC1: original wording\n';
+  const body2 = '## Acceptance criteria\n- [ ] AC1: refined wording\n';
+  const { deps, stdout } = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, () => okJson({
+      number: 7, state: 'open', title: 'Bug: test', labels: [], body: reads++ === 0 ? body1 : body2,
+      events_url: `https://api.github.com/repos/${REPO}/issues/7/events`,
+    })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([
+      { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/1' },
+    ])],
+    [(a) => isCmd(a, 'issue', 'edit'), { status: 0, stdout: '', stderr: '' }],
+    [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/c\n', stderr: '' }],
+    [(a) => isCmd(a, 'issue', 'close'), { status: 0, stdout: '', stderr: '' }],
+    zeroBacklog,
+  ]) });
+  assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.match(stdout.text(), /Closed #7\.\n  \[x\] AC1: refined wording/);
+});

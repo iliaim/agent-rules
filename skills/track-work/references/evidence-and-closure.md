@@ -37,8 +37,9 @@ For a passing line, include at least two descriptive words for the observed scen
 context, including an observation or result signal such as `checked`, `passed`, `failed`, `observed`,
 or `rendered`; `AC1 ✔ <link>` is not evidence. It
 goes in a comment, not the description: `log verified` stays body-read-only because two writers editing a
-description overwrite each other. `close --done` re-reads the body and ticks verified `- [ ] ACn:`
-checkboxes automatically (leaving deferred and disposed ACs unticked). For medium/high-risk work, the verifier must be distinct from
+description overwrite each other. `log verified` echoes each verified AC's text and any remaining unverified ACs,
+and `close --done` re-reads the body, ticks verified `- [ ] ACn:` checkboxes automatically (leaving
+deferred and disposed ACs unticked), and prints the final AC receipt. For medium/high-risk work, the verifier must be distinct from
 the implementer or the check must be independently controlled; low-risk work may be self-verified.
 
 The `report` command checks that each PR cited as evidence is merged and references the issue. It

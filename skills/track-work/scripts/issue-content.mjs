@@ -126,8 +126,9 @@ export function tickAcceptanceCriteria(body, acNumbers) {
 export function parseAcceptanceCriteria(body) {
   const numbers = new Set();
   const malformed = [];
+  const criteria = new Map();
   const content = parseSections(body)['Acceptance criteria'];
-  if (content === undefined) return { numbers, malformed };
+  if (content === undefined) return { numbers, malformed, criteria };
   for (const rawLine of content.split('\n')) {
     const line = rawLine.trim();
     if (!line) continue;
@@ -140,8 +141,9 @@ export function parseAcceptanceCriteria(body) {
     }
     if (numbers.has(match[1])) malformed.push(`duplicate AC${match[1]}`);
     numbers.add(match[1]);
+    if (!criteria.has(match[1])) criteria.set(match[1], match[2].trim());
   }
-  return { numbers, malformed };
+  return { numbers, malformed, criteria };
 }
 
 const GATED_CHECKLIST_SECTIONS = new Set(['Acceptance criteria', 'Success criteria']);

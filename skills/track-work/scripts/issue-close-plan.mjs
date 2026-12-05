@@ -70,7 +70,7 @@ export function evaluateDoneClosePlan({ issue, number, repo, flags, closureKey, 
     ));
     return reject();
   }
-  const { numbers: requiredACs, malformed: malformedACs } = parseAcceptanceCriteria(issue.body || '');
+  const { numbers: requiredACs, malformed: malformedACs, criteria } = parseAcceptanceCriteria(issue.body || '');
   const expectsCriteria = expectsAcceptanceCriteria(issue.title, (issue.labels || []).map(labelName), sections);
 
   if (malformedACs.length) {
@@ -254,9 +254,21 @@ export function evaluateDoneClosePlan({ issue, number, repo, flags, closureKey, 
   const tickResult = tickableACs.length
     ? tickAcceptanceCriteria(issue.body || '', new Set(tickableACs))
     : { body: issue.body || '', changed: false, ticked: [] };
+  const tickedSet = new Set(tickResult.ticked);
+  const acSummary = [...requiredACs].map((ac) => {
+    const text = criteria.get(ac) || '';
+    if (acceptanceDecisions.decisions.has(ac)) {
+      return { ac, status: 'disposed', disposition: acceptanceDecisions.decisions.get(ac).disposition, text };
+    }
+    if (!verifiedACs.has(ac) && flags['deferred-to'] !== undefined) {
+      return { ac, status: 'deferred', deferredTo: String(flags['deferred-to']), text };
+    }
+    return { ac, status: tickedSet.has(ac) ? 'ticked' : 'already-ticked', text };
+  });
   return {
     status: 'ready',
     writeCommands,
+    acSummary,
     bodyEdit: tickResult.changed
       ? {
           tickableACs,
