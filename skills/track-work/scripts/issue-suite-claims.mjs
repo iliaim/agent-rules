@@ -1820,7 +1820,7 @@ test('log verified: echoes verified AC wording, lists remaining unverified non-d
   assert.match(out1, /Remaining unverified ACs \(1\):\n  - AC2: second exact clause/);
   assert.doesNotMatch(out1, /AC3: dropped criterion/);
 
-  // 2. Logging the final remaining AC (AC2) prints All acceptance criteria verified (3/3) (since 3/3 ACs are resolved or wait: 2/2? Let's check exact wording)
+  // 2. Logging the final remaining AC (AC2) prints active vs disposed counts accurately
   const comments2 = [
     { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T11:30:00Z', html_url: 'https://x/1' },
   ];
@@ -1836,7 +1836,7 @@ test('log verified: echoes verified AC wording, lists remaining unverified non-d
   assert.equal(await run(['log', '5', 'verified', 'AC2 ✔ second passed https://x/2', '--repo', REPO], ctx2.deps), EXIT_CODES.OK);
   const out2 = ctx2.stdout.text();
   assert.match(out2, /Verified AC2: second exact clause/);
-  assert.match(out2, /All acceptance criteria verified/);
+  assert.match(out2, /All active acceptance criteria verified \(2\/2; 1 disposed\)\./);
 
   // 3. Unknown AC number prints non-blocking Note and exits 0
   const ctx3 = makeDeps({ gh: routerGh([
@@ -1875,4 +1875,41 @@ test('log verified: echoes verified AC wording, lists remaining unverified non-d
   ]) });
   assert.equal(await run(['log', '5', 'verified', 'AC1 ✔ scenario passed https://x/1', '--json', '--repo', REPO], jsonCtx.deps), EXIT_CODES.OK);
   assert.doesNotMatch(jsonCtx.stdout.text(), /Verified AC1:/);
+});
+
+
+test('log verified: claimed path reuses loadedIssue across reopen epoch and timeline failure stays non-blocking', async () => {
+  const token = '11111111-1111-4111-8111-111111111111';
+  const body = '## Acceptance criteria\n- [ ] AC1: first exact clause\n- [ ] AC2: second exact clause\n';
+  // 1. Claimed path (loadedIssue !== null) across reopen epoch reuses issue and excludes pre-reopen AC2 ✔
+  const claimedComments = [
+    { body: 'Log · verified: AC2 ✔ old run passed https://x/old', created_at: '2026-09-25T10:00:00Z', html_url: 'https://x/old' },
+    { body: `Log · claimed: worker · widgets\nClaim token: ${token}`, created_at: '2026-09-25T11:30:00Z' },
+  ];
+  const claimedCtx = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({
+      number: 5, state: 'open', title: 'Task: claimed test', labels: [], body,
+      events_url: `https://api.github.com/repos/${REPO}/issues/5/events`,
+    })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([{ event: 'reopened', created_at: '2026-09-25T11:00:00Z' }])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(claimedComments)],
+    [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/c1\n', stderr: '' }],
+  ]) });
+  assert.equal(await run(['log', '5', 'verified', 'AC1 ✔ passed https://x/1', '--as', 'worker · widgets', '--claim-token', token, '--repo', REPO], claimedCtx.deps), EXIT_CODES.OK);
+  assert.equal(claimedCtx.deps.gh.calls.filter((a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`).length, 1);
+  assert.match(claimedCtx.stdout.text(), /Verified AC1: first exact clause/);
+  assert.match(claimedCtx.stdout.text(), /Remaining unverified ACs \(1\):\n  - AC2: second exact clause/);
+
+  // 2. Unclaimed path with timeline read failure (reopen.ok === false) stays non-blocking and exits OK
+  const tlFailCtx = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({
+      number: 5, state: 'open', title: 'Task: tl fail', labels: [], body: '## Acceptance criteria\n- [ ] AC1: first\n',
+      events_url: `https://api.github.com/repos/${REPO}/issues/5/events`,
+    })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), { status: 1, stdout: '', stderr: 'timeline error' }],
+    emptyComments,
+    [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/c2\n', stderr: '' }],
+  ]) });
+  assert.equal(await run(['log', '5', 'verified', 'AC1 ✔ passed https://x/1', '--repo', REPO], tlFailCtx.deps), EXIT_CODES.OK);
+  assert.match(tlFailCtx.stdout.text(), /All acceptance criteria verified \(1\/1\)\./);
 });

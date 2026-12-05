@@ -128,7 +128,7 @@ export function parseAcceptanceCriteria(body) {
   const malformed = [];
   const criteria = new Map();
   const content = parseSections(body)['Acceptance criteria'];
-  if (content === undefined) return { numbers, malformed };
+  if (content === undefined) return { numbers, malformed, criteria };
   for (const rawLine of content.split('\n')) {
     const line = rawLine.trim();
     if (!line) continue;
