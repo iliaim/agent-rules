@@ -2573,15 +2573,32 @@ function cmdClose(args, flags, deps) {
       return EXIT_CODES.INCOMPLETE;
     }
     const latestBody = latestParsed.value.body || '';
+    const latestSections = parseSections(latestBody);
+    const latestLabels = (latestParsed.value.labels || []).map(labelName);
     const latestACs = parseAcceptanceCriteria(latestBody);
     if (latestACs.malformed.length) {
       print(deps.stdout, msg('the issue has malformed acceptance criteria', latestACs.malformed.join('; '), 'repair the acceptance criteria before closing'));
       return EXIT_CODES.INCOMPLETE;
     }
+    if (expectsAcceptanceCriteria(latestParsed.value.title, latestLabels, latestSections) && !latestACs.numbers.size) {
+      print(deps.stdout, msg('the issue has no parseable acceptance criteria', 'acceptance criteria were removed before closing', 'restore the acceptance criteria before closing'));
+      return EXIT_CODES.INCOMPLETE;
+    }
     const initialRequired = new Set(bodyEdit.requiredACs);
     const addedACs = [...latestACs.numbers].filter((ac) => !initialRequired.has(ac));
-    if (addedACs.length) {
-      print(deps.stdout, msg(`acceptance criteria changed before close (${addedACs.map((ac) => 'AC' + ac).join(', ')} added)`, 'new acceptance criteria require verified evidence before closing', 're-read the issue, verify the new criteria, and retry'));
+    const removedACs = bodyEdit.requiredACs.filter((ac) => !latestACs.numbers.has(ac));
+    if (addedACs.length || removedACs.length) {
+      const detail = [...addedACs.map((ac) => 'AC' + ac + ' added'), ...removedACs.map((ac) => 'AC' + ac + ' removed')].join(', ');
+      print(deps.stdout, msg(`acceptance criteria changed before close (${detail})`, 'changed acceptance criteria require re-verification before closing', 're-read the issue, verify the updated criteria, and retry'));
+      return EXIT_CODES.INCOMPLETE;
+    }
+    if (!flags.success && (latestSections['Success criteria'] ?? null) !== bodyEdit.successSection) {
+      print(deps.stdout, msg('Success criteria changed before close', 'success criteria were added or altered before closing', 're-read the issue and supply --success or --deferred-to'));
+      return EXIT_CODES.INCOMPLETE;
+    }
+    if ((latestSections['Acceptance decisions'] ?? null) !== bodyEdit.acceptanceDecisionsSection
+      || parseAcceptanceDecisions(latestBody, latestACs.numbers).malformed.length) {
+      print(deps.stdout, msg('the acceptance decision record changed before close', 'an acceptance decision was added or altered before closing', 're-read the issue and retry'));
       return EXIT_CODES.INCOMPLETE;
     }
     const latestUnchecked = uncheckedTaskItems(latestBody);

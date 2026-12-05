@@ -1310,8 +1310,8 @@ test('close: retry after a partial write does not duplicate the closure comment'
   let currentBody = CLOSE_BODY;
   let closeAttempts = 0;
   const { deps } = makeDeps({ gh: routerGh([
-    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, okJson({
-      state: 'open', title: 'Bug: test issue', labels: [{ name: 'type:bug' }], body: CLOSE_BODY,
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, () => okJson({
+      state: 'open', title: 'Bug: test issue', labels: [{ name: 'type:bug' }], body: currentBody,
       events_url: `https://api.github.com/repos/${REPO}/issues/7/timeline`,
     })],
     [(a) => isCmd(a, 'issue', 'edit'), (a) => {
@@ -1337,6 +1337,7 @@ test('close: retry after a partial write does not duplicate the closure comment'
   assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.equal(comments.filter((comment) => comment.body.startsWith('Done: shipped the fix\nEvidence:')).length, 1);
   assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment')).length, 1);
+  assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'edit')).length, 1);
 });
 
 test('close: forged evidence does not reconcile an already-closed issue', async () => {
@@ -1937,4 +1938,61 @@ test('close --done: partial-write retry after issue edit succeeded does not call
   assert.match(stdout.text(), /partially applied; do not retry/);
   assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'edit')).length, 1);
+});
+
+
+test('close --done: rejects concurrent AC removal, added Success criteria, or altered Acceptance decisions; Verify skips edit; edit failure cleans temp file', async () => {
+  const safeBody1 = '## Context\nOriginal.\n\n## Acceptance criteria\n- [ ] AC1: works\n';
+  for (const unsafeBody2 of [
+    '## Context\nOriginal.\n',
+    '## Acceptance criteria\n- [ ] AC1: works\n\n## Success criteria\n- [ ] Latency < 100ms\n',
+    'Answer: https://github.com/acme/widgets/issues/7#issuecomment-500\n\n## Acceptance decisions\n- AC1: dropped — dropped concurrently.\n\n## Acceptance criteria\n- [ ] AC1: works\n',
+  ]) {
+    let reads = 0;
+    const { deps } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/7`, () => okJson({
+        number: 7, state: 'open', title: 'Bug: test', labels: [{ name: 'type:bug' }], body: reads++ === 0 ? safeBody1 : unsafeBody2,
+        events_url: `https://api.github.com/repos/${REPO}/issues/7/events`,
+      })],
+      [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+      [(a) => isCmd(a, 'api') && a[1].includes('/comments'), okJson([
+        { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z', html_url: 'https://x/1' },
+      ])],
+      zeroBacklog,
+    ]) });
+    assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+    assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'edit') || isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
+  }
+
+  const verifyCtx = closeDeps({
+    issueTitle: 'Verify: post-deploy check',
+    issueBody: '## What to confirm\nCheck live.\n\n## Check when\n2026-10-01\n\n## How to check\nCurl.\n\n## Who checks\nAgent.\n',
+  });
+  assert.equal(await run(['close', '7', '--done', 'pass: live check passed at https://x/1', '--repo', REPO], verifyCtx.deps), EXIT_CODES.OK);
+  assert.equal(verifyCtx.deps.gh.calls.filter((a) => isCmd(a, 'issue', 'edit')).length, 0);
+
+  let writtenPath = null;
+  let writtenMode = null;
+  const failCtx = closeDeps({
+    issueBody: '## Acceptance criteria\n- [ ] AC1: works\n',
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  const origWrite = failCtx.deps.fs.writeFileSync;
+  failCtx.deps.fs = {
+    ...failCtx.deps.fs,
+    writeFileSync: (filePath, data, opts) => {
+      writtenPath = filePath;
+      writtenMode = opts?.mode;
+      return origWrite(filePath, data, opts);
+    },
+  };
+  const origFailGh = failCtx.deps.gh;
+  failCtx.deps.gh = (args) => {
+    if (isCmd(args, 'issue', 'edit')) return { status: 1, stdout: '', stderr: 'network error' };
+    return origFailGh(args);
+  };
+  assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], failCtx.deps), EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
+  assert.equal(writtenMode, 0o600);
+  assert.ok(writtenPath && !fs.existsSync(writtenPath), 'expected temp body file cleaned up in finally');
+  assert.equal(origFailGh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
 });

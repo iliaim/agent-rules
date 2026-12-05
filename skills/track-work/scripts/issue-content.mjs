@@ -109,9 +109,9 @@ export function tickAcceptanceCriteria(body, acNumbers) {
     const trimmed = rawLine.trim();
     if (!trimmed) continue;
     if (!/^(?:[-*+]|\d+[.)])\s*\[/.test(trimmed)) break;
-    const match = rawLine.match(/^(\s*- )\[ \]( AC(\d+):\s*.+)$/);
-    if (match && acSet.has(match[3]) && match[2].trim()) {
-      lines[i].text = `${match[1]}[x]${match[2]}`;
+    const match = rawLine.match(/^(\s*- )\[ \]( AC(\d+):\s*)(.+)$/);
+    if (match && acSet.has(match[3]) && match[4].trim()) {
+      lines[i].text = `${match[1]}[x]${match[2]}${match[4]}`;
       ticked.push(match[3]);
     }
   }

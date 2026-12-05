@@ -261,6 +261,8 @@ export function evaluateDoneClosePlan({ issue, number, repo, flags, closureKey, 
       ? {
           tickableACs,
           requiredACs: [...requiredACs],
+          acceptanceDecisionsSection: sections['Acceptance decisions'] ?? null,
+          successSection: sections['Success criteria'] ?? null,
           ticked: tickResult.ticked,
           body: tickResult.body,
         }
