@@ -1786,3 +1786,93 @@ test('claims text output prints unknown for each missing claim field while JSON 
   await run(['claims', '--json', '--repo', REPO], json.deps);
   assert.deepEqual(JSON.parse(json.stdout.text()).claims[0].fields, { host: 'mini' });
 });
+
+
+test('log verified: echoes verified AC wording, lists remaining unverified non-disposed ACs across reopen epochs, and stays non-blocking on read failure', async () => {
+  const issueBody = [
+    'Answer: https://github.com/acme/widgets/issues/5#issuecomment-500',
+    '',
+    '## Acceptance decisions',
+    '- AC3: dropped — owner agreed to skip.',
+    '',
+    '## Acceptance criteria',
+    '- [ ] AC1: first exact clause',
+    '- [ ] AC2: second exact clause',
+    '- [ ] AC3: dropped criterion',
+  ].join('\n');
+
+  // 1. Pre-reopen AC2 ✔ does NOT count as verified in current epoch; logging AC1 echoes AC1 and lists AC2 as remaining (excluding dropped AC3)
+  const comments1 = [
+    { body: 'Log · verified: AC2 ✔ old run passed https://x/old', created_at: '2026-09-25T10:00:00Z', html_url: 'https://x/old' },
+  ];
+  const ctx1 = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({
+      number: 5, state: 'open', title: 'Task: test', labels: [], body: issueBody,
+      events_url: `https://api.github.com/repos/${REPO}/issues/5/events`,
+    })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([{ event: 'reopened', created_at: '2026-09-25T11:00:00Z' }])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments1)],
+    [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/c1\n', stderr: '' }],
+  ]) });
+  assert.equal(await run(['log', '5', 'verified', 'AC1 ✔ scenario passed https://x/1', '--repo', REPO], ctx1.deps), EXIT_CODES.OK);
+  const out1 = ctx1.stdout.text();
+  assert.match(out1, /Verified AC1: first exact clause/);
+  assert.match(out1, /Remaining unverified ACs \(1\):\n  - AC2: second exact clause/);
+  assert.doesNotMatch(out1, /AC3: dropped criterion/);
+
+  // 2. Logging the final remaining AC (AC2) prints All acceptance criteria verified (3/3) (since 3/3 ACs are resolved or wait: 2/2? Let's check exact wording)
+  const comments2 = [
+    { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T11:30:00Z', html_url: 'https://x/1' },
+  ];
+  const ctx2 = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({
+      number: 5, state: 'open', title: 'Task: test', labels: [], body: issueBody,
+      events_url: `https://api.github.com/repos/${REPO}/issues/5/events`,
+    })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+    [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments2)],
+    [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/c2\n', stderr: '' }],
+  ]) });
+  assert.equal(await run(['log', '5', 'verified', 'AC2 ✔ second passed https://x/2', '--repo', REPO], ctx2.deps), EXIT_CODES.OK);
+  const out2 = ctx2.stdout.text();
+  assert.match(out2, /Verified AC2: second exact clause/);
+  assert.match(out2, /All acceptance criteria verified/);
+
+  // 3. Unknown AC number prints non-blocking Note and exits 0
+  const ctx3 = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({
+      number: 5, state: 'open', title: 'Task: test', labels: [], body: '## Acceptance criteria\n- [ ] AC1: first\n- [ ] AC2: second\n',
+      events_url: `https://api.github.com/repos/${REPO}/issues/5/events`,
+    })],
+    [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
+    emptyComments,
+    [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/c3\n', stderr: '' }],
+  ]) });
+  assert.equal(await run(['log', '5', 'verified', 'AC9 ✔ extra passed https://x/9', '--repo', REPO], ctx3.deps), EXIT_CODES.OK);
+  assert.match(ctx3.stdout.text(), /Note: AC9 is not in ## Acceptance criteria \(AC1, AC2\)\./);
+
+  // 4. Issue read failure stays strictly non-blocking (exits OK)
+  const ctx4 = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, { status: 1, stdout: '', stderr: 'rate limit' }],
+    emptyComments,
+    [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/c4\n', stderr: '' }],
+  ]) });
+  assert.equal(await run(['log', '5', 'verified', 'AC1 ✔ scenario passed https://x/1', '--repo', REPO], ctx4.deps), EXIT_CODES.OK);
+  assert.match(ctx4.stdout.text(), /Logged on #5:/);
+
+  // 5. --dry-run and --json suppress human AC echo
+  const dryCtx = makeDeps({ gh: routerGh([emptyComments]) });
+  assert.equal(await run(['log', '5', 'verified', 'AC1 ✔ scenario passed https://x/1', '--dry-run', '--repo', REPO], dryCtx.deps), EXIT_CODES.OK);
+  assert.doesNotMatch(dryCtx.stdout.text(), /Verified AC1:/);
+
+  const jsonCtx = makeDeps({ gh: routerGh([
+    [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({
+      number: 5, state: 'open', title: 'Task: test', labels: [], body: '## Acceptance criteria\n- [ ] AC1: first\n',
+      events_url: `https://api.github.com/repos/${REPO}/issues/5/events`,
+    })],
+    emptyComments,
+    [(a) => isCmd(a, 'issue', 'comment'), { status: 0, stdout: 'https://x/c5\n', stderr: '' }],
+  ]) });
+  assert.equal(await run(['log', '5', 'verified', 'AC1 ✔ scenario passed https://x/1', '--json', '--repo', REPO], jsonCtx.deps), EXIT_CODES.OK);
+  assert.doesNotMatch(jsonCtx.stdout.text(), /Verified AC1:/);
+});

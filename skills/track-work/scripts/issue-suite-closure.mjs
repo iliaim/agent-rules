@@ -2036,3 +2036,32 @@ test('close --done: rejects concurrent Success criteria edit with --success and 
   assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], ansCtx.deps), EXIT_CODES.INCOMPLETE);
   assert.equal(ansCtx.deps.gh.calls.filter((a) => isCmd(a, 'issue', 'edit') || isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
 });
+
+
+test('close --done: prints ticked, already-ticked, deferred, and disposed AC receipt lines after Closed #N.', async () => {
+  // 1. Ticked AC1 + deferred AC2
+  const defCtx = closeDeps({
+    issueBody: '## Acceptance criteria\n- [ ] AC1: verified now\n- [ ] AC2: deferred check\n',
+    comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' }],
+  });
+  assert.equal(await run(['close', '7', '--done', 'shipped', '--deferred-to', '99', '--repo', REPO], defCtx.deps), EXIT_CODES.OK);
+  const defOut = defCtx.stdout.text();
+  const closedIdx = defOut.indexOf('Closed #7.');
+  assert.ok(closedIdx >= 0);
+  const receipt = defOut.slice(closedIdx);
+  assert.match(receipt, /  \[x\] AC1: verified now/);
+  assert.match(receipt, /  \[ \] AC2 \(deferred to #99\): deferred check/);
+
+  // 2. Already-ticked AC1 + disposed AC2
+  const dispCtx = closeDeps({
+    issueBody: `Answer: https://github.com/${REPO}/issues/7#issuecomment-500\n\n## Acceptance decisions\n- AC2: dropped — owner agreed.\n\n## Acceptance criteria\n- [x] AC1: already done\n- [ ] AC2: dropped by owner\n`,
+    comments: [
+      ownerDecisionComment(7, 500),
+      { body: 'Log · verified: AC1 ✔ scenario passed https://x/1', created_at: '2026-09-25T12:00:00Z' },
+    ],
+  });
+  assert.equal(await run(['close', '7', '--done', 'shipped', '--repo', REPO], dispCtx.deps), EXIT_CODES.OK);
+  const dispReceipt = dispCtx.stdout.text().slice(dispCtx.stdout.text().indexOf('Closed #7.'));
+  assert.match(dispReceipt, /  \[x\] AC1: already done/);
+  assert.match(dispReceipt, /  \[ \] AC2 \(dropped\): dropped by owner/);
+});
