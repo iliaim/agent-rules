@@ -1126,6 +1126,156 @@ function printSearchWordMatches(deps, repo, terms, alreadyListed) {
   }
 }
 
+// Inspects native parent ancestry for an epic ancestor and checks substantive ## Outcome on type:change children.
+function safeGh(deps, args) {
+  try {
+    return deps.gh(args);
+  } catch {
+    return { status: 1, stdout: '', stderr: 'gh call failed' };
+  }
+}
+
+function hasSubstantiveOutcome(body) {
+  const sections = parseSections(body);
+  const outcome = sections['Outcome'];
+  if (outcome === undefined) return { ok: false, reason: "the 'Outcome' section is missing" };
+  if (isEmptyOrPlaceholder(outcome)) return { ok: false, reason: "'Outcome' is empty or still has a template placeholder" };
+  if (/^(?:[-*+]\s+)?[*_`]*(?:TBD|TODO|N\/A|none|later|unassigned|unknown|pending)[.!]?[*_`]*[.!]?$/i.test(outcome.trim())) {
+    return { ok: false, reason: "'Outcome' is not substantive" };
+  }
+  return { ok: true };
+}
+
+function readNativeParentFromIssue(issue, repo, deps) {
+  for (const field of ['parent', 'parent_issue']) {
+    const val = issue?.[field];
+    if (val !== undefined && val !== null) {
+      if (!isRecord(val) || !Number.isSafeInteger(val.number) || val.number < 1 || !hasCanonicalIssueIdentity(val, repo, val.number)) {
+        return { status: 'wrong', reason: `issue #${issue.number} has malformed ${field} metadata` };
+      }
+      return { status: 'parent', number: val.number };
+    }
+  }
+  if (issue?.parent_issue_url !== undefined && issue?.parent_issue_url !== null) {
+    if (typeof issue.parent_issue_url !== 'string') {
+      return { status: 'wrong', reason: `issue #${issue.number} has malformed parent_issue_url` };
+    }
+    const match = issue.parent_issue_url.match(/\/issues\/(\d+)$/);
+    const number = match ? Number(match[1]) : null;
+    if (!number || !hasCanonicalIssueIdentity({ number, html_url: issue.parent_issue_url }, repo, number)) {
+      return { status: 'wrong', reason: `issue #${issue.number} has malformed parent_issue_url` };
+    }
+    return { status: 'parent', number };
+  }
+  const parentRes = safeGh(deps, ['api', `repos/${repo}/issues/${issue.number}/parent`]);
+  if (!processSucceeded(parentRes)) {
+    if (/(404|could not resolve to an issue|not found)/i.test(parentRes?.stderr || '')) {
+      return { status: 'none' };
+    }
+    return { status: 'unknown', reason: `parent lookup for #${issue.number} could not be read` };
+  }
+  const raw = (parentRes.stdout || '').trim();
+  if (!raw || raw === 'null') return { status: 'none' };
+  const parsed = readObject(parentRes, `parent of #${issue.number}`, isIssueDetail);
+  if (!parsed.ok || !Number.isSafeInteger(parsed.value.number) || parsed.value.number < 1
+      || !hasCanonicalIssueIdentity(parsed.value, repo, parsed.value.number)) {
+    return { status: 'wrong', reason: `parent lookup for #${issue.number} returned malformed parent metadata` };
+  }
+  return { status: 'parent', number: parsed.value.number, preloadedResult: parentRes };
+}
+
+function inspectParentEpicAncestry(repo, parentNumber, deps, { childNumber = null, preloadedParentResult = null } = {}) {
+  const chain = [];
+  if (childNumber !== null && parentNumber === childNumber) {
+    return { status: 'wrong', reason: `issue #${childNumber} cannot be its own parent`, epicNumber: null, chain };
+  }
+  const visited = new Set();
+  let current = parentNumber;
+  let nextPreloaded = preloadedParentResult;
+  const MAX_ANCESTRY_DEPTH = 20;
+
+  while (current !== null) {
+    if (visited.has(current)) {
+      return { status: 'wrong', reason: `parent ancestry contains a cycle at #${current}`, epicNumber: null, chain };
+    }
+    if (chain.length >= MAX_ANCESTRY_DEPTH) {
+      return { status: 'wrong', reason: `parent ancestry exceeds ${MAX_ANCESTRY_DEPTH} levels (possible cycle)`, epicNumber: null, chain };
+    }
+    visited.add(current);
+
+    const res = nextPreloaded !== null ? nextPreloaded : safeGh(deps, ['api', `repos/${repo}/issues/${current}`]);
+    nextPreloaded = null;
+    if (!processSucceeded(res)) {
+      return { status: 'unknown', reason: `could not read parent #${current}`, epicNumber: null, chain };
+    }
+    const parsed = readIssueFor(repo, current, res, `parent #${current}`);
+    if (!parsed.ok) {
+      return { status: 'wrong', reason: `parent #${current} metadata is malformed (${parsed.reason})`, epicNumber: null, chain };
+    }
+    const issue = parsed.value;
+    chain.push(current);
+
+    const labelNames = Array.isArray(issue.labels)
+      ? issue.labels.map((l) => (typeof l === 'string' ? l : l?.name)).filter(Boolean)
+      : [];
+    if (labelNames.includes('type:epic')) {
+      return { status: 'epic', epicNumber: current, epicIssue: issue, chain };
+    }
+
+    const next = readNativeParentFromIssue(issue, repo, deps);
+    if (next.status === 'none') {
+      return { status: 'standalone', epicNumber: null, chain };
+    }
+    if (next.status === 'wrong' || next.status === 'unknown') {
+      return { status: next.status, reason: next.reason, epicNumber: null, chain };
+    }
+    if (childNumber !== null && next.number === childNumber) {
+      return { status: 'wrong', reason: `parent ancestry for #${parentNumber} loops back to #${childNumber}`, epicNumber: null, chain };
+    }
+    current = next.number;
+    nextPreloaded = next.preloadedResult || null;
+  }
+  return { status: 'standalone', epicNumber: null, chain };
+}
+
+function reportParentOutcomeAdvisory(deps, { repo, parentNumber, kind = null, bodyText = null, childNumber = null, ancestry }) {
+  if (ancestry.status === 'wrong') {
+    print(deps.stdout, `Advisory (wrong parent ancestry): ${ancestry.reason}; continuing without blocking, but repair the parent hierarchy.`);
+    return;
+  }
+  if (ancestry.status === 'unknown') {
+    print(deps.stdout, `Advisory (unknown parent ancestry): ${ancestry.reason}; cannot confirm whether #${parentNumber} is under a native epic.`);
+    return;
+  }
+  if (ancestry.status !== 'epic') return;
+
+  let isOutcomeChange = kind === 'change';
+  let targetBody = bodyText;
+  if (childNumber !== null && (kind === null || targetBody === null)) {
+    const childRes = safeGh(deps, ['api', `repos/${repo}/issues/${childNumber}`]);
+    if (!processSucceeded(childRes)) {
+      print(deps.stdout, `Advisory (unknown child shape): could not read #${childNumber} to verify ## Outcome under native epic #${ancestry.epicNumber}.`);
+      return;
+    }
+    const parsedChild = readIssueFor(repo, childNumber, childRes, `issue #${childNumber}`);
+    if (!parsedChild.ok) {
+      print(deps.stdout, `Advisory (wrong child shape): issue #${childNumber} metadata is malformed (${parsedChild.reason}).`);
+      return;
+    }
+    const childLabels = Array.isArray(parsedChild.value.labels)
+      ? parsedChild.value.labels.map((l) => (typeof l === 'string' ? l : l?.name)).filter(Boolean)
+      : [];
+    isOutcomeChange = childLabels.includes('type:change');
+    targetBody = parsedChild.value.body || '';
+  }
+
+  if (!isOutcomeChange) return;
+  const outcomeCheck = hasSubstantiveOutcome(targetBody || '');
+  if (!outcomeCheck.ok) {
+    print(deps.stdout, `Advisory (missing substantive ## Outcome): ${outcomeCheck.reason}; type:change outcomes under native epic #${ancestry.epicNumber} should declare an explicit ## Outcome section.`);
+  }
+}
+
 function cmdNew(args, flags, deps) {
   const [kind, title] = args;
   if (!kind || !KINDS[kind]) {
@@ -1301,18 +1451,23 @@ function cmdNew(args, flags, deps) {
   const labels = [...kindDef.labels];
   let parentNumber = null;
   let parentLabels = null;
+  let preloadedParentResult = null;
   const needsParentLabels = Boolean(flags.parent && (!flags.priority || (settings.domainLabels.length && !requestedDomain)));
-  if (needsParentLabels) {
+  if (flags.parent) {
     parentNumber = parseIssueNumber(flags.parent);
     if (parentNumber !== null) {
-      const parentResult = deps.gh(['api', `repos/${repo}/issues/${parentNumber}`]);
-      if (processSucceeded(parentResult)) {
-        const parsedParent = readIssueFor(repo, parentNumber, parentResult, 'parent issue');
+      preloadedParentResult = safeGh(deps, ['api', `repos/${repo}/issues/${parentNumber}`]);
+      if (needsParentLabels && processSucceeded(preloadedParentResult)) {
+        const parsedParent = readIssueFor(repo, parentNumber, preloadedParentResult, 'parent issue');
         if (parsedParent.ok && Array.isArray(parsedParent.value.labels)) {
           parentLabels = parsedParent.value.labels.map((l) => (typeof l === 'string' ? l : l.name));
         }
       }
     }
+  }
+  if (parentNumber !== null) {
+    const ancestry = inspectParentEpicAncestry(repo, parentNumber, deps, { preloadedParentResult });
+    reportParentOutcomeAdvisory(deps, { repo, parentNumber, kind, bodyText, ancestry });
   }
   if (flags.priority) {
     labels.push(`priority:${flags.priority}`);
@@ -2957,6 +3112,14 @@ function cmdLink(args, flags, deps) {
   if (flags['dry-run']) {
     printDryRun(deps, [editArgs]);
     return EXIT_CODES.OK;
+  }
+
+  if (flags.parent) {
+    const parentNumber = parseIssueNumber(flags.parent);
+    if (parentNumber !== null) {
+      const ancestry = inspectParentEpicAncestry(repo, parentNumber, deps, { childNumber: n });
+      reportParentOutcomeAdvisory(deps, { repo, parentNumber, childNumber: n, ancestry });
+    }
   }
 
   const edited = execMutation(deps, editArgs);
