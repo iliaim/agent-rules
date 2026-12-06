@@ -1260,3 +1260,131 @@ test('new: --domain validates against domainLabels, inherits domain with --paren
   assert.equal(await run(['new', 'bug', 'Odds broken', '--repo', REPO, '--body-file', omPath], omitted.deps), EXIT_CODES.OK);
   assert.match(omitted.stdout.text(), /no domain label set/);
 });
+
+test('new --parent and link --parent: epic ancestry checks substantive ## Outcome on type:change and distinguishes wrong from unknown without blocking', async () => {
+  const createOk = [(a) => isCmd(a, 'issue', 'create'), { status: 0, stdout: 'https://github.com/acme/widgets/issues/99\n', stderr: '' }];
+  const editOk = [(a) => isCmd(a, 'issue', 'edit'), { status: 0, stdout: '', stderr: '' }];
+  const changeBaseBody = [
+    '## Objective',
+    'Ship native epic outcome advisory.',
+    '## Proposed change',
+    'Inspect parent ancestry on new/link --parent.',
+    '## Touch surface',
+    '- `skills/track-work/scripts/issue.mjs` (`modify`) — advisory check',
+    '## Success criteria',
+    'Advisories fire on missing outcome or bad ancestry.',
+    '## Acceptance criteria',
+    '- [ ] AC1: advisory check runs without blocking',
+    '## Verification',
+    'node --test skills/track-work/scripts/*.test.mjs passes',
+  ].join('\n');
+  const changeWithOutcome = `## Outcome\nOperators see a clear advisory when an epic child lacks an outcome.\n\n${changeBaseBody}`;
+  const changeWithEmptyOutcome = `## Outcome\n<fill in outcome>\n\n${changeBaseBody}`;
+
+  const epic10 = okJson({ number: 10, state: 'open', title: 'Epic', body: '', labels: [{ name: 'type:epic' }] });
+  const change20UnderEpic10 = okJson({
+    number: 20,
+    state: 'open',
+    title: 'Mid change',
+    body: changeWithOutcome,
+    labels: [{ name: 'type:change' }],
+    parent: { number: 10, html_url: `https://github.com/${REPO}/issues/10`, url: `https://api.github.com/repos/${REPO}/issues/10` },
+  });
+
+  // 1. Valid multi-hop epic ancestry + substantive ## Outcome -> no advisory.
+  const validNew = makeDeps({
+    gh: routerGh([
+      noDuplicates,
+      zeroBacklog,
+      [(a) => isCmd(a, 'api', `repos/${REPO}/issues/20`), change20UnderEpic10],
+      [(a) => isCmd(a, 'api', `repos/${REPO}/issues/10`), epic10],
+      createOk,
+    ]),
+  });
+  const validPath = writeFixture(validNew.repoDir, 'valid-change.md', changeWithOutcome);
+  assert.equal(await run(['new', 'change', 'Child outcome', '--parent', '20', '--repo', REPO, '--body-file', validPath], validNew.deps), EXIT_CODES.OK);
+  assert.doesNotMatch(validNew.stdout.text(), /Advisory/);
+
+  // 2. Missing / placeholder ## Outcome under known native epic -> non-blocking advisory.
+  for (const [label, body] of [['missing', changeBaseBody], ['empty/placeholder', changeWithEmptyOutcome]]) {
+    const ctx = makeDeps({
+      gh: routerGh([
+        noDuplicates,
+        zeroBacklog,
+        [(a) => isCmd(a, 'api', `repos/${REPO}/issues/10`), epic10],
+        createOk,
+      ]),
+    });
+    const p = writeFixture(ctx.repoDir, `${label.replace(/\W+/g, '-')}.md`, body);
+    assert.equal(await run(['new', 'change', 'Child outcome', '--parent', '10', '--repo', REPO, '--body-file', p], ctx.deps), EXIT_CODES.OK);
+    assert.match(ctx.stdout.text(), /Advisory \(missing substantive ## Outcome\):/, label);
+  }
+
+  // 3. Standalone / legacy parent (not an epic, 404 on /parent) -> no advisory.
+  const standaloneNew = makeDeps({
+    gh: routerGh([
+      noDuplicates,
+      zeroBacklog,
+      [(a) => isCmd(a, 'api', `repos/${REPO}/issues/30`), okJson({ number: 30, state: 'open', title: 'Standalone parent', body: '', labels: [{ name: 'type:task' }] })],
+      [(a) => isCmd(a, 'api', `repos/${REPO}/issues/30/parent`), { status: 1, stdout: '', stderr: 'HTTP 404: Not Found' }],
+      createOk,
+    ]),
+  });
+  const standalonePath = writeFixture(standaloneNew.repoDir, 'standalone-change.md', changeBaseBody);
+  assert.equal(await run(['new', 'change', 'Standalone change', '--parent', '30', '--repo', REPO, '--body-file', standalonePath], standaloneNew.deps), EXIT_CODES.OK);
+  assert.doesNotMatch(standaloneNew.stdout.text(), /Advisory/);
+
+  // 4. Malformed ancestry (wrong): malformed parent_issue_url and cyclic ancestry.
+  const malformedNew = makeDeps({
+    gh: routerGh([
+      noDuplicates,
+      zeroBacklog,
+      [(a) => isCmd(a, 'api', `repos/${REPO}/issues/40`), okJson({
+        number: 40,
+        state: 'open',
+        title: 'Bad parent',
+        body: '',
+        labels: [{ name: 'type:task' }],
+        parent_issue_url: 'not-a-github-issue-url',
+      })],
+      createOk,
+    ]),
+  });
+  const malPath = writeFixture(malformedNew.repoDir, 'malformed-change.md', changeBaseBody);
+  assert.equal(await run(['new', 'change', 'Bad parent change', '--parent', '40', '--repo', REPO, '--body-file', malPath], malformedNew.deps), EXIT_CODES.OK);
+  assert.match(malformedNew.stdout.text(), /Advisory \(wrong parent ancestry\):/);
+
+  const cyclicLink = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api', `repos/${REPO}/issues/51`), okJson({
+        number: 51, state: 'open', title: 'Node 51', body: '', labels: [{ name: 'type:task' }],
+        parent: { number: 50, html_url: `https://github.com/${REPO}/issues/50`, url: `https://api.github.com/repos/${REPO}/issues/50` },
+      })],
+      editOk,
+    ]),
+  });
+  assert.equal(await run(['link', '50', '--parent', '51', '--repo', REPO], cyclicLink.deps), EXIT_CODES.OK);
+  assert.match(cyclicLink.stdout.text(), /Advisory \(wrong parent ancestry\):.*loops back to #50/);
+
+  // 5. Uncertain / unreadable ancestry (unknown): API failure on /parent lookup.
+  const unknownLink = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api', `repos/${REPO}/issues/60`), okJson({ number: 60, state: 'open', title: 'Unreadable parent chain', body: '', labels: [{ name: 'type:task' }] })],
+      [(a) => isCmd(a, 'api', `repos/${REPO}/issues/60/parent`), { status: 1, stdout: '', stderr: 'HTTP 502: Bad Gateway' }],
+      editOk,
+    ]),
+  });
+  assert.equal(await run(['link', '61', '--parent', '60', '--repo', REPO], unknownLink.deps), EXIT_CODES.OK);
+  assert.match(unknownLink.stdout.text(), /Advisory \(unknown parent ancestry\):/);
+
+  // 6. link --parent on an existing type:change missing ## Outcome under epic #10 -> advisory.
+  const linkMissingOutcome = makeDeps({
+    gh: routerGh([
+      [(a) => isCmd(a, 'api', `repos/${REPO}/issues/10`), epic10],
+      [(a) => isCmd(a, 'api', `repos/${REPO}/issues/70`), okJson({ number: 70, state: 'open', title: 'Outcome child', body: changeBaseBody, labels: [{ name: 'type:change' }] })],
+      editOk,
+    ]),
+  });
+  assert.equal(await run(['link', '70', '--parent', '10', '--repo', REPO], linkMissingOutcome.deps), EXIT_CODES.OK);
+  assert.match(linkMissingOutcome.stdout.text(), /Advisory \(missing substantive ## Outcome\):/);
+});
