@@ -100,7 +100,13 @@ import {
   parseDoneClosure,
   verifyClosureEvidence,
 } from './closure-evidence.mjs';
-import { currentClaimComments as filterCurrentClaimComments, latestReopenEpoch } from './issue-history.mjs';
+import {
+  corroboratesClaimTimeline,
+  currentClaimComments as filterCurrentClaimComments,
+  latestReopenEpoch,
+  needsReopenWitness,
+  reopenWitnessArgs,
+} from './issue-history.mjs';
 import {
   extractBlockerKey,
   extractLogEvent,
@@ -878,9 +884,22 @@ function resolveCurrentClaimComments(issue, comments, deps, repo, request = deps
   const current = filterCurrentClaimComments(issue, comments);
   if (current.ok || current.reason !== 'timeline-required') return current;
   const reopen = latestReopenTime(issue, deps, request, repo);
-  return reopen.ok
-    ? filterCurrentClaimComments(issue, comments, reopen.events)
-    : { ok: false };
+  if (!reopen.ok) return { ok: false };
+  if (needsReopenWitness(reopen.events)) {
+    let witness;
+    try { witness = request(reopenWitnessArgs(repo, issue.number)); } catch { witness = null; }
+    if (!corroboratesClaimTimeline(issue, repo, comments, reopen.events, witness)) {
+      reportUnconfirmedReopen(deps);
+      return { ok: false };
+    }
+  }
+  return filterCurrentClaimComments(issue, comments, reopen.events);
+}
+
+function reportUnconfirmedReopen(deps) {
+  print(deps.stderr, msg('current open period could not be corroborated',
+    'GitHub reopen or same-second claim evidence was unavailable or disagreed',
+    'compare the REST issue timeline with the GraphQL reopen history before retrying'));
 }
 
 async function currentClaimCommentsAsync(issue, comments, deps, repo, countCall = () => {}) {
@@ -906,6 +925,15 @@ async function currentClaimCommentsAsync(issue, comments, deps, repo, countCall 
   if (!parsed.ok) {
     print(deps.stderr, msg('issue timeline returned incomplete data', parsed.reason, 'repair the GitHub response and retry'));
     return { ok: false, code: 'invalid-comment-response' };
+  }
+  if (needsReopenWitness(parsed.value)) {
+    countCall();
+    let witness;
+    try { witness = await deps.ghAsync(reopenWitnessArgs(repo, issue.number)); } catch { witness = null; }
+    if (!corroboratesClaimTimeline(issue, repo, comments, parsed.value, witness)) {
+      reportUnconfirmedReopen(deps);
+      return { ok: false, code: 'invalid-comment-response' };
+    }
   }
   const resolved = filterCurrentClaimComments(issue, comments, parsed.value);
   return resolved.ok ? resolved : { ...resolved, code: 'invalid-comment-response' };

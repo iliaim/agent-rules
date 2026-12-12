@@ -2014,3 +2014,91 @@ test('log verified: claimed path reuses loadedIssue across reopen epoch and time
   assert.equal(await run(['log', '5', 'verified', 'AC1 ✔ passed https://x/1', '--repo', REPO], tlFailCtx.deps), EXIT_CODES.OK);
   assert.match(tlFailCtx.stdout.text(), /All acceptance criteria verified \(1\/1\)\./);
 });
+
+const corroboratedReopen = {
+  event: 'reopened',
+  node_id: 'reopen-fixture',
+  created_at: '2026-09-25T11:30:00Z',
+};
+
+function longRoster(size) {
+  return [...Array.from({ length: size - 1 }, () => ({ event: 'labeled', created_at: '2026-09-25T10:00:00Z' })), corroboratedReopen];
+}
+
+function reopenWitness(number, count = 1) {
+  return okJson({ data: { repository: { nameWithOwner: REPO, issue: {
+    number, state: 'OPEN', reopens: { totalCount: count, nodes: [{
+      __typename: 'ReopenedEvent', id: corroboratedReopen.node_id, createdAt: corroboratedReopen.created_at,
+    }] },
+  } } } });
+}
+
+function exactReopenFixture(timelines, evidence, comments) {
+  const ctx = claimDeps({ timelines, comments });
+  const gh = ctx.deps.gh;
+  let reads = 0;
+  ctx.deps.gh = args => args[1] === 'graphql' ? evidence(++reads) : gh(args);
+  return { ...ctx, reads: () => reads, writes: () => gh.calls.filter(args => isCmd(args, 'issue', 'comment')).length };
+}
+
+const preReopenClaim = {
+  id: 59,
+  body: 'Log · claimed: older-worker',
+  created_at: '2026-09-25T10:00:00Z',
+};
+
+test('long timelines require corroboration before admitting a claim', async () => {
+  const argv = ['eligible', '5', '--json', '--repo', REPO];
+  const short = exactReopenFixture(longRoster(999), () => reopenWitness(5, 2), [preReopenClaim]);
+  assert.equal(await run(argv, short.deps), EXIT_CODES.OK);
+  assert.equal(short.reads(), 0);
+
+  for (const evidence of [reopenWitness(5, 2), reopenWitness(6), { status: 1 }]) {
+    const ctx = exactReopenFixture(longRoster(1000), () => evidence, [preReopenClaim]);
+    assert.equal(await run(argv, ctx.deps), EXIT_CODES.INCOMPLETE);
+    assert.equal(JSON.parse(ctx.stdout.text()).claimStatus, 'issue-timeline-unknown');
+    assert.equal(await run(['claim', '5', '--repo', REPO], ctx.deps), EXIT_CODES.INCOMPLETE);
+    assert.equal(ctx.writes(), 0);
+  }
+});
+
+test('same-second claims on long timelines require one exact position', async () => {
+  const comment = { ...preReopenClaim, created_at: corroboratedReopen.created_at };
+  for (const positions of [[], [comment, comment], [comment]]) {
+    const events = positions.map(item => ({ ...item, event: 'commented' }));
+    const ctx = exactReopenFixture([...longRoster(1000), ...events], () => reopenWitness(5), [comment]);
+    const code = await run(['eligible', '5', '--json', '--repo', REPO], ctx.deps);
+    assert.equal(code, positions.length === 1 ? EXIT_CODES.CLAIM_LOST : EXIT_CODES.INCOMPLETE);
+    assert.equal(JSON.parse(ctx.stdout.text()).claimStatus, positions.length === 1 ? 'active-claim' : 'issue-timeline-unknown');
+  }
+});
+
+test('long timeline disagreement after posting keeps the claim outcome unconfirmed', async () => {
+  const ctx = exactReopenFixture(longRoster(1000), count => reopenWitness(5, count), [preReopenClaim]);
+  const code = await run(['claim', '5', '--repo', REPO], ctx.deps);
+  assert.equal(code, EXIT_CODES.MUTATION_AUDIT_INCOMPLETE);
+  assert.equal(ctx.writes(), 1);
+  assert.equal(ctx.reads(), 2);
+  assert.match(ctx.stdout.text(), /do not retry/i);
+});
+
+test('claims inventory counts the extra read and withholds inconsistent custody', async () => {
+  const { deps, stdout } = claimsScenario([{
+    number: 5, title: 'long issue',
+    comments: [quietClaimComment(5, 59, 'Log · claimed: older-worker', preReopenClaim.created_at)],
+    timeline: longRoster(1000),
+  }]);
+  const readAsync = deps.ghAsync;
+  let corroborations = 0;
+  deps.ghAsync = args => {
+    if (args[1] !== 'graphql') return readAsync(args);
+    corroborations++;
+    return reopenWitness(5, 2);
+  };
+  assert.equal(await run(['claims', '--json', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  const data = JSON.parse(stdout.text());
+  assert.equal(corroborations, 1);
+  assert.equal(data.coverage.callsUsed, 4);
+  assert.equal(data.coverage.complete, false);
+  assert.deepEqual(data.claims, []);
+});

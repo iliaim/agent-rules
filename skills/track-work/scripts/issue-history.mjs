@@ -1,3 +1,4 @@
+import { readObject } from './github-response.mjs';
 import { isClaimComment } from './lease.mjs';
 
 export function latestReopenEpoch(events) {
@@ -10,6 +11,56 @@ export function latestReopenEpoch(events) {
   });
   const count = events.filter((event) => typeof event?.event === 'string' && event.event.toLowerCase() === 'reopened').length;
   return latest ? { ...latest, count } : { time: -Infinity, index: -1, count: 0 };
+}
+
+// Empirical trigger from a timeline with over 1,000 events and missing REST reopens.
+export function needsReopenWitness(events) {
+  return events.length >= 1000;
+}
+
+const REOPEN_WITNESS = `query($owner:String!, $repository:String!, $number:Int!) {
+  repository(owner:$owner, name:$repository) {
+    nameWithOwner
+    issue(number:$number) {
+      number state
+      reopens: timelineItems(last:1, itemTypes:[REOPENED_EVENT]) {
+        totalCount nodes { __typename ... on ReopenedEvent { id createdAt } }
+      }
+    }
+  }
+}`;
+
+export function reopenWitnessArgs(repo, number) {
+  const [owner, repository] = repo.split('/');
+  return ['api', 'graphql', '-f', `query=${REOPEN_WITNESS}`,
+    '-f', `owner=${owner}`, '-f', `repository=${repository}`, '-F', `number=${number}`];
+}
+
+export function corroboratesClaimTimeline(issue, repo, comments, events, result) {
+  const parsed = readObject(result, 'reopen history');
+  if (!parsed.ok || (parsed.value.errors !== undefined
+    && (!Array.isArray(parsed.value.errors) || parsed.value.errors.length))) return false;
+  const repository = parsed.value.data?.repository;
+  const observed = repository?.issue;
+  const reopens = observed?.reopens;
+  const epoch = latestReopenEpoch(events);
+  if ((typeof repository?.nameWithOwner !== 'string' || repository.nameWithOwner.toLowerCase() !== repo.toLowerCase()) || observed?.number !== issue.number
+    || observed.state !== 'OPEN' || reopens?.totalCount !== epoch.count
+    || !Array.isArray(reopens.nodes) || reopens.nodes.length !== Math.min(epoch.count, 1)) return false;
+  if (!epoch.count) return true;
+  const latest = reopens.nodes[0];
+  if (latest?.__typename !== 'ReopenedEvent' || typeof latest.id !== 'string' || !latest.id
+    || latest.id !== events[epoch.index]?.node_id || Date.parse(latest.createdAt) !== epoch.time
+    || events.some(event => event.event.toLowerCase() === 'reopened' && !Number.isFinite(Date.parse(event.created_at)))) {
+    return false;
+  }
+  const tiedCommentCounts = new Map();
+  for (const event of events) {
+    if (event.event !== 'commented' || Date.parse(event.created_at) !== epoch.time) continue;
+    tiedCommentCounts.set(event.id, (tiedCommentCounts.get(event.id) ?? 0) + 1);
+  }
+  return comments.every(comment => Date.parse(comment.created_at) !== epoch.time
+    || tiedCommentCounts.get(commentId(comment)) === 1);
 }
 
 function commentId(comment) {

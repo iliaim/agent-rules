@@ -61,6 +61,12 @@ an ambiguous mutation or closure audit.
   line or none, and the `claim` command to start the check); event-only and future dates are not listed.
 - A claim comment the helper cannot parse (for example `Log · claimed` with no identity) cannot be handed off
   by `--as`. Last resort: a maintainer edits or deletes that comment on GitHub and records why on the issue.
+- **Long history corroboration.** For claim replay that sees 1,000 or more REST timeline events,
+  compare the number and latest identity of reopen events with GitHub GraphQL before trusting the
+  open period. This is an empirical trigger from a long-history discrepancy. A missing witness,
+  disagreement or ambiguous same-second comment returns unknown. Compare both sources before
+  retrying the claim, and reconcile any earlier post before submitting another.
+
 - **The first unreleased claim holds.** Every claim the helper writes carries the line `Claim rule: first-holds`,
   and such a claim written while another claim is active never becomes the active claim, for `claim` and for every
   reader (`lease`, `eligible`, `claims`, `ready`, `report`, `sweep`). `claim` re-reads comments after posting and
