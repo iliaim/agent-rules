@@ -1,0 +1,310 @@
+#!/usr/bin/env node
+// Advisory queue inventory. Fetch current evidence in batches without changing issue or claim state.
+
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { evaluateIssueEligibility, parseReviewInstant, parseWaitRecord } from './eligibility-core.mjs';
+import { isIssueComment, isTimelineEvent, processSucceeded, readPaginated } from './github-response.mjs';
+import { currentClaimComments } from './issue-history.mjs';
+import { readNextState } from './issue-log.mjs';
+import { activeClaimStatus, claimCustodyMetadata, isClaimComment, leaseProjection } from './lease.mjs';
+import { resolveGhBin, runProcess } from './issue-runtime.mjs';
+
+const REPOSITORY = /^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/;
+const PAGE_SIZE = 25;
+const CONNECTION_LIMIT = 100;
+const OPEN_ISSUES = `query($owner: String!, $name: String!, $endCursor: String) {
+  repository(owner: $owner, name: $name) {
+    nameWithOwner
+    issues(states: OPEN, first: ${PAGE_SIZE}, after: $endCursor,
+      orderBy: {field: CREATED_AT, direction: ASC}) {
+      totalCount pageInfo { hasNextPage endCursor }
+      nodes {
+        number title body state createdAt comments { totalCount }
+        labels(first: ${CONNECTION_LIMIT}) { totalCount pageInfo { hasNextPage } nodes { name } }
+        blockedBy(first: ${CONNECTION_LIMIT}) {
+          totalCount pageInfo { hasNextPage } nodes { number state repository { nameWithOwner } }
+        }
+        history: timelineItems(first: ${CONNECTION_LIMIT}, itemTypes: [ISSUE_COMMENT, REOPENED_EVENT]) {
+          totalCount pageInfo { hasNextPage }
+          nodes {
+            __typename
+            ... on IssueComment { fullDatabaseId url body createdAt }
+            ... on ReopenedEvent { createdAt }
+          }
+        }
+        references: timelineItems(first: ${CONNECTION_LIMIT}, itemTypes: [CROSS_REFERENCED_EVENT]) {
+          totalCount pageInfo { hasNextPage }
+          nodes { ... on CrossReferencedEvent {
+            source { __typename ... on PullRequest { number mergedAt repository { nameWithOwner } } }
+          } }
+        }
+      }
+    }
+  }
+  rateLimit { cost }
+}`;
+
+function issueNumber(value) {
+  return Number.isSafeInteger(value) && value > 0;
+}
+
+function sameRepo(actual, expected) {
+  return typeof actual === 'string' && actual.toLowerCase() === expected.toLowerCase();
+}
+
+function fullConnection(connection) {
+  return connection?.pageInfo?.hasNextPage === false && Array.isArray(connection.nodes)
+    && connection.nodes.length === connection.totalCount && connection.nodes.length <= CONNECTION_LIMIT;
+}
+
+function timestamp(value) {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value));
+}
+
+function parseObject(result) {
+  if (!processSucceeded(result)) return null;
+  try { return JSON.parse(result.stdout); } catch { return null; }
+}
+
+function graphqlReader(gh, usage) {
+  return (query, variables) => {
+    usage.graphqlRequests++;
+    const result = parseObject(gh(['api', 'graphql', '-f', `query=${query}`, ...variables]));
+    const cost = result?.data?.rateLimit?.cost;
+    if (Number.isSafeInteger(cost) && cost >= 0) usage.reportedGraphqlPoints += cost;
+    else usage.unreportedGraphqlCosts++;
+    return result?.errors?.length ? null : result?.data;
+  };
+}
+
+function openIssues(repo, read) {
+  const [owner, name] = repo.split('/');
+  const variables = ['-f', `owner=${owner}`, '-f', `name=${name}`];
+  const issues = new Map();
+  const cursors = new Set();
+  let count = null;
+  let cursor = null;
+  do {
+    const repository = read(OPEN_ISSUES, cursor ? [...variables, '-f', `endCursor=${cursor}`] : variables)?.repository;
+    const page = repository?.issues;
+    if (!sameRepo(repository?.nameWithOwner, repo) || !Array.isArray(page?.nodes)
+      || !Number.isSafeInteger(page.totalCount) || page.totalCount < 0
+      || page.nodes.length > PAGE_SIZE || typeof page.pageInfo?.hasNextPage !== 'boolean'
+      || (count !== null && count !== page.totalCount)) return null;
+    count = page.totalCount;
+    for (const issue of page.nodes) {
+      if (!issueNumber(issue?.number) || issue.state !== 'OPEN' || issues.has(issue.number)) return null;
+      issues.set(issue.number, issue);
+    }
+    if (!page.pageInfo.hasNextPage) return issues.size === count ? issues : null;
+    cursor = page.pageInfo.endCursor;
+    if (!cursor || typeof cursor !== 'string' || cursors.has(cursor) || !page.nodes.length || issues.size >= count) return null;
+    cursors.add(cursor);
+  } while (cursor);
+  return null;
+}
+
+function readWaitTargets(issues, repo, read) {
+  const targets = new Set();
+  for (const issue of issues.values()) {
+    const dependency = parseWaitRecord(issue.body)?.dependency;
+    if (issueNumber(dependency) && !issues.has(dependency)) targets.add(dependency);
+  }
+  const [owner, name] = repo.split('/');
+  const result = new Map();
+  const numbers = [...targets];
+  for (let index = 0; index < numbers.length; index += PAGE_SIZE) {
+    const batch = numbers.slice(index, index + PAGE_SIZE);
+    const selections = batch.map(number => `n${number}: issue(number: ${number}) { number state }`).join('\n');
+    const repository = read(`query($owner:String!, $name:String!){repository(owner:$owner,name:$name){
+      nameWithOwner ${selections}
+    } rateLimit { cost }}`, ['-f', `owner=${owner}`, '-f', `name=${name}`])?.repository;
+    if (!sameRepo(repository?.nameWithOwner, repo)) continue;
+    for (const number of batch) {
+      const issue = repository[`n${number}`];
+      if (issue?.number === number && ['OPEN', 'CLOSED'].includes(issue.state)) result.set(number, issue.state.toLowerCase());
+    }
+  }
+  return result;
+}
+
+function issueEligibility(issue, issues, waitTargets, repo, now) {
+  if (typeof issue.title !== 'string' || typeof issue.body !== 'string' || !timestamp(issue.createdAt)
+    || !fullConnection(issue.labels) || issue.labels.nodes.some(label => typeof label?.name !== 'string' || !label.name)) {
+    return { eligible: null, reasons: ['issue-metadata-unknown'] };
+  }
+  if (!fullConnection(issue.blockedBy) || issue.blockedBy.nodes.some(dependency =>
+    !issueNumber(dependency?.number) || !['OPEN', 'CLOSED'].includes(dependency.state)
+      || !sameRepo(dependency.repository?.nameWithOwner, repo))) {
+    return { eligible: null, reasons: ['dependency-evidence-unknown'] };
+  }
+  const dependencies = new Map(issue.blockedBy.nodes.map(({ number, state }) => [number, state.toLowerCase()]));
+  const waitingOn = parseWaitRecord(issue.body)?.dependency;
+  if (waitingOn && !dependencies.has(waitingOn)) {
+    const state = issues.has(waitingOn) ? 'open' : waitTargets.get(waitingOn);
+    if (!state) return { eligible: null, reasons: ['wait-target-unknown'] };
+    dependencies.set(waitingOn, state);
+  }
+  const decision = evaluateIssueEligibility({
+    issue: { number: issue.number, title: issue.title, body: issue.body, state: 'open', labels: issue.labels.nodes },
+    dependencies: [...dependencies].map(([number, state]) => ({ number, state })),
+    now,
+  });
+  return decision.reasons.some(reason => reason.startsWith('unknown-'))
+    ? { ...decision, eligible: null }
+    : decision;
+}
+
+function githubCommentUrl(repo, issue, id) {
+  return `https://github.com/${repo}/issues/${issue}#issuecomment-${id}`;
+}
+
+function isIssueCommentUrl(value, repo, issue, id) {
+  return typeof value === 'string' && value.toLowerCase() === githubCommentUrl(repo, issue, id).toLowerCase();
+}
+
+function graphHistory(issue, repo) {
+  if (!fullConnection(issue.history)) return null;
+  const events = [];
+  const comments = [];
+  const commentIds = new Set();
+  for (const event of issue.history.nodes) {
+    if (!timestamp(event?.createdAt)) return null;
+    if (event.__typename === 'ReopenedEvent') {
+      events.push({ event: 'reopened', created_at: event.createdAt });
+      continue;
+    }
+    const id = Number(event.fullDatabaseId);
+    if (event.__typename !== 'IssueComment' || typeof event.body !== 'string' || !issueNumber(id)
+      || String(id) !== String(event.fullDatabaseId) || commentIds.has(id)
+      || !isIssueCommentUrl(event.url, repo, issue.number, id)) return null;
+    const comment = { event: 'commented', id, html_url: event.url, body: event.body, created_at: event.createdAt };
+    commentIds.add(id);
+    events.push(comment);
+    comments.push(comment);
+  }
+  // The REST timeline remains the exact ordering route for a same-second reopen and claim.
+  if (events.some(event => event.event === 'reopened' && comments.some(comment => Date.parse(comment.created_at) === Date.parse(event.created_at)))) return null;
+  return comments.length === issue.comments?.totalCount ? { events, comments } : null;
+}
+
+function restHistory(issue, repo, readRest) {
+  const endpoint = `repos/${repo}/issues/${issue.number}`;
+  const timeline = readPaginated(readRest(`${endpoint}/timeline`), 'issue timeline', isTimelineEvent);
+  if (!timeline.ok) return null;
+  const comments = timeline.value.filter(event => event.event === 'commented');
+  const ids = new Set();
+  for (const comment of comments) {
+    if (!isIssueComment(comment) || !issueNumber(comment.id) || ids.has(comment.id)
+      || !isIssueCommentUrl(comment.html_url, repo, issue.number, comment.id)) return null;
+    ids.add(comment.id);
+  }
+  if (timeline.value.some(event => event.event === 'reopened' && !timestamp(event.created_at))) return null;
+  return comments.length === issue.comments?.totalCount ? { events: timeline.value, comments } : null;
+}
+
+function priorStart(issue, history) {
+  if (history?.comments.some(comment => isClaimComment(comment) && /^Log · claimed: \S/m.test(comment.body))) return true;
+  const references = issue.references?.nodes;
+  if (Array.isArray(references) && references.some(reference => {
+    const source = reference?.source;
+    return source?.__typename === 'PullRequest' && issueNumber(source.number) && timestamp(source.mergedAt)
+      && REPOSITORY.test(source.repository?.nameWithOwner || '');
+  })) return true;
+  if (history?.events.some(event => event.event === 'cross-referenced'
+    && timestamp(event.source?.issue?.pull_request?.merged_at)
+    && issueNumber(event.source.issue.number))) return true;
+  if (!history || !fullConnection(issue.references) || references.some(reference => {
+    const source = reference?.source;
+    return !source || !['Issue', 'PullRequest'].includes(source.__typename)
+      || (source.__typename === 'PullRequest' && (!issueNumber(source.number)
+        || typeof source.repository?.nameWithOwner !== 'string' || !(source.mergedAt === null || timestamp(source.mergedAt))));
+  })) return null;
+  return false;
+}
+
+function auditClaim(history, now) {
+  const unknown = { custody: 'unknown', claimStatus: 'unknown', active: null, lastRelease: null, commentWait: null };
+  if (!history) return unknown;
+  const current = currentClaimComments({ state: 'open' }, history.comments, history.events);
+  if (!current.ok) return unknown;
+  let lastRelease = null;
+  const active = activeClaimStatus(current.comments, (event, released) => {
+    lastRelease = { at: event.created_at, url: event.html_url, claimedAt: released.earliest.created_at, claimUrl: released.earliest.html_url };
+  });
+  const next = [...current.comments].reverse().map(comment => readNextState(comment.body)).find(Boolean);
+  const waitUntil = next?.startsWith('waiting until ') ? parseReviewInstant(next.slice('waiting until '.length)) : null;
+  const commentWait = waitUntil === null ? null : { until: new Date(waitUntil).toISOString(), due: waitUntil <= now.getTime() };
+  if (!active) return { custody: 'unclaimed', claimStatus: 'unclaimed', active: null, lastRelease, commentWait };
+  if (!active.token || !active.identity || !Number.isFinite(active.lastActivityAt)) return unknown;
+  const lease = leaseProjection(active, now.getTime());
+  const releaseOnly = active.releaseOnly ? claimCustodyMetadata(active, now.getTime()).activity : null;
+  const claimStatus = lease?.state === 'expired' ? 'lease-expired'
+    : lease?.state === 'stale' ? 'lease-stale' : 'active-claim';
+  return {
+    custody: active.releaseOnly ? 'release-only' : 'held',
+    claimStatus,
+    active: {
+      claimedAt: active.earliest.created_at,
+      claimUrl: active.earliest.html_url,
+      lastActivityAt: new Date(active.lastActivityAt).toISOString(),
+      activityAgeMs: now.getTime() - active.lastActivityAt,
+      lease, releaseOnly,
+    },
+    lastRelease, commentWait,
+  };
+}
+
+export function readQueue({ repo, gh, clock = () => new Date() }) {
+  if (!REPOSITORY.test(repo)) throw new TypeError('expected a GitHub owner/name');
+  const beganAt = clock();
+  const requests = { graphqlRequests: 0, reportedGraphqlPoints: 0, unreportedGraphqlCosts: 0, restPaginatedInvocations: 0 };
+  const read = graphqlReader(gh, requests);
+  const issues = openIssues(repo, read);
+  const failed = () => ({ repo, beganAt: beganAt.toISOString(), endedAt: clock().toISOString(),
+    coverage: 'population-unknown', open: null, rows: [], requests });
+  if (!issues) return failed();
+  const waitTargets = readWaitTargets(issues, repo, read);
+  const readRest = endpoint => {
+    requests.restPaginatedInvocations++;
+    return gh(['api', endpoint, '--paginate']);
+  };
+  const now = clock();
+  const rows = [];
+  for (const issue of issues.values()) {
+    const eligibility = issueEligibility(issue, issues, waitTargets, repo, now);
+    const history = graphHistory(issue, repo) || restHistory(issue, repo, readRest);
+    const audit = auditClaim(history, now);
+    // Match ready's conservative discovery semantics. An expired unreleased claim
+    // can be claimed under exact admission without becoming unclaimed in this report.
+    const ready = eligibility.eligible === false || ['held', 'release-only'].includes(audit.custody) || audit.commentWait?.due === false
+      ? false : eligibility.eligible === null || audit.custody === 'unknown' ? null : true;
+    rows.push({
+      number: issue.number,
+      title: typeof issue.title === 'string' ? issue.title : null,
+      labels: fullConnection(issue.labels) ? issue.labels.nodes.map(label => label?.name).filter(name => typeof name === 'string') : null,
+      eligibility, ...audit, startedBefore: priorStart(issue, history), ready,
+    });
+  }
+  const unknown = rows.filter(row => row.ready === null || row.eligibility.eligible === null
+    || row.custody === 'unknown' || row.startedBefore === null).length;
+  return {
+    repo, beganAt: beganAt.toISOString(), evaluatedAt: now.toISOString(), endedAt: clock().toISOString(),
+    coverage: unknown ? 'partial' : 'complete',
+    open: issues.size, ready: rows.filter(row => row.ready === true).length, unknown, rows, requests,
+  };
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const [flag, repo, ...extra] = process.argv.slice(2);
+  if (flag !== '--repo' || !repo || !REPOSITORY.test(repo) || extra.length) {
+    console.error('Usage: node queue.mjs --repo owner/name');
+    process.exitCode = 2;
+  } else {
+    const ghBin = resolveGhBin();
+    const snapshot = readQueue({ repo, gh: args => runProcess(ghBin, args, { timeoutMs: 30000 }) });
+    console.log(JSON.stringify(snapshot));
+    if (snapshot.coverage !== 'complete') process.exitCode = 6;
+  }
+}

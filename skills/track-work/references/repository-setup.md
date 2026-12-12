@@ -12,6 +12,43 @@ use a separate YAML schema. When maintaining bundled templates, compare intentio
 this repository's overrides and update applicable guidance deliberately; do not overwrite other
 repositories' customized copies.
 
+## Preview an existing repository
+
+Run from anywhere with authenticated GitHub read access. Use the repository's Node wrapper where
+applicable and resolve the script relative to the installed skill.
+
+```sh
+node <track-work-directory>/scripts/queue.mjs --repo owner/name
+```
+
+This JSON report covers all open GitHub issues observed during the scan, including unlabeled issues.
+It uses Track Work's issue-level rules and current-period claim replay. Each row shows eligibility,
+custody, lease state, prior-start evidence, and advisory `ready`. An unreleased expired claim stays
+out of `ready`, matching the existing ready list's conservative treatment. The exact claim command
+applies lease availability, repository scope and ownership checks before any work starts. Custom
+queue policies, including automation-title exclusions, are evaluated by the consuming repository.
+
+`coverage: "complete"` means all observed rows were resolved over the recorded scan interval.
+`partial` exposes unknown row dimensions and exits 6. `population-unknown` exits 6 without candidate
+rows. GitHub cursor pagination observes a changing repository. The result is an advisory observation
+with begin, evaluation and end times. The request counters distinguish GraphQL requests and reported
+points from paginated REST invocations, which can each fetch multiple HTTP pages.
+
+For current custody, the report includes pickup time, last claim activity, lease expiry or the
+release-only activity deadline, and the claim comment link. It also links the most recent matching
+handoff in the current open period. Age, expiry and confirmed handoff are distinct observations.
+The report omits tokens, owner records and comment text. GitHub retains the complete historical
+audit, including previous open periods. Use `lease N --json --metadata` to recheck one issue.
+
+Adopt without migrating existing issues. Run the preview first, resolve unknowns only where they
+affect planned work, and run the existing `setup` command on a branch when the team needs labels and
+templates for new work. Existing issue numbers, labels, templates, dependencies and claims stay in
+place. Apply any stricter intake policy explicitly. Keep issue-level decisions and dependency proof
+on the existing work record. For a wait, record what must happen, which action advances it and what
+event or time prompts the next check. Routine recovery uses the existing claim and handoff contracts.
+A deadline can prompt inspection or alter lease availability under policy. It never proves a
+release-only claim was released.
+
 ## Automation that files issues
 
 Any script or workflow that files issues must find and update its own open issue by a stable key

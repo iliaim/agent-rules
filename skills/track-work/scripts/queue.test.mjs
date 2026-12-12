@@ -1,0 +1,156 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readQueue } from './queue.mjs';
+
+const repo = 'example/project';
+const clock = () => new Date('2026-12-12T20:00:00Z');
+const pickedUp = '2026-12-12T10:00:00Z';
+const released = '2026-12-12T11:00:00Z';
+const token = 'test-token-private';
+const claimBody = `Log · claimed: tester\nClaim token: ${token}\nClaim rule: first-holds`;
+const issueUrl = number => `https://github.com/${repo}/issues/${number}`;
+const connection = (nodes, totalCount = nodes.length) => ({
+  nodes, totalCount, pageInfo: { hasNextPage: totalCount > nodes.length, endCursor: totalCount > nodes.length ? 'page-2' : null },
+});
+
+function comment(number, id, body, createdAt = pickedUp) {
+  return { __typename: 'IssueComment', fullDatabaseId: String(id), url: `${issueUrl(number)}#issuecomment-${id}`, body, createdAt };
+}
+
+function issue(number, changes = {}) {
+  return {
+    number, title: `Issue ${number}`, state: 'OPEN', body: '', createdAt: pickedUp,
+    labels: connection([]), blockedBy: connection([]), history: connection([]),
+    references: connection([]), comments: { totalCount: 0 }, ...changes,
+  };
+}
+
+function history(number, nodes, changes) {
+  return issue(number, { history: connection(nodes), comments: {
+    totalCount: nodes.filter(event => event.__typename === 'IssueComment').length,
+  }, ...changes });
+}
+
+function response(data) {
+  return { status: 0, stdout: JSON.stringify({ data: { ...data, rateLimit: { cost: 1 } } }) };
+}
+
+function page(nodes, count = nodes.length) {
+  return response({ repository: { nameWithOwner: repo, issues: connection(nodes, count) } });
+}
+
+function scan(gh) {
+  return readQueue({ repo, gh, clock });
+}
+
+test('plain existing issues are adoptable without setup, while eligibility and custody remain separate', () => {
+  const grant = comment(2, 5000000001, `${claimBody}\nClaim lease: ttl=60m escalate=20m`);
+  const handoffGrant = comment(4, 5000000002, claimBody);
+  const handoff = comment(4, 5000000003,
+    `Log · handoff: left\nClaim token: ${token}\nClaim identity: tester\nNext state: waiting until 2026-12-13`, released);
+  const protectedGrant = comment(5, 5000000004,
+    `${claimBody}\nClaim custody: release-only\nClaim activity: ttl=60m escalate=20m`);
+  const renewedGrant = comment(6, 5000000005, claimBody, pickedUp);
+  const renewal = comment(6, 5000000006, `Log · renew: still working\nClaim token: ${token}\nClaim identity: tester`, released);
+  const snapshot = scan(args => {
+    assert.deepEqual(args.slice(0, 2), ['api', 'graphql']);
+    return page([
+      issue(1),
+      history(2, [grant]),
+      issue(3, { labels: connection([{ name: 'needs:owner' }]) }),
+      history(4, [handoffGrant, handoff]),
+      history(5, [protectedGrant]),
+      history(6, [renewedGrant, renewal]),
+    ]);
+  });
+  assert.equal(snapshot.coverage, 'complete');
+  assert.equal(snapshot.open, 6);
+  assert.equal(snapshot.ready, 1);
+  const [ready, expired, owner, waiting, protectedClaim, renewed] = snapshot.rows;
+  assert.equal(ready.ready, true);
+  assert.equal(ready.startedBefore, false);
+  assert.equal(expired.eligibility.eligible, true);
+  assert.equal(expired.claimStatus, 'lease-expired');
+  assert.equal(expired.ready, false);
+  assert.equal(expired.active.claimUrl, grant.url);
+  assert.equal(owner.eligibility.eligible, false);
+  assert.equal(owner.ready, false);
+  assert.deepEqual(waiting.lastRelease, { at: released, url: handoff.url, claimedAt: pickedUp, claimUrl: handoffGrant.url });
+  assert.equal(waiting.commentWait.due, false);
+  assert.equal(waiting.custody, 'unclaimed');
+  assert.equal(waiting.ready, false);
+  assert.equal(protectedClaim.custody, 'release-only');
+  assert.equal(protectedClaim.ready, false);
+  assert.equal(renewed.active.lastActivityAt, new Date(released).toISOString());
+  assert.equal(renewed.active.claimedAt, pickedUp);
+  assert(!JSON.stringify(snapshot).includes(token));
+});
+
+test('overflow falls back to ordered REST evidence and distinguishes previous-open custody from prior start', () => {
+  const previousClaim = comment(1, 5000000001, claimBody);
+  const newerClaim = comment(2, 5000000002, claimBody, released);
+  const reopened = { __typename: 'ReopenedEvent', createdAt: released };
+  const calls = [];
+  const snapshot = scan(args => {
+    calls.push(args);
+    if (args[1] === 'graphql') return page([
+      issue(1, { history: connection([previousClaim], 2), comments: { totalCount: 1 } }),
+      history(2, [reopened, newerClaim]),
+    ]);
+    const event = args[1].endsWith('/1/timeline') ? previousClaim : newerClaim;
+    const recorded = { event: 'commented', id: Number(event.fullDatabaseId), body: event.body, created_at: event.createdAt, html_url: event.url };
+    const reopen = { event: 'reopened', created_at: released };
+    return { status: 0, stdout: JSON.stringify(event === previousClaim ? [recorded, reopen] : [reopen, recorded]) };
+  });
+  assert.equal(snapshot.coverage, 'complete');
+  assert.equal(snapshot.rows[0].ready, true);
+  assert.equal(snapshot.rows[0].startedBefore, true);
+  assert.equal(snapshot.rows[1].ready, false);
+  assert.equal(snapshot.rows[1].active.claimUrl, newerClaim.url);
+  assert.equal(snapshot.requests.restPaginatedInvocations, 2);
+  assert(calls.slice(1).every(args => args.at(-1) === '--paginate'));
+});
+
+test('body-only dependencies batch closed targets and reject uncertain and foreign native dependencies', () => {
+  const calls = [];
+  const held = issue(2, { body: 'Waiting: Needs: #1' });
+  const external = issue(3, { body: 'Waiting: Needs: #42' });
+  const bad = issue(4, { blockedBy: connection([{ number: 99, state: 'CLOSED', repository: { nameWithOwner: 'other/project' } }]) });
+  const unknown = issue(5, { history: connection([], 1), comments: { totalCount: 1 } });
+  const snapshot = scan(args => {
+    calls.push(args);
+    if (args[1] !== 'graphql') return { status: 1 };
+    return calls.length === 1 ? page([issue(1), held, external, bad, unknown])
+      : response({ repository: { nameWithOwner: repo, n42: { number: 42, state: 'CLOSED' } } });
+  });
+  assert.equal(snapshot.coverage, 'partial');
+  assert.equal(snapshot.ready, 2);
+  assert.equal(snapshot.rows[1].ready, false);
+  assert.equal(snapshot.rows[2].ready, true);
+  assert.equal(snapshot.rows[3].ready, null);
+  assert.equal(snapshot.rows[4].ready, null);
+  assert.equal(snapshot.unknown, 2);
+  assert.equal(snapshot.requests.graphqlRequests, 2);
+});
+
+test('positive merged PR evidence is retained without exposing incomplete history as unclaimed', () => {
+  const source = { __typename: 'PullRequest', number: 40, mergedAt: pickedUp, repository: { nameWithOwner: repo } };
+  const snapshot = scan(args => args[1] === 'graphql' ? page([
+    issue(1, { history: connection([], 1), comments: { totalCount: 1 }, references: connection([{ source }], 3) }),
+    issue(2, { references: connection([null]) }),
+  ]) : { status: 1 });
+  assert.equal(snapshot.coverage, 'partial');
+  assert.equal(snapshot.rows[0].ready, null);
+  assert.equal(snapshot.rows[0].startedBefore, true);
+  assert.equal(snapshot.rows[1].startedBefore, null);
+});
+
+test('duplicate, failed, drifting, or short population traversal yields no candidate list', () => {
+  for (const followup of [page([issue(1)], 2), { status: 1 }, page([issue(2), issue(3)], 3), page([], 2)]) {
+    let calls = 0;
+    const snapshot = scan(() => calls++ === 0 ? page([issue(1)], 2) : followup);
+    assert.equal(snapshot.coverage, 'population-unknown');
+    assert.equal(snapshot.open, null);
+    assert.deepEqual(snapshot.rows, []);
+  }
+});
