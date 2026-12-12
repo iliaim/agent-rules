@@ -243,7 +243,7 @@ export function activeClaimStatus(comments, onRelease) {
       const identity = claimIdentityFromBody(body);
       const token = body.match(/^Claim token: ([^\s]+)/m)?.[1]
         || `legacy:${createHash('sha256').update(`${identity}\0${comment.id || comment.html_url || comment.created_at}`).digest('hex').slice(0, 16)}`;
-      active = { identity, token, earliest: comment, latest: comment,
+      active = { identity, token, earliest: comment, latest: comment, activityComment: comment,
         lastActivityAt: Date.parse(comment.created_at), lease: claimLeaseFromBody(body),
         ...(releaseOnly ? { releaseOnly, activity: claimTimingFromBody(body, 'activity') } : {}) };
     } else if (active) {
@@ -254,7 +254,10 @@ export function activeClaimStatus(comments, onRelease) {
         active = null;
       } else if (token === active.token && identity === active.identity) {
         const timestamp = new Date(comment.created_at).getTime();
-        if (Number.isFinite(timestamp) && Number.isFinite(active.lastActivityAt)) active.lastActivityAt = Math.max(active.lastActivityAt, timestamp);
+        if (Number.isFinite(timestamp) && Number.isFinite(active.lastActivityAt) && timestamp >= active.lastActivityAt) {
+          active.lastActivityAt = timestamp;
+          active.activityComment = comment;
+        }
       }
     }
   }

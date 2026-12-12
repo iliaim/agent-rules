@@ -93,6 +93,11 @@ For a quiet-claim-only audit when the full report cannot complete, use `report -
 It reports only validated quiet-claim coverage and does not represent whole-backlog or closure-audit
 coverage; see [Helper audits](references/helper-audits.md).
 
+To preview an existing repository's queue, run `node scripts/queue.mjs --repo owner/name`.
+This is a read-only adoption and discovery report. It shows current custody and the latest confirmed
+handoff with evidence links. [Repository setup](references/repository-setup.md#preview-an-existing-repository)
+explains coverage, the difference from admission, and how to start using the skill incrementally.
+
 To see every active claim, use read-only `claims [--json]`; optional `--provider/--host/--session/--orchestrator` on `claim` are informational labels only. See [issue operations](references/issue-operations.md).
 
 Claims are unleased unless `claim` receives `--lease-ttl` (optionally `--lease-escalate`) or a matching
