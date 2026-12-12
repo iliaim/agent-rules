@@ -95,7 +95,7 @@ test('plain existing issues are adoptable without setup, while eligibility and c
 test('overflow falls back to ordered REST evidence and distinguishes previous-open custody from prior start', () => {
   const previousClaim = comment(1, 5000000001, claimBody);
   const newerClaim = comment(2, 5000000002, claimBody, released);
-  const reopened = { __typename: 'ReopenedEvent', createdAt: released };
+  const reopened = { __typename: 'ReopenedEvent', id: 'reopen-1', createdAt: released };
   const calls = [];
   const snapshot = scan(args => {
     calls.push(args);
@@ -164,7 +164,7 @@ test('duplicate, failed, drifting, or short population traversal yields no candi
 
 test('REST fallback cannot erase a known reopen', () => {
   const grant = comment(1, 5000000001, claimBody, released);
-  const reopened = { __typename: 'ReopenedEvent', createdAt: released };
+  const reopened = { __typename: 'ReopenedEvent', id: 'reopen-1', createdAt: released };
   const snapshot = scan(args => args[1] === 'graphql' ? page([history(1, [reopened, grant])])
     : { status: 0, stdout: JSON.stringify([{
       event: 'commented', id: Number(grant.fullDatabaseId), body: grant.body, created_at: grant.createdAt, html_url: grant.url,
@@ -206,4 +206,21 @@ test('batched history continuation resolves long issues without REST fan-out', (
   assert.equal(snapshot.ready, 0);
   assert.equal(snapshot.requests.restPaginatedInvocations, 0);
   assert.equal(snapshot.requests.graphqlRequests, 2);
+});
+
+test('a duplicated reopen on a continuation cannot establish complete custody', () => {
+  const reopen = { __typename: 'ReopenedEvent', id: 'reopen-1', createdAt: released };
+  let calls = 0;
+  const snapshot = scan(args => {
+    calls++;
+    if (args[1] !== 'graphql') return { status: 1 };
+    if (calls === 1) return page([issue(1, { history: connection([reopen], 2) })]);
+    return response({ repository: { nameWithOwner: repo, n1: { number: 1, state: 'OPEN',
+      history: { ...connection([reopen], 2), pageInfo: { hasNextPage: false } },
+    } } });
+  });
+  assert.equal(snapshot.coverage, 'partial');
+  assert.equal(snapshot.rows[0].custody, 'unknown');
+  assert.equal(snapshot.rows[0].ready, null);
+  assert.equal(snapshot.requests.restPaginatedInvocations, 1);
 });

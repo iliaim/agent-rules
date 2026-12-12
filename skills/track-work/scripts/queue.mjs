@@ -17,7 +17,7 @@ const HISTORY_NODES = `totalCount pageInfo { hasNextPage endCursor }
   nodes {
     __typename
     ... on IssueComment { fullDatabaseId url body createdAt }
-    ... on ReopenedEvent { createdAt }
+    ... on ReopenedEvent { id createdAt }
   }`;
 const OPEN_ISSUES = `query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
@@ -213,9 +213,12 @@ function graphHistory(issue, repo) {
   const events = [];
   const comments = [];
   const commentIds = new Set();
+  const reopenIds = new Set();
   for (const event of issue.history.nodes) {
     if (!timestamp(event?.createdAt)) return null;
     if (event.__typename === 'ReopenedEvent') {
+      if (typeof event.id !== 'string' || !event.id || reopenIds.has(event.id)) return null;
+      reopenIds.add(event.id);
       events.push({ event: 'reopened', created_at: event.createdAt });
       continue;
     }
