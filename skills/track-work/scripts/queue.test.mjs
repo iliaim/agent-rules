@@ -1,5 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { readQueue } from './queue.mjs';
 
 const repo = 'example/project';
@@ -82,6 +87,7 @@ test('plain existing issues are adoptable without setup, while eligibility and c
   assert.equal(protectedClaim.custody, 'release-only');
   assert.equal(protectedClaim.ready, false);
   assert.equal(renewed.active.lastActivityAt, new Date(released).toISOString());
+  assert.equal(renewed.active.lastActivityUrl, renewal.url);
   assert.equal(renewed.active.claimedAt, pickedUp);
   assert(!JSON.stringify(snapshot).includes(token));
 });
@@ -93,10 +99,11 @@ test('overflow falls back to ordered REST evidence and distinguishes previous-op
   const calls = [];
   const snapshot = scan(args => {
     calls.push(args);
-    if (args[1] === 'graphql') return page([
+    if (args[1] === 'graphql' && calls.length === 1) return page([
       issue(1, { history: connection([previousClaim], 2), comments: { totalCount: 1 } }),
       history(2, [reopened, newerClaim]),
     ]);
+    if (args[1] === 'graphql') return { status: 1 };
     const event = args[1].endsWith('/1/timeline') ? previousClaim : newerClaim;
     const recorded = { event: 'commented', id: Number(event.fullDatabaseId), body: event.body, created_at: event.createdAt, html_url: event.url };
     const reopen = { event: 'reopened', created_at: released };
@@ -108,7 +115,7 @@ test('overflow falls back to ordered REST evidence and distinguishes previous-op
   assert.equal(snapshot.rows[1].ready, false);
   assert.equal(snapshot.rows[1].active.claimUrl, newerClaim.url);
   assert.equal(snapshot.requests.restPaginatedInvocations, 2);
-  assert(calls.slice(1).every(args => args.at(-1) === '--paginate'));
+  assert(calls.slice(2).every(args => args.at(-1) === '--paginate'));
 });
 
 test('body-only dependencies batch closed targets and reject uncertain and foreign native dependencies', () => {
@@ -119,7 +126,7 @@ test('body-only dependencies batch closed targets and reject uncertain and forei
   const unknown = issue(5, { history: connection([], 1), comments: { totalCount: 1 } });
   const snapshot = scan(args => {
     calls.push(args);
-    if (args[1] !== 'graphql') return { status: 1 };
+    if (args[1] !== 'graphql' || args.some(arg => arg.startsWith('c5='))) return { status: 1 };
     return calls.length === 1 ? page([issue(1), held, external, bad, unknown])
       : response({ repository: { nameWithOwner: repo, n42: { number: 42, state: 'CLOSED' } } });
   });
@@ -130,7 +137,7 @@ test('body-only dependencies batch closed targets and reject uncertain and forei
   assert.equal(snapshot.rows[3].ready, null);
   assert.equal(snapshot.rows[4].ready, null);
   assert.equal(snapshot.unknown, 2);
-  assert.equal(snapshot.requests.graphqlRequests, 2);
+  assert.equal(snapshot.requests.graphqlRequests, 3);
 });
 
 test('positive merged PR evidence is retained without exposing incomplete history as unclaimed', () => {
@@ -153,4 +160,50 @@ test('duplicate, failed, drifting, or short population traversal yields no candi
     assert.equal(snapshot.open, null);
     assert.deepEqual(snapshot.rows, []);
   }
+});
+
+test('REST fallback cannot erase a known reopen', () => {
+  const grant = comment(1, 5000000001, claimBody, released);
+  const reopened = { __typename: 'ReopenedEvent', createdAt: released };
+  const snapshot = scan(args => args[1] === 'graphql' ? page([history(1, [reopened, grant])])
+    : { status: 0, stdout: JSON.stringify([{
+      event: 'commented', id: Number(grant.fullDatabaseId), body: grant.body, created_at: grant.createdAt, html_url: grant.url,
+    }]) });
+  assert.equal(snapshot.coverage, 'partial');
+  assert.equal(snapshot.rows[0].custody, 'unknown');
+  assert.equal(snapshot.rows[0].ready, null);
+});
+
+test('the installed skill launches through a symlink', () => {
+  const root = mkdtempSync(join(tmpdir(), 'track-work-queue-cli-'));
+  try {
+    const installed = join(root, 'scripts');
+    symlinkSync(fileURLToPath(new URL('.', import.meta.url)), installed, 'dir');
+    const result = spawnSync(process.execPath, [join(installed, 'queue.mjs')], { encoding: 'utf8' });
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /Usage: node queue.mjs/);
+  } finally {
+    rmSync(root, { recursive: true });
+  }
+});
+
+test('batched history continuation resolves long issues without REST fan-out', () => {
+  const grants = [1, 2].map(number => comment(number, 5000000000 + number, claimBody));
+  const calls = [];
+  const snapshot = scan(args => {
+    calls.push(args);
+    assert.equal(args[1], 'graphql');
+    if (calls.length === 1) return page(grants.map((grant, index) => issue(index + 1, {
+      history: connection([grant], 2), comments: { totalCount: 2 },
+    })));
+    return response({ repository: { nameWithOwner: repo, ...Object.fromEntries(grants.map((grant, index) => {
+      const number = index + 1;
+      assert(args.includes(`c${number}=page-2`));
+      return [`n${number}`, { number, state: 'OPEN', history: connection([comment(number, 10 + number, 'Progress', released)], 2) }];
+    }).map(([key, row]) => [key, { ...row, history: { ...row.history, pageInfo: { hasNextPage: false } } }])) } });
+  });
+  assert.equal(snapshot.coverage, 'complete');
+  assert.equal(snapshot.ready, 0);
+  assert.equal(snapshot.requests.restPaginatedInvocations, 0);
+  assert.equal(snapshot.requests.graphqlRequests, 2);
 });

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Advisory queue inventory. Fetch current evidence in batches without changing issue or claim state.
 
-import { resolve } from 'node:path';
+import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { evaluateIssueEligibility, parseReviewInstant, parseWaitRecord } from './eligibility-core.mjs';
 import { isIssueComment, isTimelineEvent, processSucceeded, readPaginated } from './github-response.mjs';
@@ -13,6 +13,12 @@ import { resolveGhBin, runProcess } from './issue-runtime.mjs';
 const REPOSITORY = /^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/;
 const PAGE_SIZE = 25;
 const CONNECTION_LIMIT = 100;
+const HISTORY_NODES = `totalCount pageInfo { hasNextPage endCursor }
+  nodes {
+    __typename
+    ... on IssueComment { fullDatabaseId url body createdAt }
+    ... on ReopenedEvent { createdAt }
+  }`;
 const OPEN_ISSUES = `query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
     nameWithOwner
@@ -26,12 +32,7 @@ const OPEN_ISSUES = `query($owner: String!, $name: String!, $endCursor: String) 
           totalCount pageInfo { hasNextPage } nodes { number state repository { nameWithOwner } }
         }
         history: timelineItems(first: ${CONNECTION_LIMIT}, itemTypes: [ISSUE_COMMENT, REOPENED_EVENT]) {
-          totalCount pageInfo { hasNextPage }
-          nodes {
-            __typename
-            ... on IssueComment { fullDatabaseId url body createdAt }
-            ... on ReopenedEvent { createdAt }
-          }
+          ${HISTORY_NODES}
         }
         references: timelineItems(first: ${CONNECTION_LIMIT}, itemTypes: [CROSS_REFERENCED_EVENT]) {
           totalCount pageInfo { hasNextPage }
@@ -105,6 +106,48 @@ function openIssues(repo, read) {
   return null;
 }
 
+function fillClaimHistory(issues, repo, read) {
+  const [owner, name] = repo.split('/');
+  const continuing = [...issues.values()].filter(issue => issue.history?.pageInfo?.hasNextPage);
+  for (let start = 0; start < continuing.length; start += PAGE_SIZE) {
+    let batch = continuing.slice(start, start + PAGE_SIZE);
+    const seen = new Map(batch.map(issue => [issue.number, new Set()]));
+    while (batch.length) {
+      batch = batch.filter(issue => {
+        const cursor = issue.history.pageInfo.endCursor;
+        const cursors = seen.get(issue.number);
+        if (typeof cursor !== 'string' || !cursor || cursors.has(cursor)) return false;
+        cursors.add(cursor);
+        return true;
+      });
+      if (!batch.length) break;
+      const definitions = batch.map(({ number }) => `$c${number}: String!`).join(', ');
+      const fields = batch.map(({ number }) => `n${number}: issue(number: ${number}) {
+        number state history: timelineItems(first: ${CONNECTION_LIMIT}, after: $c${number},
+          itemTypes: [ISSUE_COMMENT, REOPENED_EVENT]) { ${HISTORY_NODES} }
+      }`).join('\n');
+      const variables = batch.flatMap(issue => ['-f', `c${issue.number}=${issue.history.pageInfo.endCursor}`]);
+      const data = read(`query($owner:String!, $name:String!, ${definitions}) {
+        repository(owner:$owner,name:$name) { nameWithOwner ${fields} }
+        rateLimit { cost }
+      }`, ['-f', `owner=${owner}`, '-f', `name=${name}`, ...variables])?.repository;
+      if (!sameRepo(data?.nameWithOwner, repo)) break;
+      batch = batch.filter(issue => {
+        const next = data[`n${issue.number}`];
+        const page = next?.history;
+        if (next?.number !== issue.number || next.state !== 'OPEN'
+          || !Array.isArray(issue.history.nodes) || !Array.isArray(page?.nodes)
+          || !page.nodes.length || page.nodes.length > CONNECTION_LIMIT
+          || page.totalCount !== issue.history.totalCount || typeof page.pageInfo?.hasNextPage !== 'boolean') return false;
+        const nodes = [...issue.history.nodes, ...page.nodes];
+        if (page.pageInfo.hasNextPage ? nodes.length >= page.totalCount : nodes.length !== page.totalCount) return false;
+        issue.history = { ...page, nodes };
+        return page.pageInfo.hasNextPage;
+      });
+    }
+  }
+}
+
 function readWaitTargets(issues, repo, read) {
   const targets = new Set();
   for (const issue of issues.values()) {
@@ -165,7 +208,8 @@ function isIssueCommentUrl(value, repo, issue, id) {
 }
 
 function graphHistory(issue, repo) {
-  if (!fullConnection(issue.history)) return null;
+  if (issue.history?.pageInfo?.hasNextPage !== false || !Array.isArray(issue.history.nodes)
+    || issue.history.nodes.length !== issue.history.totalCount) return null;
   const events = [];
   const comments = [];
   const commentIds = new Set();
@@ -200,8 +244,19 @@ function restHistory(issue, repo, readRest) {
       || !isIssueCommentUrl(comment.html_url, repo, issue.number, comment.id)) return null;
     ids.add(comment.id);
   }
-  if (timeline.value.some(event => event.event === 'reopened' && !timestamp(event.created_at))) return null;
-  return comments.length === issue.comments?.totalCount ? { events: timeline.value, comments } : null;
+  const reopens = timeline.value.filter(event => event.event === 'reopened');
+  if (reopens.some(event => !timestamp(event.created_at)) || comments.length !== issue.comments?.totalCount) return null;
+  const observedCount = issue.history?.totalCount;
+  if (Number.isSafeInteger(observedCount) && observedCount !== comments.length + reopens.length) return null;
+  const reopenTimes = reopens.map(event => Date.parse(event.created_at));
+  const observedEvents = issue.history?.nodes;
+  for (const event of Array.isArray(observedEvents) ? observedEvents : []) {
+    if (event?.__typename !== 'ReopenedEvent') continue;
+    const match = reopenTimes.indexOf(Date.parse(event.createdAt));
+    if (match < 0) return null;
+    reopenTimes.splice(match, 1);
+  }
+  return { events: timeline.value, comments };
 }
 
 function priorStart(issue, history) {
@@ -249,6 +304,7 @@ function auditClaim(history, now) {
       claimedAt: active.earliest.created_at,
       claimUrl: active.earliest.html_url,
       lastActivityAt: new Date(active.lastActivityAt).toISOString(),
+      lastActivityUrl: active.activityComment.html_url,
       activityAgeMs: now.getTime() - active.lastActivityAt,
       lease, releaseOnly,
     },
@@ -265,6 +321,7 @@ export function readQueue({ repo, gh, clock = () => new Date() }) {
   const failed = () => ({ repo, beganAt: beganAt.toISOString(), endedAt: clock().toISOString(),
     coverage: 'population-unknown', open: null, rows: [], requests });
   if (!issues) return failed();
+  fillClaimHistory(issues, repo, read);
   const waitTargets = readWaitTargets(issues, repo, read);
   const readRest = endpoint => {
     requests.restPaginatedInvocations++;
@@ -296,7 +353,11 @@ export function readQueue({ repo, gh, clock = () => new Date() }) {
   };
 }
 
-if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+let invokedDirectly = false;
+try {
+  invokedDirectly = Boolean(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+} catch { /* importing from an entrypoint without a resolved file */ }
+if (invokedDirectly) {
   const [flag, repo, ...extra] = process.argv.slice(2);
   if (flag !== '--repo' || !repo || !REPOSITORY.test(repo) || extra.length) {
     console.error('Usage: node queue.mjs --repo owner/name');
