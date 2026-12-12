@@ -106,6 +106,18 @@ function openIssues(repo, read) {
   return null;
 }
 
+function appendHistoryPage(issue, next) {
+  const page = next?.history;
+  if (next?.number !== issue.number || next.state !== 'OPEN'
+    || !Array.isArray(issue.history.nodes) || !Array.isArray(page?.nodes)
+    || !page.nodes.length || page.nodes.length > CONNECTION_LIMIT
+    || page.totalCount !== issue.history.totalCount || typeof page.pageInfo?.hasNextPage !== 'boolean') return null;
+
+  const nodes = [...issue.history.nodes, ...page.nodes];
+  const invalidCount = page.pageInfo.hasNextPage ? nodes.length >= page.totalCount : nodes.length !== page.totalCount;
+  return invalidCount ? null : { ...page, nodes };
+}
+
 function fillClaimHistory(issues, repo, read) {
   const [owner, name] = repo.split('/');
   const continuing = [...issues.values()].filter(issue => issue.history?.pageInfo?.hasNextPage);
@@ -113,37 +125,33 @@ function fillClaimHistory(issues, repo, read) {
     let batch = continuing.slice(start, start + PAGE_SIZE);
     const seen = new Map(batch.map(issue => [issue.number, new Set()]));
     while (batch.length) {
-      batch = batch.filter(issue => {
+      const requested = [];
+      for (const issue of batch) {
         const cursor = issue.history.pageInfo.endCursor;
         const cursors = seen.get(issue.number);
-        if (typeof cursor !== 'string' || !cursor || cursors.has(cursor)) return false;
+        if (typeof cursor !== 'string' || !cursor || cursors.has(cursor)) continue;
         cursors.add(cursor);
-        return true;
-      });
-      if (!batch.length) break;
-      const definitions = batch.map(({ number }) => `$c${number}: String!`).join(', ');
-      const fields = batch.map(({ number }) => `n${number}: issue(number: ${number}) {
+        requested.push(issue);
+      }
+      if (!requested.length) break;
+      const definitions = requested.map(({ number }) => `$c${number}: String!`).join(', ');
+      const fields = requested.map(({ number }) => `n${number}: issue(number: ${number}) {
         number state history: timelineItems(first: ${CONNECTION_LIMIT}, after: $c${number},
           itemTypes: [ISSUE_COMMENT, REOPENED_EVENT]) { ${HISTORY_NODES} }
       }`).join('\n');
-      const variables = batch.flatMap(issue => ['-f', `c${issue.number}=${issue.history.pageInfo.endCursor}`]);
+      const variables = requested.flatMap(issue => ['-f', `c${issue.number}=${issue.history.pageInfo.endCursor}`]);
       const data = read(`query($owner:String!, $name:String!, ${definitions}) {
         repository(owner:$owner,name:$name) { nameWithOwner ${fields} }
         rateLimit { cost }
       }`, ['-f', `owner=${owner}`, '-f', `name=${name}`, ...variables])?.repository;
       if (!sameRepo(data?.nameWithOwner, repo)) break;
-      batch = batch.filter(issue => {
-        const next = data[`n${issue.number}`];
-        const page = next?.history;
-        if (next?.number !== issue.number || next.state !== 'OPEN'
-          || !Array.isArray(issue.history.nodes) || !Array.isArray(page?.nodes)
-          || !page.nodes.length || page.nodes.length > CONNECTION_LIMIT
-          || page.totalCount !== issue.history.totalCount || typeof page.pageInfo?.hasNextPage !== 'boolean') return false;
-        const nodes = [...issue.history.nodes, ...page.nodes];
-        if (page.pageInfo.hasNextPage ? nodes.length >= page.totalCount : nodes.length !== page.totalCount) return false;
-        issue.history = { ...page, nodes };
-        return page.pageInfo.hasNextPage;
-      });
+      batch = [];
+      for (const issue of requested) {
+        const history = appendHistoryPage(issue, data[`n${issue.number}`]);
+        if (!history) continue;
+        issue.history = history;
+        if (history.pageInfo.hasNextPage) batch.push(issue);
+      }
     }
   }
 }
