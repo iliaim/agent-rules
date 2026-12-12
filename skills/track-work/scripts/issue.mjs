@@ -885,7 +885,7 @@ function resolveCurrentClaimComments(issue, comments, deps, repo, request = deps
   if (current.ok || current.reason !== 'timeline-required') return current;
   const reopen = latestReopenTime(issue, deps, request, repo);
   if (!reopen.ok) return { ok: false };
-  if (needsReopenWitness(reopen.events)) {
+  if (needsReopenWitness(reopen.events) || needsReopenWitness(comments)) {
     let witness;
     try { witness = request(reopenWitnessArgs(repo, issue.number)); } catch { witness = null; }
     if (!corroboratesClaimTimeline(issue, repo, comments, reopen.events, witness)) {
@@ -926,7 +926,7 @@ async function currentClaimCommentsAsync(issue, comments, deps, repo, countCall 
     print(deps.stderr, msg('issue timeline returned incomplete data', parsed.reason, 'repair the GitHub response and retry'));
     return { ok: false, code: 'invalid-comment-response' };
   }
-  if (needsReopenWitness(parsed.value)) {
+  if (needsReopenWitness(parsed.value) || needsReopenWitness(comments)) {
     countCall();
     let witness;
     try { witness = await deps.ghAsync(reopenWitnessArgs(repo, issue.number)); } catch { witness = null; }

@@ -61,9 +61,10 @@ an ambiguous mutation or closure audit.
   line or none, and the `claim` command to start the check); event-only and future dates are not listed.
 - A claim comment the helper cannot parse (for example `Log · claimed` with no identity) cannot be handed off
   by `--as`. Last resort: a maintainer edits or deletes that comment on GitHub and records why on the issue.
-- **Long history corroboration.** For claim replay that sees 1,000 or more REST timeline events,
+- **Long history corroboration.** For claim replay with at least 500 comments or REST timeline events,
   compare the number and latest identity of reopen events with GitHub GraphQL before trusting the
-  open period. This is an empirical trigger from a long-history discrepancy. A missing witness,
+  open period, including before a first claim on a long discussion. This is an empirical threshold
+  for high-volume histories. A missing witness,
   disagreement or ambiguous same-second comment returns unknown. Compare both sources before
   retrying the claim, and reconcile any earlier post before submitting another.
 

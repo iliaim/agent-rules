@@ -13,9 +13,9 @@ export function latestReopenEpoch(events) {
   return latest ? { ...latest, count } : { time: -Infinity, index: -1, count: 0 };
 }
 
-// Empirical trigger from a timeline with over 1,000 events and missing REST reopens.
-export function needsReopenWitness(events) {
-  return events.length >= 1000;
+// Check high-volume histories, including first claims on issues with long comment lists.
+export function needsReopenWitness(entries) {
+  return entries.length >= 500;
 }
 
 const REOPEN_WITNESS = `query($owner:String!, $repository:String!, $number:Int!) {
@@ -86,9 +86,10 @@ function commentsAfterLatestReopen(comments, events, epoch) {
 export function currentClaimComments(issue, comments, timelineEvents = null) {
   if (issue?.state === 'closed') return { ok: true, comments: [] };
   if (issue?.state !== 'open') return { ok: false, reason: 'issue-state-unknown' };
-  if (!comments.some(isClaimComment)) return { ok: true, comments };
-  if (!Array.isArray(timelineEvents)) {
+  const hasClaim = comments.some(isClaimComment);
+  if (!Array.isArray(timelineEvents) && (hasClaim || needsReopenWitness(comments))) {
     return { ok: false, reason: 'timeline-required' };
   }
+  if (!hasClaim) return { ok: true, comments };
   return { ok: true, comments: commentsAfterLatestReopen(comments, timelineEvents, latestReopenEpoch(timelineEvents)) };
 }

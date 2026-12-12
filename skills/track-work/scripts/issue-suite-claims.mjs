@@ -2049,12 +2049,12 @@ const preReopenClaim = {
 
 test('long timelines require corroboration before admitting a claim', async () => {
   const argv = ['eligible', '5', '--json', '--repo', REPO];
-  const short = exactReopenFixture(longRoster(999), () => reopenWitness(5, 2), [preReopenClaim]);
+  const short = exactReopenFixture(longRoster(499), () => reopenWitness(5, 2), [preReopenClaim]);
   assert.equal(await run(argv, short.deps), EXIT_CODES.OK);
   assert.equal(short.reads(), 0);
 
   for (const evidence of [reopenWitness(5, 2), reopenWitness(6), { status: 1 }]) {
-    const ctx = exactReopenFixture(longRoster(1000), () => evidence, [preReopenClaim]);
+    const ctx = exactReopenFixture(longRoster(500), () => evidence, [preReopenClaim]);
     assert.equal(await run(argv, ctx.deps), EXIT_CODES.INCOMPLETE);
     assert.equal(JSON.parse(ctx.stdout.text()).claimStatus, 'issue-timeline-unknown');
     assert.equal(await run(['claim', '5', '--repo', REPO], ctx.deps), EXIT_CODES.INCOMPLETE);
@@ -2066,7 +2066,7 @@ test('same-second claims on long timelines require one exact position', async ()
   const comment = { ...preReopenClaim, created_at: corroboratedReopen.created_at };
   for (const positions of [[], [comment, comment], [comment]]) {
     const events = positions.map(item => ({ ...item, event: 'commented' }));
-    const ctx = exactReopenFixture([...longRoster(1000), ...events], () => reopenWitness(5), [comment]);
+    const ctx = exactReopenFixture([...longRoster(500), ...events], () => reopenWitness(5), [comment]);
     const code = await run(['eligible', '5', '--json', '--repo', REPO], ctx.deps);
     assert.equal(code, positions.length === 1 ? EXIT_CODES.CLAIM_LOST : EXIT_CODES.INCOMPLETE);
     assert.equal(JSON.parse(ctx.stdout.text()).claimStatus, positions.length === 1 ? 'active-claim' : 'issue-timeline-unknown');
@@ -2074,7 +2074,7 @@ test('same-second claims on long timelines require one exact position', async ()
 });
 
 test('long timeline disagreement after posting keeps the claim outcome unconfirmed', async () => {
-  const ctx = exactReopenFixture(longRoster(1000), count => reopenWitness(5, count), [preReopenClaim]);
+  const ctx = exactReopenFixture(longRoster(500), count => reopenWitness(5, count), [preReopenClaim]);
   const code = await run(['claim', '5', '--repo', REPO], ctx.deps);
   assert.equal(code, EXIT_CODES.MUTATION_AUDIT_INCOMPLETE);
   assert.equal(ctx.writes(), 1);
@@ -2086,7 +2086,7 @@ test('claims inventory counts the extra read and withholds inconsistent custody'
   const { deps, stdout } = claimsScenario([{
     number: 5, title: 'long issue',
     comments: [quietClaimComment(5, 59, 'Log · claimed: older-worker', preReopenClaim.created_at)],
-    timeline: longRoster(1000),
+    timeline: longRoster(500),
   }]);
   const readAsync = deps.ghAsync;
   let corroborations = 0;
@@ -2101,4 +2101,16 @@ test('claims inventory counts the extra read and withholds inconsistent custody'
   assert.equal(data.coverage.callsUsed, 4);
   assert.equal(data.coverage.complete, false);
   assert.deepEqual(data.claims, []);
+});
+
+test('a long discussion with no prior claim still corroborates the epoch before first pickup', async () => {
+  const comments = Array.from({ length: 500 }, (_, index) => ({
+    id: index + 1, body: 'Ordinary discussion', created_at: preReopenClaim.created_at,
+  }));
+  const ctx = exactReopenFixture(longRoster(499), () => reopenWitness(5, 2), comments);
+  assert.equal(await run(['eligible', '5', '--json', '--repo', REPO], ctx.deps), EXIT_CODES.INCOMPLETE);
+  assert.equal(JSON.parse(ctx.stdout.text()).claimStatus, 'issue-timeline-unknown');
+  assert.equal(await run(['claim', '5', '--repo', REPO], ctx.deps), EXIT_CODES.INCOMPLETE);
+  assert.equal(ctx.writes(), 0);
+  assert.equal(ctx.reads(), 2);
 });
