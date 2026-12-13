@@ -1575,15 +1575,29 @@ function loadClaimEligibility(deps, repo, issueNumber) {
   return { ...loadEligibilityFromIssue(deps, repo, issue), issue };
 }
 
-// Reads the native blocked-by list and dependency states for an issue already in hand.
-function loadEligibilityFromIssue(deps, repo, issue) {
-  const issueNumber = issue.number;
+function readNativeBlockers(deps, repo, issueNumber) {
   const dependencyArgs = ['api', `repos/${repo}/issues/${issueNumber}/dependencies/blocked_by`, '--paginate'];
   let dependencyResult;
   try { dependencyResult = execGh(deps, dependencyArgs); } catch { return { ok: false, reason: 'native dependency list is unknown' }; }
   if (!dependencyResult) return { ok: false, reason: 'native dependency list is unknown' };
-  const parsedDependencies = readPaginated(dependencyResult, 'native dependency list', (item) => Number.isSafeInteger(item?.number) && item.number > 0);
-  if (!parsedDependencies.ok) return { ok: false, reason: parsedDependencies.reason };
+  return readPaginated(dependencyResult, 'native dependency list', (item) => Number.isSafeInteger(item?.number) && item.number > 0);
+}
+
+function nextStateDependencyAdvice(state, n, repo, deps, issue) {
+  const match = state?.match(/^waiting #([1-9]\d*)$/);
+  if (!match) return null;
+  const dependency = Number(match[1]);
+  const loaded = issue ? { ok: true, issue } : loadClaimIssue(deps, repo, n);
+  if (loaded.ok && parseWaitRecord(loaded.issue.body)?.dependency === dependency) return null;
+  const native = readNativeBlockers(deps, repo, n);
+  if (native.ok && native.value.some(item => hasCanonicalIssueIdentity(item, repo, dependency))) return null;
+  return `Note: no verified dependency on #${dependency} backs this next state. Check the native dependency and use \`link ${n} --blocked-by ${dependency}\` if it is missing.`;
+}
+
+// Reads the native blocked-by list and dependency states for an issue already in hand.
+function loadEligibilityFromIssue(deps, repo, issue) {
+  const parsedDependencies = readNativeBlockers(deps, repo, issue.number);
+  if (!parsedDependencies.ok) return parsedDependencies;
   const blockedBy = parsedDependencies.value;
   const dependencies = [];
   const dependencyNumbers = new Set(blockedBy.map((dependency) => dependency.number));
@@ -2249,6 +2263,12 @@ function cmdLog(args, flags, deps) {
   const logKey = createHash('sha256').update(flags['blocker-key'] && event === 'blocked'
     ? `${repo}\0${n}\0${event}\0${flags['blocker-key']}`
     : `${repo}\0${n}\0${event}\0${keyedText}`).digest('hex').slice(0, 16);
+  const dependencyAdvice = nextStateDependencyAdvice(nextState, n, repo, deps);
+  const unverifiedWait = dependencyAdvice ? `\nUnverified dependency wait: ${nextState.slice('waiting '.length)}` : '';
+  if (dependencyAdvice) {
+    nextState = null;
+    handoffNote = dependencyAdvice;
+  }
   let claimToken = flags['claim-token'];
   let claimIdentity = null;
   let releaseOnlyHandoff = false;
@@ -2371,7 +2391,7 @@ function cmdLog(args, flags, deps) {
     }
   }
   const custodyLine = releaseOnlyHandoff ? `\n${RELEASE_ONLY_CLAIM_LINE}` : '';
-  const commentBody = `Log · ${event}: ${text}\nLog key: ${logKey}${flags['blocker-key'] && event === 'blocked' ? `\nBlocker key: ${flags['blocker-key']}` : ''}${claimToken ? `\nClaim token: ${claimToken}\nClaim identity: ${claimIdentity}` : ''}${custodyLine}${nextState ? `\n${nextStateLine(nextState)}` : ''}`;
+  const commentBody = `Log · ${event}: ${text}\nLog key: ${logKey}${flags['blocker-key'] && event === 'blocked' ? `\nBlocker key: ${flags['blocker-key']}` : ''}${claimToken ? `\nClaim token: ${claimToken}\nClaim identity: ${claimIdentity}` : ''}${custodyLine}${unverifiedWait}${nextState ? `\n${nextStateLine(nextState)}` : ''}`;
   const commentArgs = ['issue', 'comment', String(n), '--repo', repo, '--body', commentBody];
 
   if (flags['dry-run']) {
@@ -2502,6 +2522,11 @@ function cmdState(args, flags, deps) {
   if (!first.comments) return first.code;
   const heldCode = refuseIfHeld(first.comments);
   if (heldCode !== null) return heldCode;
+  const dependencyAdvice = nextStateDependencyAdvice(state, n, repo, deps, issue.value);
+  if (dependencyAdvice) {
+    print(deps.stderr, dependencyAdvice);
+    return EXIT_CODES.INCOMPLETE;
+  }
   const latest = first.comments.at(-1);
   if (latest && readNextState(latest.body || '') === state) {
     print(deps.stdout, `#${n} already records next state "${state}" as its latest comment; nothing posted.`);
@@ -3152,6 +3177,15 @@ function cmdLink(args, flags, deps) {
 
   const edited = execMutation(deps, editArgs);
   if (!edited.ok) return edited.code;
+  if (flags['blocked-by']) {
+    const blockers = readNativeBlockers(deps, repo, n);
+    const requested = flags['blocked-by'].split(',').map(Number);
+    if (!blockers.ok || requested.some(number =>
+      !blockers.value.some(item => hasCanonicalIssueIdentity(item, repo, number)))) {
+      print(deps.stderr, 'The edit was accepted, but the requested native dependency could not be confirmed. Re-read the blocked-by list before retrying.');
+      return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
+    }
+  }
   print(deps.stdout, `Linked #${n}.`);
   return EXIT_CODES.OK;
 }

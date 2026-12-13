@@ -1650,6 +1650,37 @@ test('state on an unheld issue posts one comment whose last line is the line a h
   }
 });
 
+test('an unverified dependency cannot be recorded as a waiting state and does not prevent handoff', async () => {
+  for (const blockers of [[], null, [{ number: 43, url: 'https://api.github.com/repos/acme/other/issues/43' }]]) {
+    const unheld = stateHarness([], 'open', [], blockers);
+    assert.equal(await unheld.state('waiting #43'), EXIT_CODES.INCOMPLETE);
+    assert.equal(unheld.posted.length, 0);
+    assert.match(unheld.stderr.text(), /link 5 --blocked-by 43/);
+
+    const held = handoffHarness(blockers);
+    assert.equal(await held.handoff('stopped; next: carry on; uncommitted: none', '--state', 'waiting #43'), EXIT_CODES.OK);
+    assert.equal(held.posted.length, 1);
+    assert.equal(readNextState(held.posted[0]), null);
+    assert.match(held.stdout.text(), /Your claim on #5 is released/);
+    assert.match(held.stdout.text(), /link 5 --blocked-by 43/);
+  }
+});
+
+test('handoff retry keeps release proof when dependency backing changes', async () => {
+  const input = 'stopped; next: carry on; uncommitted: none';
+  for (const [before, after] of [[[{ number: 43 }], null], [[], [{ number: 43 }]]]) {
+    const held = handoffHarness(before);
+    assert.equal(await held.handoff(input, '--state', 'waiting #43'), EXIT_CODES.OK);
+    assert.equal(readNextState(held.posted[0]), before.length ? 'waiting #43' : null);
+    if (!before.length) assert.match(held.posted[0], /Unverified dependency wait: #43/);
+    held.comments.push({ body: 'Log · finding: later', created_at: '2026-09-25T13:00:00Z' });
+    held.setBlockers(after);
+    assert.equal(await held.handoff(input, '--state', 'waiting #43'), EXIT_CODES.OK);
+    assert.equal(held.posted.length, 1);
+    assert.match(held.stdout.text(), /Handoff already recorded/);
+  }
+});
+
 test('state on an issue someone holds changes nothing, names the holder and says the holder records it', async () => {
   const h = stateHarness(HELD_BY_SOMEONE);
   assert.equal(await h.state('ready'), EXIT_CODES.CLAIM_LOST);

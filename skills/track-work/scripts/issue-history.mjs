@@ -68,7 +68,7 @@ function commentId(comment) {
   return Number(comment?.html_url?.match(/#issuecomment-(\d+)$/)?.[1]) || null;
 }
 
-function commentsAfterLatestReopen(comments, events, epoch) {
+export function commentsAfterLatestReopen(comments, events, epoch) {
   if (epoch.count === 0) return comments;
   return comments.filter((comment) => {
     const time = Date.parse(comment.created_at);
