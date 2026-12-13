@@ -194,7 +194,7 @@ test('sweep reads its two open search populations without a CLI backlog recount'
   assert.equal(openSearches, 2); // quiet claims and the open queue; no recursive close backlog recount
 });
 
-test('sweep does not list a parent with unticked task-list items in its body as finished, and reports it with the open count (#17483)', async () => {
+test('sweep does not list a parent with unticked task-list items in its body as finished, and reports it with the open count', async () => {
   const proven = '## Acceptance criteria\n- [ ] AC1: shipped\n';
   const withOpenWork = proven + '\n## Build order\n- [x] step one\n- [ ] step two\n- [ ] step three\n';
   const verified = (number, id) => [{ id, body: 'Log · verified: AC1 ✔ scenario passed at https://example.com/proof', created_at: '2026-09-25T12:00:00Z', html_url: `https://github.com/${REPO}/issues/${number}#issuecomment-${id}`, issue_url: `https://api.github.com/repos/${REPO}/issues/${number}`, url: `https://api.github.com/repos/${REPO}/issues/comments/${id}` }];
@@ -328,7 +328,7 @@ test('sweep lists Verify issues past their due date with who checks and the comm
   assert.match(text.stdout.text(), /#50 .*Verify.*due 2026-09-01.*issue\.mjs claim 50/);
 });
 
-test('#17685 sweep --apply releases no claim on age or silence; dry-run and apply list the same held claims with the reason', async () => {
+test('sweep --apply releases no claim on age or silence; dry-run and apply list the same held claims with the reason', async () => {
   const claims = () => new Map([
     [1, [sweepClaim(1, 101, 'stale-worker · x', '11111111-1111-4111-8111-111111111111', '2026-09-01T00:00:00Z')]],
     [2, [sweepClaim(2, 102, 'feature-x · widgets · checkout-abcd1234', '33333333-3333-4333-8333-333333333333', '2026-09-20T00:00:00Z')]],
@@ -355,7 +355,7 @@ test('#17685 sweep --apply releases no claim on age or silence; dry-run and appl
   assert.match(text.stdout.text(), /never releases claims/);
 });
 
-test('#17685 ready does not offer a quietly claimed issue; it lists it as held', async () => {
+test('ready does not offer a quietly claimed issue; it lists it as held', async () => {
   const token = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
   const { deps, stdout } = readyDeps({
     issues: [readyIssue(1), readyIssue(2)],

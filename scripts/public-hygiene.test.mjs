@@ -21,7 +21,7 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const RULES = [
   [
     'private_brand_or_host_token',
-    /\b(?:fightcard|fightcardai|fightcardiq|macssd|fcauto|fcdrain|fcworkers|hermes)\b/i,
+    /\b(?:fightcard|fightcardai|fightcardiq|macssd|fcauto|fcdrain|fcworkers|hermes|lane-receipt-sweep|editorial-backlog|c4b48384)\b/i,
   ],
   [
     'private_host_path',
@@ -159,7 +159,7 @@ function collectBrokenMarkdownLinks(root) {
     const p = join(root, topFile);
     if (existsSync(p)) mdFiles.push(p);
   }
-  for (const folder of ['docs', 'evals', 'scripts', 'skills']) {
+  for (const folder of ['.github', 'docs', 'evals', 'scripts', 'skills']) {
     walkMarkdownFiles(join(root, folder), mdFiles);
   }
 

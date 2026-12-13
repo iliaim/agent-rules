@@ -1,6 +1,7 @@
 ---
 name: track-work
-description: "Record issue/PR ownership, claims, triage, handoffs, evidence and closure. Not for implementation or delivery (deliver-change), worker launch (dispatch-workers) or coordination (orchestrate-agents)."
+description: "Record issue/PR ownership, claims, triage, handoffs, evidence and closure. Not for implementation or merging (repository delivery workflow), worker launch (dispatch-workers), multi-run coordination (orchestrate-agents), or executive triage (chief-of-staff)."
+license: MIT
 ---
 
 # Track work

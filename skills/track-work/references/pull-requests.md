@@ -46,10 +46,11 @@ Replace example placeholders with observed facts before publishing; no passing c
 
 ## Reference versus automatic closure
 
-**Use `Closes #N` for single-PR tasks** when all acceptance criteria are verified before merge and no
-post-deploy `Verify:` proof remains. **Reserve `Refs #N`** for multi-PR slices (partial
-implementation) or when post-deploy, event, traffic or business proof remains outstanding (followed by
-helper `close`).
+**Use `Refs #N` by default** in `track-work` repositories—for both single-PR and multi-PR tasks—then
+record criterion evidence with the helper (`log N verified`) and close the issue post-merge with
+`close N --done` (or keep it open / transfer remaining post-deploy, event, traffic, or business proof
+to a `Verify:` child). **Reserve `Closes #N`** strictly for repositories that explicitly adopt an
+external closure reconciliation process compatible with the evidence contract below.
 
 GitHub closing keywords such as `Closes #42` operate from PR descriptions targeting the default
 branch. Repeat the keyword for each issue; use `Closes owner/repo#42` across repositories. Commit

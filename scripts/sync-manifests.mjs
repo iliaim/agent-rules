@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Synchronize shared plugin metadata from root plugin.json across provider manifests.
 
-import { readFileSync, writeFileSync, statSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -20,21 +20,47 @@ function deepClone(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
-function readJson(filePath) {
-  let stats;
+function readJsonWithText(filePath) {
+  let text;
   try {
-    stats = statSync(filePath);
-  } catch {
-    throw new Error(`Missing manifest file: ${filePath}`);
+    text = readFileSync(filePath, 'utf8');
+  } catch (err) {
+    if (err && (err.code === 'ENOENT' || err.code === 'EISDIR' || err.code === 'ENOTDIR')) {
+      throw new Error(`Missing manifest file: ${filePath}`);
+    }
+    throw err;
   }
-  if (!stats.isFile()) {
-    throw new Error(`Missing manifest file: ${filePath}`);
-  }
-  const data = JSON.parse(readFileSync(filePath, 'utf8'));
+  const data = JSON.parse(text);
   if (!data || typeof data !== 'object' || Array.isArray(data)) {
     throw new Error(`Manifest must be a JSON object: ${filePath}`);
   }
-  return data;
+  return { text, data };
+}
+
+function readJson(filePath) {
+  return readJsonWithText(filePath).data;
+}
+
+function isLocalPluginSource(source) {
+  if (source === './') {
+    return true;
+  }
+  return Boolean(source && typeof source === 'object' && source.path === './');
+}
+
+function findLocalPluginEntry(plugins, manifestLabel) {
+  if (!Array.isArray(plugins)) {
+    throw new Error(`${manifestLabel} must contain a plugins array`);
+  }
+  const matches = plugins.filter(
+    (entry) => entry && typeof entry === 'object' && isLocalPluginSource(entry.source),
+  );
+  if (matches.length !== 1) {
+    throw new Error(
+      `${manifestLabel} must contain exactly one local plugin entry (source "./" or source.path "./"), found ${matches.length}`,
+    );
+  }
+  return matches[0];
 }
 
 function serializeJson(data) {
@@ -57,10 +83,7 @@ function syncClaudeMarketplace(root, target) {
   if ('author' in root) {
     updated.owner = deepClone(root.author);
   }
-  if (!Array.isArray(updated.plugins) || updated.plugins.length === 0 || !updated.plugins[0] || typeof updated.plugins[0] !== 'object') {
-    throw new Error('.claude-plugin/marketplace.json must contain a non-empty plugins[0] object');
-  }
-  const entry = updated.plugins[0];
+  const entry = findLocalPluginEntry(updated.plugins, '.claude-plugin/marketplace.json');
   for (const key of SHARED_CLAUDE_FIELDS) {
     if (key in root) {
       entry[key] = deepClone(root[key]);
@@ -88,21 +111,22 @@ function syncCodexPlugin(root, target) {
 function syncUniversalMarketplace(root, target) {
   const updated = deepClone(target);
   updated.name = deepClone(root.name);
-  const displayName = root.extensions?.['com.openai']?.interface?.displayName;
+  const openaiInterface = root.extensions?.['com.openai']?.interface;
+  const displayName = openaiInterface?.displayName;
   if (typeof displayName === 'string') {
     if (!updated.interface || typeof updated.interface !== 'object') {
       updated.interface = {};
     }
     updated.interface.displayName = displayName;
   }
-  if (!Array.isArray(updated.plugins) || updated.plugins.length === 0 || !updated.plugins[0] || typeof updated.plugins[0] !== 'object') {
-    throw new Error('.agents/plugins/marketplace.json must contain a non-empty plugins[0] object');
-  }
-  const entry = updated.plugins[0];
+  const entry = findLocalPluginEntry(updated.plugins, '.agents/plugins/marketplace.json');
   for (const key of ['name', 'version', 'description']) {
     if (key in root) {
       entry[key] = deepClone(root[key]);
     }
+  }
+  if (typeof openaiInterface?.category === 'string') {
+    entry.category = openaiInterface.category;
   }
   return updated;
 }
@@ -121,8 +145,7 @@ export function syncManifests(repoRoot, { check = false } = {}) {
 
   for (const [relPath, syncer] of TARGET_SYNCERS) {
     const targetPath = join(repoRoot, relPath);
-    const beforeText = readFileSync(targetPath, 'utf8');
-    const targetData = readJson(targetPath);
+    const { text: beforeText, data: targetData } = readJsonWithText(targetPath);
     const syncedData = syncer(rootData, targetData);
     const afterText = serializeJson(syncedData);
 

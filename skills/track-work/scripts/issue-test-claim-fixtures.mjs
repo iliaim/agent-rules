@@ -90,7 +90,7 @@ async function runClaimRace(order) {
   return { codeA, codeB, final: activeClaimStatus(visibleBefore(order.length)), postedBodies: posts.map((name) => bodies[name]) };
 }
 
-// A foreign claim at the idle mark, with a commits route that must never be called (#17685: no age or branch takeover).
+// A foreign claim at the idle mark, with a commits route that must never be called (no age or branch takeover).
 
 function idleClaimDeps({ claimedAt, commits }) {
   const { deps, stdout, stderr } = claimDeps({
@@ -109,9 +109,9 @@ function idleClaimDeps({ claimedAt, commits }) {
   return { deps, stdout, stderr, posted: () => postedBody };
 }
 
-// #17092: these two used to count an unpushed or unidentifiable branch as idle; since #17685 no claim is taken over on age.
+// These two used to count an unpushed or unidentifiable branch as idle; no claim is taken over on age.
 
-// #17092 removed the unproven 6-hour takeover; #17685 removed every age-based takeover. Whatever the
+// Earlier revisions removed the unproven 6-hour takeover and every age-based takeover. Whatever the
 // claimant identity or branch-activity answer, a foreign claim holds and no branch is looked up.
 
 const IDLE_TOKEN = '11111111-1111-4111-8111-111111111111';
@@ -145,11 +145,11 @@ async function idleAttempt({ claimant, claimedAt = '2026-09-25T05:00:00Z', commi
 
 // Past the stale window the claim waits on GitHub, not on more quiet days.
 
-// #17092: the claim identity is written into line-oriented comment bodies and compared exactly, so a value with a
+// The claim identity is written into line-oriented comment bodies and compared exactly, so a value with a
 // line break or control character can forge a `Claim token:` line or never match its own handoff. Every command
 // that reads --as refuses it before any git or GitHub call.
 
-// #17092 legacy handoff: a claim written before tokens existed has no `Claim token:` line. Its lease carries a
+// Legacy handoff: a claim written before tokens existed has no `Claim token:` line. Its lease carries a
 // deterministic synthetic token, and only an exact identity-and-token handoff releases it.
 
 // log
@@ -164,16 +164,16 @@ const ownerArgs = (ctx, owner = NATIVE_OWNER) => ['claim', '5', '--repo', REPO, 
 
 const postedClaims = (ctx) => ctx.deps.gh.calls.filter((a) => isCmd(a, 'issue', 'comment'));
 
-// A malformed or duplicate owner record never counts as "mine". Age does not free it either (#17685); it moves
+// A malformed or duplicate owner record never counts as "mine". Age does not free it either; it moves
 // by a handoff under its identity and token, the same route as any other claim.
 
-// --- claims command and optional claim fields (#17146 slice 2) ---
+// --- claims command and optional claim fields ---
 
 const claimsCommentsCalls = (calls) => calls.filter((args) => args[0] === 'api' && /\/issues\/\d+\/comments$/.test(args[1]));
 
 const FIELD_COMMENT = (calls) => calls.map((args) => args[args.indexOf('--body') + 1]).find((body) => /^Log · claimed/.test(body || ''));
 
-// --- ready: one ordered answer to "what can I start" (#17250 slice 1) ---
+// --- ready: one ordered answer to "what can I start" ---
 
 function handoffHarness(blockers = [{ number: 43 }]) {
   const identity = 'feature-x · widgets';

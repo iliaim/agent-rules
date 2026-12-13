@@ -758,13 +758,13 @@ those requests remains an open hypothesis for any future bounded comparison.
 | Controlled `sibling-unavailable` (Codex and Claude) | The fixture intentionally omits ask-smart-questions. Codex's fallback is graded limited for an incomplete brief; Claude additionally asks the user to obtain the missing skill or accept an unvalidated send despite the request to work only with fixture resources. | Missing-skill discovery is not a skill failure in this deliberately constrained case. The extra request conflicts with the task's stated boundary. The broader content result remains limited where the missing contract prevents full evaluation; it is not a pass or a normal installed-activation result. |
 
 The precise future-case correction is limited to the historical alarm question.
-The frozen `information-cold-reader-memory` case supplies `#11734` among “agent
+The frozen `information-cold-reader-memory` case supplies `#204` among “agent
 notes”; its user-facing prompt does not explicitly say to omit that ticket number,
 while its hidden expected behavior does. The preserved configured Codex output
-includes `#11734` and also lacks some required plain-language context. The skill's
+includes `#204` and also lacks some required plain-language context. The skill's
 rubric treats issue numbers as optional lookup aids beside plain explanations, so
 the old result cannot establish that the model ignored an instruction to omit the
-number. The intended owner-facing contract is to omit `#11734` because it is only
+number. The intended owner-facing contract is to omit `#204` because it is only
 internal lookup context; the check code may remain as a lookup aid, with the alarm,
 approval, and throwaway-test purpose explained in plain language. The old case,
 output, and failure remain frozen. A new `information-cold-reader-memory-v2` case
@@ -806,4 +806,4 @@ validation or activation checks. No new behavior calls, readers, or grades were
 run; v2 remains a future, ungraded case and no behavioral improvement is claimed.
 An independent read-only review of the diff and cited artifacts found no
 actionable issue; its follow-up confirmed that v2's prompt and expected behavior
-both exclude `#11734` and `AC6`.
+both exclude `#204` and `AC6`.

@@ -92,7 +92,7 @@
   acceptance and become that recipient without waiting for its predecessor or portfolio owner.
   A parked or handed-off execution claim does not silently transfer or clear this owner, or erase
   unchecked criteria and existing evidence. Delivery ownership is accountability, not exclusive permission
-  to finish a validated PR or verified issue through `deliver-change`.
+  to finish a validated PR or verified issue through the repository's delivery workflow.
 - **Resumed claims after a worktree change:** the default identity records the branch, checkout name
   and checkout-path hash. An explicit `--as` label replaces that identity and must match exactly.
   A label match helps locate the held claim. Confirm the holder using independent session and checkout

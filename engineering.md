@@ -1,6 +1,6 @@
 # Global Coding Agent Instructions (AGENTS.md / engineering.md)
 
-These are global defaults for every coding agent that loads this file — Codex via `~/.codex/AGENTS.md`, Claude Code via an import in `~/.claude/CLAUDE.md`. Project-level instructions closer to the working directory may add more specific guidance (for Codex that includes `AGENTS.md` and `AGENTS.override.md`); follow the most specific applicable project instructions when they conflict with this file.
+These are global defaults for every coding agent that loads this file — Codex via `$CODEX_HOME/AGENTS.md` (default `~/.codex/AGENTS.md`), Claude Code via an import in `~/.claude/CLAUDE.md`, and Antigravity via global rules (`~/.gemini/GEMINI.md`). Project-level instructions closer to the working directory may add more specific guidance (for Codex that includes `AGENTS.md` and `AGENTS.override.md`); follow the most specific applicable project instructions when they conflict with this file.
 
 ## Operating Principles
 

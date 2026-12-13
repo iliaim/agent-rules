@@ -38,11 +38,15 @@ This repository publishes multi-provider plugin manifests synchronized from root
   claude plugin install core-workflow@core-workflow
   claude plugin install skills-ii@core-workflow
   ```
-  On Claude Code 2.1.275+, you can also install in one step from chat:
+  On Claude Code 2.1.275+, you can also install in one step from the CLI or chat:
+  ```sh
+  claude plugin install core-workflow --marketplace iliaim/agent-rules
+  ```
   ```text
   /plugin install core-workflow --marketplace iliaim/agent-rules
   ```
 - **Codex** ([.agents/plugins/marketplace.json](.agents/plugins/marketplace.json), [.codex-plugin/plugin.json](.codex-plugin/plugin.json)):
+  This repository's Codex marketplace exposes `core-workflow` (`track-work`, `ask-smart-questions`), whereas the Claude marketplace above exposes both `core-workflow` and `skills-ii`:
   ```sh
   codex plugin marketplace add iliaim/agent-rules
   codex plugin add core-workflow@core-workflow
@@ -79,10 +83,10 @@ Then add `@~/agent-rules/engineering.md` to `~/.claude/CLAUDE.md`. For automatic
 Run from the repository root with Node.js 22+:
 
 ```sh
-node --test skills/track-work/scripts/*.test.mjs scripts/*.test.mjs scripts/macos/*.test.mjs
+node --test '**/*.test.mjs'
 node scripts/sync-manifests.mjs --check
 agy plugin validate . --strict
-claude plugin validate .
+claude plugin validate --strict .
 ```
 
 For discovery, authority or cross-skill changes, use the small offline [smoke suite](evals/README.md).

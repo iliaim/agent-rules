@@ -1,9 +1,16 @@
 # Track Work on macOS
 
-The user LaunchAgent checks upstream `main` at login and every five minutes. It uses the signed-in GitHub
-CLI and a private Git store. A complete release replaces the shared skill symlink atomically.
+The user LaunchAgent checks upstream `main` on the public `iliaim/agent-rules` repository at login and
+every five minutes using a private Git store (using `gh` credentials automatically if `gh` is installed
+in `/opt/homebrew/bin`, `/usr/local/bin`, or `/usr/bin`, and anonymous HTTPS otherwise). A complete
+release replaces the shared skill symlink atomically.
 
-Start from an authenticated checkout of the reviewed Agent Rules revision. Complete the initial skill links
+> **Do not overlap with native plugin or `npx skills` installs:** Use this LaunchAgent only for the manual
+> symlink layout (`~/.agents/skills/track-work`). If you install `core-workflow` via Claude Code / Codex /
+> Antigravity plugins or `npx skills`, do not also run this updater, or clients may load duplicate skill
+> definitions or overwrite managed symlinks.
+
+Start from a checkout of the reviewed Agent Rules revision. Complete the initial skill links
 in the [repository README](../../README.md), then install these files from the repository root.
 
 ```sh
@@ -23,6 +30,7 @@ plutil -lint "$track_work_plist"
 launchctl bootstrap "gui/$(id -u)" "$track_work_plist"
 ```
 
+When migrating from an earlier LaunchAgent label, unload and remove the old job first (`launchctl bootout "gui/$(id -u)/<old-label>"` and remove its old `.plist` under `~/Library/LaunchAgents/`) before bootstrapping `com.example.track-work-update`.
 When updating a loaded job's plist, run `launchctl bootout "$track_work_label"` before reinstalling it.
 When only the updater script changes, install the reviewed script and let the existing job read it on its next run.
 Use `launchctl print "$track_work_label"`, `tail "$track_work_dir/update.log"` and

@@ -588,10 +588,10 @@ AC2 ✔ regression passed https://github.com/${REPO}/pull/12 superseded by ${dra
 test('issue18 evidence: observed negative-test results and scoped limits warn but still close', async (t) => {
   const exactLines = ISSUE18_EVIDENCE.replace(/^Log · verified: /, '').split('\n');
   const cases = [
-    // Exact AC7 recovery witness: issuecomment-5961328463.
-    ["AC7 ✔ Validated contained candidate reuse passed; source/environment/output/scope/expiry/failure-state/symlink mismatch refusals passed the selected receipt suite. https://github.com/example-org/example-app/pull/10990".replace(/AC7 ✔/, 'AC1 ✔').replaceAll('example-org/example-app', REPO), true],
-    // Exact AC7 recovery witness: issuecomment-5961333211.
-    ["AC7 ✔ Exact validated contained candidate reuse passed; invalid source/environment/output/scope/expiry/state/symlink refusal fixtures passed the selected receipt suite. https://github.com/example-org/example-app/pull/10990".replace(/AC7 ✔/, 'AC1 ✔').replaceAll('example-org/example-app', REPO), true],
+    // Synthetic AC7 recovery witness: issuecomment-1001.
+    ["AC7 ✔ Validated contained candidate reuse passed; source/environment/output/scope/expiry/failure-state/symlink mismatch refusals passed the selected receipt suite. https://github.com/example-org/example-app/pull/101".replace(/AC7 ✔/, 'AC1 ✔').replaceAll('example-org/example-app', REPO), true],
+    // Synthetic AC7 recovery witness: issuecomment-1002.
+    ["AC7 ✔ Exact validated contained candidate reuse passed; invalid source/environment/output/scope/expiry/state/symlink refusal fixtures passed the selected receipt suite. https://github.com/example-org/example-app/pull/101".replace(/AC7 ✔/, 'AC1 ✔').replaceAll('example-org/example-app', REPO), true],
     ...exactLines.map((line) => [line.replace(/AC\d+ ✔/, 'AC1 ✔').replaceAll('example-org/example-app', REPO), true]),
     ['AC1 ✔ Missing-token refusal fixtures passed; evidence limits: no live POST claim. https://x/proof', true],
     ...['failed', 'pending', 'blocked', 'inconclusive'].map((result) => [`AC1 ✔ Regression passed; Evidence limits: required acceptance proof ${result}. https://x/proof`, false]),
@@ -672,7 +672,7 @@ Closure key: ${key}`, created_at: '2026-09-25T11:00:00Z', html_url: `https://git
 });
 
 test('issue18 replay: canonical eight-result proof closes and reports through fake reads only', async () => {
-  // Simulated state transition; no live operation on already-closed Issue10837.
+  // Simulated state transition; no live operation on any real issue.
   const body = `## Acceptance criteria\n${Array.from({ length: 8 }, (_, i) => `- [ ] AC${i + 1}: observed criterion`).join('\n')}\n`;
   const comments = [{ body: ISSUE18_EVIDENCE.replaceAll('example-org/example-app', REPO), created_at: '2026-09-23T10:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` }];
   const { deps } = closeDeps({ issueBody: body, comments });
@@ -787,10 +787,10 @@ test('issue22 proof: adverse-sounding recovery/refusal and paired baseline obser
 
 test('issue22 report: unsupported positional args fail before GitHub access', async (t) => {
   for (const argv of [
-    ['report', '11065', '--repo', REPO],
-    ['report', '11065'],
-    ['report', '11065', '--json', '--since', '2026-10-03', '--repo', REPO],
-    ['report', '11065', '11066', '--repo', REPO],
+    ['report', '42', '--repo', REPO],
+    ['report', '42'],
+    ['report', '42', '--json', '--since', '2026-10-03', '--repo', REPO],
+    ['report', '42', '43', '--repo', REPO],
     ['report', '', '--repo', REPO],
   ]) await t.test(argv.join(' '), async () => {
     const { deps, stderr } = makeDeps({ gh: routerGh([]) });
@@ -810,7 +810,7 @@ test('issue22 report: unsupported positional args fail before GitHub access', as
 
 test('issue22 replay: exact original and recovery records retain closure/report proof', async (t) => {
   const body = `## Acceptance criteria\n${Array.from({ length: 4 }, (_, i) => `- [ ] AC${i + 1}: observed criterion`).join('\n')}\n`;
-  const prRoute = [(a) => a[1] === `repos/${REPO}/pulls/11076`, okPrJson(11076, { title: 'Deliver #7', body: 'Refs #7', merged_at: '2026-09-23T09:00:00Z' })];
+  const prRoute = [(a) => a[1] === `repos/${REPO}/pulls/104`, okPrJson(104, { title: 'Deliver #7', body: 'Refs #7', merged_at: '2026-09-23T09:00:00Z' })];
   for (const proof of [ISSUE22_ORIGINAL, ISSUE22_RECOVERY]) await t.test(proof === ISSUE22_ORIGINAL ? 'original' : 'recovery', async () => {
     const comments = [{ body: proof.replaceAll('example-org/example-app', REPO), created_at: '2026-09-23T10:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` }];
     const { deps } = closeDeps({ issueBody: body, comments });
@@ -1144,7 +1144,7 @@ test('work templates name the files and the exact check, and no template repeats
   }
 });
 
-test('#17685 claim: another session\'s claim is held at any age, silence or lookup result, with no branch lookup and no write', async () => {
+test('claim hold: another session\'s claim is held at any age, silence or lookup result, with no branch lookup and no write', async () => {
   const FAILED = { status: 1, stdout: '', stderr: 'HTTP 500' };
   for (const [claimant, claimedAt, commits, why] of [
     ['feature-y · widgets · checkout-1a2b3c4d', '2026-09-25T05:00:00Z', () => okJson([]), 'quiet 7h, genuine branch, GitHub answers no commits'],
@@ -1167,7 +1167,7 @@ test('#17685 claim: another session\'s claim is held at any age, silence or look
   }
 });
 
-test('#17685 claim: a 6-hour staleClaimDays setting does not let a 2-day-old claim be taken over', async () => {
+test('claim hold: a 6-hour staleClaimDays setting does not let a 2-day-old claim be taken over', async () => {
   const { deps, posted, stderr } = idleClaimDeps({ claimedAt: '2026-09-23T12:00:00Z', commits: () => okJson([]) });
   fs.mkdirSync(join(deps.cwd(), '.github'), { recursive: true });
   fs.writeFileSync(join(deps.cwd(), '.github', 'track-work.json'), JSON.stringify({ staleClaimDays: 0.25 }));
@@ -1176,7 +1176,7 @@ test('#17685 claim: a 6-hour staleClaimDays setting does not let a 2-day-old cla
   assert.equal(deps.gh.calls.some((args) => isCmd(args, 'api') && String(args[1]).includes('/commits?')), false);
 });
 
-test('#17685 eligible: another session\'s claim is not claimable at any age, and no branch is looked up', async () => {
+test('claim hold eligible: another session\'s claim is not claimable at any age, and no branch is looked up', async () => {
   const argv = ['eligible', '5', '--json', '--repo', REPO, '--as', 'feature-x · widgets'];
   for (const claimedAt of ['2026-09-25T05:00:00Z', '2026-09-01T00:00:00Z']) {
     const r = await idleAttempt({ argv, claimant: 'feature-y · widgets · checkout-1a2b3c4d', claimedAt });
@@ -1187,7 +1187,7 @@ test('#17685 eligible: another session\'s claim is not claimable at any age, and
   }
 });
 
-test('#17685 session running or unknown: no comment other than a matching handoff moves the claim', async () => {
+test('claim hold session running or unknown: no comment other than a matching handoff moves the claim', async () => {
   const claimant = 'feature-y · widgets · checkout-1a2b3c4d';
   const { deps } = claimDeps({ comments: [
     { body: `Log · claimed: ${claimant}\nClaim token: ${IDLE_TOKEN}`, created_at: '2026-09-01T00:00:00Z' },
@@ -1197,7 +1197,7 @@ test('#17685 session running or unknown: no comment other than a matching handof
   assert.equal(await run(['claim', '5', '--repo', REPO, '--as', 'third · widgets', '--dry-run'], deps), EXIT_CODES.CLAIM_LOST);
 });
 
-test('#17685 session gone: a handoff with the claim\'s identity and token releases it, then an ordinary claim succeeds', async () => {
+test('claim hold session gone: a handoff with the claim\'s identity and token releases it, then an ordinary claim succeeds', async () => {
   const claimant = 'feature-y · widgets · checkout-1a2b3c4d';
   const { deps, stdout } = claimDeps({
     comments: [{ body: `Log · claimed: ${claimant}\nClaim token: ${IDLE_TOKEN}`, created_at: '2026-09-25T11:00:00Z' }],
@@ -1216,7 +1216,7 @@ test('#17685 session gone: a handoff with the claim\'s identity and token releas
   assert.match(posted.at(-1), /^Log · claimed: third · widgets\nClaim token: [0-9a-f-]{36}\nClaim rule: first-holds$/);
 });
 
-test('#17685 a claim comment written with CRLF line endings can still be handed off by its identity and token', async () => {
+test('claim hold: a claim comment written with CRLF line endings can still be handed off by its identity and token', async () => {
   const claimant = 'feature-y · widgets · checkout-1a2b3c4d';
   const comments = [{ body: `Log · claimed: ${claimant}\r\nClaim token: ${IDLE_TOKEN}\r\n`, created_at: '2026-09-25T11:00:00Z' }];
   assert.equal(activeClaimStatus(comments).identity, claimant);
@@ -1227,8 +1227,8 @@ test('#17685 a claim comment written with CRLF line endings can still be handed 
   assert.equal(await run(['log', '5', 'handoff', 'stopped (session gone): evidence; next: x; uncommitted: none', '--as', claimant, '--claim-token', IDLE_TOKEN, '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
 });
 
-test('#17685 lease --json gives a session checker the owner record and its status with the token', async () => {
-  const owner = { provider: 'claude', nativeId: 'session-1', host: 'mini', cwd: '/work/a', version: 1 };
+test('claim hold: lease --json gives a session checker the owner record and its status with the token', async () => {
+  const owner = { provider: 'claude', nativeId: 'session-1', host: 'worker-1', cwd: '/work/a', version: 1 };
   const { deps, stdout } = claimDeps({ comments: [
     { body: `Log · claimed: w · x\nClaim token: ${IDLE_TOKEN}\nClaim owner: ${JSON.stringify(owner)}`, created_at: '2026-09-25T11:00:00Z' },
   ] });
@@ -1237,7 +1237,7 @@ test('#17685 lease --json gives a session checker the owner record and its statu
   assert.deepEqual([data.active.token, data.active.owner, data.active.ownerStatus], [IDLE_TOKEN, owner, 'valid']);
 });
 
-test('#17685 report --claims-only lists quiet claims without branch lookups and its repair names the evidence handoff, not claim', async () => {
+test('claim hold: report --claims-only lists quiet claims without branch lookups and its repair names the evidence handoff, not claim', async () => {
   const issues = [quietClaimIssue(8)];
   const comments = new Map([[8, rawArrayPages([[quietClaimComment(8, 108, `Log · claimed: feature-x · widgets · checkout-abcd1234\nClaim token: ${IDLE_TOKEN}`)]])]]);
   const { deps, stdout, calls } = claimsOnlyDeps({ issues, comments });
