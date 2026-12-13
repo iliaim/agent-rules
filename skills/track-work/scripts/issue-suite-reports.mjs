@@ -1670,7 +1670,14 @@ test('report --claims-only: four-worker queue fully accounts for canonical candi
   assert.equal(await run(['report', '--claims-only', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
   const data = JSON.parse(stdout.text());
   assert.equal(data.auditScope, 'quiet-claims');
-  assert.deepEqual(data.coverage.quietClaims, { eligible: 7, examined: 7, callsUsed: 15, complete: true });
+  assert.deepEqual(data.coverage.quietClaims, {
+    eligible: 7,
+    examined: 7,
+    callsUsed: 9,
+    discovery: { searchCalls: 1, commentCalls: 7 },
+    history: { needed: 7, batchCalls: 1, batchConfirmedNoReopen: 7, timelineCalls: 0, witnessCalls: 0, callsUsed: 1 },
+    complete: true,
+  });
   assert.equal(calls.filter((args) => args[0] === 'api' && /\/issues\/\d+\/comments$/.test(args[1])).length, 7);
   assert.equal(peak > 1, true);
   assert.equal(peak <= 4, true);
@@ -1696,7 +1703,14 @@ test('report --claims-only filters claims from before reopen and keeps current c
   assert.equal(await run(['report', '--claims-only', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
   const data = JSON.parse(stdout.text());
   assert.deepEqual(data.claimedButQuiet.map((claim) => claim.number), [42]);
-  assert.deepEqual(data.coverage.quietClaims, { eligible: 2, examined: 2, callsUsed: 5, complete: true });
+  assert.deepEqual(data.coverage.quietClaims, {
+    eligible: 2,
+    examined: 2,
+    callsUsed: 6,
+    discovery: { searchCalls: 1, commentCalls: 2 },
+    history: { needed: 2, batchCalls: 1, batchConfirmedNoReopen: 0, timelineCalls: 2, witnessCalls: 0, callsUsed: 3 },
+    complete: true,
+  });
 });
 
 test('report --claims-only withholds results when a claim timeline is unreadable', async () => {
@@ -1708,7 +1722,14 @@ test('report --claims-only withholds results when a claim timeline is unreadable
   });
   assert.equal(await run(['report', '--claims-only', '--json', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   const data = JSON.parse(stdout.text());
-  assert.deepEqual(data.coverage.quietClaims, { eligible: 1, examined: 1, callsUsed: 3, complete: false });
+  assert.deepEqual(data.coverage.quietClaims, {
+    eligible: 1,
+    examined: 1,
+    callsUsed: 4,
+    discovery: { searchCalls: 1, commentCalls: 1 },
+    history: { needed: 1, batchCalls: 1, batchConfirmedNoReopen: 0, timelineCalls: 1, witnessCalls: 0, callsUsed: 2 },
+    complete: false,
+  });
   assert.deepEqual(data.failedCandidates, [{ number: 43, code: 'request-failed' }]);
   assert.deepEqual(data.claimedButQuiet, []);
 });
@@ -1772,7 +1793,14 @@ test('report --claims-only: a failed candidate drains the queue and withholds al
   const { deps, stdout, stderr, calls } = claimsOnlyDeps({ issues, comments });
   assert.equal(await run(['report', '--claims-only', '--json', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   const data = JSON.parse(stdout.text());
-  assert.deepEqual(data.coverage.quietClaims, { eligible: 3, examined: 2, callsUsed: 6, complete: false });
+  assert.deepEqual(data.coverage.quietClaims, {
+    eligible: 3,
+    examined: 2,
+    callsUsed: 5,
+    discovery: { searchCalls: 1, commentCalls: 3 },
+    history: { needed: 2, batchCalls: 1, batchConfirmedNoReopen: 2, timelineCalls: 0, witnessCalls: 0, callsUsed: 1 },
+    complete: false,
+  });
   assert.deepEqual(data.failedCandidates, [{ number: 1, code: 'request-failed' }]);
   assert.deepEqual(data.claimedButQuiet, []);
   assert.deepEqual(data.repairableFindings, []);
