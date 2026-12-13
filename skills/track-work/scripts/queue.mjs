@@ -19,28 +19,33 @@ const HISTORY_NODES = `totalCount pageInfo { hasNextPage endCursor }
     ... on IssueComment { fullDatabaseId url body createdAt }
     ... on ReopenedEvent { id createdAt }
   }`;
+const ISSUE_FIELDS = `
+  number title body state createdAt comments { totalCount }
+  labels(first: ${CONNECTION_LIMIT}) { totalCount pageInfo { hasNextPage } nodes { name } }
+  blockedBy(first: ${CONNECTION_LIMIT}) {
+    totalCount pageInfo { hasNextPage } nodes { number state repository { nameWithOwner } }
+  }
+  history: timelineItems(first: ${CONNECTION_LIMIT}, itemTypes: [ISSUE_COMMENT, REOPENED_EVENT]) {
+    ${HISTORY_NODES}
+  }
+  references: timelineItems(first: ${CONNECTION_LIMIT}, itemTypes: [CROSS_REFERENCED_EVENT]) {
+    totalCount pageInfo { hasNextPage }
+    nodes { ... on CrossReferencedEvent {
+      source { __typename ... on PullRequest { number mergedAt repository { nameWithOwner } } }
+    } }
+  }
+`;
+const SCOPED_ISSUES = `query($ids:[ID!]!) {
+  nodes(ids:$ids) { ... on Issue { id repository { nameWithOwner } ${ISSUE_FIELDS} } }
+  rateLimit { cost }
+}`;
 const OPEN_ISSUES = `query($owner: String!, $name: String!, $endCursor: String) {
   repository(owner: $owner, name: $name) {
     nameWithOwner
     issues(states: OPEN, first: ${PAGE_SIZE}, after: $endCursor,
       orderBy: {field: CREATED_AT, direction: ASC}) {
       totalCount pageInfo { hasNextPage endCursor }
-      nodes {
-        number title body state createdAt comments { totalCount }
-        labels(first: ${CONNECTION_LIMIT}) { totalCount pageInfo { hasNextPage } nodes { name } }
-        blockedBy(first: ${CONNECTION_LIMIT}) {
-          totalCount pageInfo { hasNextPage } nodes { number state repository { nameWithOwner } }
-        }
-        history: timelineItems(first: ${CONNECTION_LIMIT}, itemTypes: [ISSUE_COMMENT, REOPENED_EVENT]) {
-          ${HISTORY_NODES}
-        }
-        references: timelineItems(first: ${CONNECTION_LIMIT}, itemTypes: [CROSS_REFERENCED_EVENT]) {
-          totalCount pageInfo { hasNextPage }
-          nodes { ... on CrossReferencedEvent {
-            source { __typename ... on PullRequest { number mergedAt repository { nameWithOwner } } }
-          } }
-        }
-      }
+      nodes { ${ISSUE_FIELDS} }
     }
   }
   rateLimit { cost }
@@ -104,6 +109,32 @@ function openIssues(repo, read) {
     cursors.add(cursor);
   } while (cursor);
   return null;
+}
+
+// The caller owns complete scope enumeration. A missing or changed member invalidates the snapshot.
+function scopedIssues(repo, read, scope) {
+  if (!Array.isArray(scope)) return null;
+  const expected = new Map();
+  const allIds = new Set();
+  for (const row of scope) {
+    if (!issueNumber(row?.number) || typeof row.id !== 'string' || !row.id
+      || expected.has(row.number) || allIds.has(row.id)) return null;
+    expected.set(row.number, row.id);
+    allIds.add(row.id);
+  }
+  const issues = new Map();
+  for (let start = 0; start < scope.length; start += PAGE_SIZE) {
+    const batch = scope.slice(start, start + PAGE_SIZE);
+    const ids = new Set(batch.map(row => row.id));
+    const nodes = read(SCOPED_ISSUES, batch.flatMap(({ id }) => ['-f', `ids[]=${id}`]))?.nodes;
+    if (!Array.isArray(nodes) || nodes.length !== batch.length) return null;
+    for (const issue of nodes) {
+      if (!ids.delete(issue?.id) || expected.get(issue.number) !== issue.id || issue.state !== 'OPEN'
+        || !sameRepo(issue.repository?.nameWithOwner, repo)) return null;
+      issues.set(issue.number, issue);
+    }
+  }
+  return new Map(scope.map(({ number }) => [number, issues.get(number)]));
 }
 
 function appendHistoryPage(issue, next) {
@@ -348,12 +379,13 @@ function auditClaim(issue, history, now, repo) {
   };
 }
 
-export function readQueue({ repo, gh, clock = () => new Date() }) {
+// Optional scope is an independently enumerated complete list of open { id, number } pairs.
+export function readQueue({ repo, gh, scope, clock = () => new Date() }) {
   if (!REPOSITORY.test(repo)) throw new TypeError('expected a GitHub owner/name');
   const beganAt = clock();
   const requests = { graphqlRequests: 0, reportedGraphqlPoints: 0, unreportedGraphqlCosts: 0, restPaginatedInvocations: 0 };
   const read = graphqlReader(gh, requests);
-  const issues = openIssues(repo, read);
+  const issues = scope === undefined ? openIssues(repo, read) : scopedIssues(repo, read, scope);
   const failed = () => ({ repo, beganAt: beganAt.toISOString(), endedAt: clock().toISOString(),
     coverage: 'population-unknown', open: null, rows: [], requests });
   if (!issues) return failed();

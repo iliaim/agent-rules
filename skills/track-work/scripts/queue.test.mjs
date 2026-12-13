@@ -177,6 +177,61 @@ test('positive merged PR evidence is retained without exposing incomplete histor
   assert.equal(snapshot.rows[1].startedBefore, null);
 });
 
+test('explicit scope batches exact IDs and reuses the default claim and dependency decisions', () => {
+  const grant = comment(2, 5000000001, claimBody);
+  const dependencyBody = '<!-- track-work:wait\nreason: recovery\nresolution: complete\ndependency: 42\n-->';
+  const rows = [
+    issue(1, { body: dependencyBody }),
+    history(2, [grant]),
+    ...Array.from({ length: 24 }, (_, index) => issue(index + 3)),
+  ].map(row => ({ ...row, id: `I_${row.number}`, repository: { nameWithOwner: repo } }));
+  const scope = rows.map(({ id, number }) => ({ id, number }));
+  for (const state of ['OPEN', 'CLOSED']) {
+    const calls = [];
+    const snapshot = readQueue({ repo, scope, clock, gh(args) {
+      const query = args.find(arg => arg.startsWith('query='));
+      assert.doesNotMatch(query, /issues\(states:/);
+      if (query.includes('nodes(ids:')) {
+        const ids = args.filter(arg => arg.startsWith('ids[]=')).map(arg => arg.slice(6));
+        calls.push(ids);
+        return response({ nodes: rows.filter(row => ids.includes(row.id)).reverse() });
+      }
+      assert.match(query, /n42: issue/);
+      return response({ repository: { nameWithOwner: repo, n42: { number: 42, state } } });
+    } });
+    assert.deepEqual(calls.map(ids => ids.length), [25, 1]);
+    const full = scan(args => {
+      if (args.some(arg => arg.includes('issues(states:'))) {
+        if (!args.includes('endCursor=page-2')) return page(rows.slice(0, 25), rows.length);
+        const final = { ...connection(rows.slice(25)), totalCount: rows.length };
+        return response({ repository: { nameWithOwner: repo, issues: final } });
+      }
+      return response({ repository: { nameWithOwner: repo, n42: { number: 42, state } } });
+    });
+    assert.equal(snapshot.coverage, 'complete');
+    assert.equal(snapshot.open, 26);
+    assert.deepEqual(snapshot.rows, full.rows);
+    assert.equal(snapshot.rows[0].ready, state === 'CLOSED');
+    assert.equal(snapshot.rows[1].custody, 'held');
+  }
+});
+
+test('explicit scope rejects partial or misidentified GitHub results and accepts a known empty scope', () => {
+  const row = { ...issue(1), id: 'I_1', repository: { nameWithOwner: repo } };
+  const scope = [{ id: row.id, number: row.number }];
+  const noReads = () => { assert.fail('no GitHub call expected'); };
+  assert.equal(readQueue({ repo, scope: [], clock, gh: noReads }).coverage, 'complete');
+  for (const invalid of [null, [{ id: '', number: 1 }], [...scope, ...scope], [...scope, { id: 'I_1', number: 2 }]]) {
+    assert.equal(readQueue({ repo, scope: invalid, clock, gh: noReads }).coverage, 'population-unknown');
+  }
+  for (const nodes of [[], [null], [row, row], [{ ...row, id: 'I_2' }], [{ ...row, number: 2 }],
+    [{ ...row, state: 'CLOSED' }], [{ ...row, repository: { nameWithOwner: 'example/elsewhere' } }]]) {
+    const snapshot = readQueue({ repo, scope, clock, gh: () => response({ nodes }) });
+    assert.equal(snapshot.coverage, 'population-unknown');
+    assert.deepEqual(snapshot.rows, []);
+  }
+});
+
 test('duplicate, failed, drifting, or short population traversal yields no candidate list', () => {
   for (const followup of [page([issue(1)], 2), { status: 1 }, page([issue(2), issue(3)], 3), page([], 2)]) {
     let calls = 0;
