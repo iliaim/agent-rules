@@ -1673,19 +1673,19 @@ test('report --claims-only: four-worker queue fully accounts for canonical candi
   assert.deepEqual(data.coverage.quietClaims, {
     eligible: 7,
     examined: 7,
-    callsUsed: 9,
-    discovery: { searchCalls: 1, commentCalls: 7 },
-    history: { needed: 7, batchCalls: 1, batchConfirmedNoReopen: 7, timelineCalls: 0, witnessCalls: 0, callsUsed: 1 },
+    callsUsed: 16,
+    discovery: { searchCalls: 1, commentBatchCalls: 1, commentCalls: 7 },
+    history: { needed: 7, batchCalls: 1, batchConfirmedNoReopen: 0, timelineCalls: 7, witnessCalls: 0, callsUsed: 7 },
     complete: true,
   });
-  assert.equal(calls.filter((args) => args[0] === 'api' && /\/issues\/\d+\/comments$/.test(args[1])).length, 7);
+  assert.equal(calls.filter((args) => args[0] === 'api' && /\/issues\/\d+\/comments(?:\?|$)/.test(args[1])).length, 7);
   assert.equal(peak > 1, true);
   assert.equal(peak <= 4, true);
   assert.equal(data.claimedButQuiet.length, 7);
   assert.equal(data.repairableFindings.length, 7);
   assert.equal('backlog' in data, false);
-  for (const args of calls.filter((item) => item[0] === 'api' && /\/issues\/\d+\/comments$/.test(item[1]))) {
-    assert.deepEqual(args, ['api', `repos/${REPO}/issues/${Number(args[1].match(/issues\/(\d+)/)[1])}/comments`, '--paginate']);
+  for (const args of calls.filter((item) => item[0] === 'api' && /\/issues\/\d+\/comments(?:\?|$)/.test(item[1]))) {
+    assert.deepEqual(args, ['api', `repos/${REPO}/issues/${Number(args[1].match(/issues\/(\d+)/)[1])}/comments?per_page=100`, '--paginate']);
   }
 });
 
@@ -1706,9 +1706,9 @@ test('report --claims-only filters claims from before reopen and keeps current c
   assert.deepEqual(data.coverage.quietClaims, {
     eligible: 2,
     examined: 2,
-    callsUsed: 6,
-    discovery: { searchCalls: 1, commentCalls: 2 },
-    history: { needed: 2, batchCalls: 1, batchConfirmedNoReopen: 0, timelineCalls: 2, witnessCalls: 0, callsUsed: 3 },
+    callsUsed: 4,
+    discovery: { searchCalls: 1, commentBatchCalls: 1, commentCalls: 0 },
+    history: { needed: 2, batchCalls: 1, batchConfirmedNoReopen: 0, timelineCalls: 2, witnessCalls: 0, callsUsed: 2 },
     complete: true,
   });
 });
@@ -1725,9 +1725,9 @@ test('report --claims-only withholds results when a claim timeline is unreadable
   assert.deepEqual(data.coverage.quietClaims, {
     eligible: 1,
     examined: 1,
-    callsUsed: 4,
-    discovery: { searchCalls: 1, commentCalls: 1 },
-    history: { needed: 1, batchCalls: 1, batchConfirmedNoReopen: 0, timelineCalls: 1, witnessCalls: 0, callsUsed: 2 },
+    callsUsed: 3,
+    discovery: { searchCalls: 1, commentBatchCalls: 1, commentCalls: 0 },
+    history: { needed: 1, batchCalls: 1, batchConfirmedNoReopen: 0, timelineCalls: 1, witnessCalls: 0, callsUsed: 1 },
     complete: false,
   });
   assert.deepEqual(data.failedCandidates, [{ number: 43, code: 'request-failed' }]);
@@ -1743,7 +1743,7 @@ test('report --claims-only: text output names its limited audit scope', async ()
   assert.equal(await run(['report', '--claims-only', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.match(stdout.text(), /quiet-claims only/);
   assert.match(stdout.text(), /not a full backlog or closure audit/);
-  assert.match(stdout.text(), /Quiet-claims review coverage: 1\/1 examined \(3 gh invocations, complete\)/);
+  assert.match(stdout.text(), /Quiet-claims review coverage: 1\/1 examined \(2 gh invocations, complete\)/);
   assert.doesNotMatch(stdout.text(), /Backlog:|Closed-as-done review coverage/);
 });
 
@@ -1796,15 +1796,15 @@ test('report --claims-only: a failed candidate drains the queue and withholds al
   assert.deepEqual(data.coverage.quietClaims, {
     eligible: 3,
     examined: 2,
-    callsUsed: 5,
-    discovery: { searchCalls: 1, commentCalls: 3 },
-    history: { needed: 2, batchCalls: 1, batchConfirmedNoReopen: 2, timelineCalls: 0, witnessCalls: 0, callsUsed: 1 },
+    callsUsed: 3,
+    discovery: { searchCalls: 1, commentBatchCalls: 1, commentCalls: 1 },
+    history: { needed: 2, batchCalls: 1, batchConfirmedNoReopen: 2, timelineCalls: 0, witnessCalls: 0, callsUsed: 0 },
     complete: false,
   });
   assert.deepEqual(data.failedCandidates, [{ number: 1, code: 'request-failed' }]);
   assert.deepEqual(data.claimedButQuiet, []);
   assert.deepEqual(data.repairableFindings, []);
-  assert.equal(calls.filter((args) => /\/issues\/\d+\/comments$/.test(args[1] || '')).length, 3);
+  assert.equal(calls.filter((args) => /\/issues\/\d+\/comments(?:\?|$)/.test(args[1] || '')).length, 1);
   assert.doesNotMatch(stdout.text() + stderr.text(), /PRIVATE-COMMENT-DETAIL/);
 });
 

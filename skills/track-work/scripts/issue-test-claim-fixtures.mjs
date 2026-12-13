@@ -169,7 +169,7 @@ const postedClaims = (ctx) => ctx.deps.gh.calls.filter((a) => isCmd(a, 'issue', 
 
 // --- claims command and optional claim fields ---
 
-const claimsCommentsCalls = (calls) => calls.filter((args) => args[0] === 'api' && /\/issues\/\d+\/comments$/.test(args[1]));
+const claimsCommentsCalls = (calls) => calls.filter((args) => args[0] === 'api' && /\/issues\/\d+\/comments(?:\?|$)/.test(args[1]));
 
 const FIELD_COMMENT = (calls) => calls.map((args) => args[args.indexOf('--body') + 1]).find((body) => /^Log · claimed/.test(body || ''));
 

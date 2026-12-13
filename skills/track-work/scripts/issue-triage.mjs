@@ -39,7 +39,8 @@ function formatHistoryBreakdown(discovery, history) {
   const d = discovery || emptyQuietDiscovery();
   const h = history || emptyQuietHistory();
   const witness = h.witnessCalls ? `, ${h.witnessCalls} witness` : '';
-  return `discovery: ${d.searchCalls} search, ${d.commentCalls} comments; history: ${h.callsUsed} (${h.batchCalls} batch, ${h.timelineCalls} timeline${witness}; ${h.batchConfirmedNoReopen}/${h.needed} no-reopen confirmed)`;
+  const commentBatch = d.commentBatchCalls ? `, ${d.commentBatchCalls} batch` : '';
+  return `discovery: ${d.searchCalls} search${commentBatch}, ${d.commentCalls} comments; history: ${h.callsUsed} (${h.batchCalls} batch, ${h.timelineCalls} timeline${witness}; ${h.batchConfirmedNoReopen}/${h.needed} no-reopen confirmed)`;
 }
 
 function quietClaimsData({
@@ -172,10 +173,11 @@ export async function cmdReportClaimsOnly(args, flags, deps) {
   }
 }
 
-// Read-only list of every active claim. Cost: one search plus one comments call per open candidate,
-// bounded GraphQL no-reopen pre-checks for claim-bearing candidates, and a REST timeline read only
-// for reopened or unconfirmed issues. Candidates are the same as the quiet-claim audit's: open issues
-// minus the pinned report issue and automation-prefixed ones. State is a read-only label by age: live < 6h <= idle < staleClaimDays <= stale;
+// Read-only list of every active claim. Cost: one search plus bounded combined GraphQL batches for
+// comments and no-reopen pre-checks, falling back to paginated REST comments for >100-comment or
+// unconfirmed issues and ordered REST timelines only for reopened or unconfirmed issues. Candidates
+// are the same as the quiet-claim audit's: open issues minus the pinned report issue and
+// automation-prefixed ones. State is a read-only label by age: live < 6h <= idle < staleClaimDays <= stale;
 // no label moves a claim.
 export async function cmdClaims(args, flags, deps) {
   if (args.length) {

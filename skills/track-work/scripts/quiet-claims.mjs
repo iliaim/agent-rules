@@ -9,7 +9,11 @@ import {
 import { canonicalTimelineUrl } from './closure-evidence.mjs';
 import { countedOpenIssues } from './issue-backlog.mjs';
 import {
+  CLAIMS_BATCH_COMMENTS_LIMIT,
+  CLAIMS_BATCH_SIZE,
+  claimsBatchReadArgs,
   currentClaimComments,
+  parseClaimsBatch,
   parseNoReopenBatch,
   REOPEN_CHECK_BATCH_SIZE,
   reopenBatchCheckArgs,
@@ -65,7 +69,7 @@ async function resolveQuietClaimsRepo(flags, deps) {
 }
 
 async function readQuietCandidateComments(issue, repo, deps, countCommentCall) {
-  const args = ['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate'];
+  const args = ['api', `repos/${repo}/issues/${issue.number}/comments?per_page=100`, '--paginate'];
   countCommentCall();
   let result;
   try {
@@ -103,20 +107,44 @@ async function resolveQuietCandidate(issue, comments, repo, recordHistoryCall, r
   }
 }
 
-async function runBoundedPool(items, maxConcurrency, task) {
-  let nextIndex = 0;
-  const worker = async () => {
-    for (;;) {
-      const index = nextIndex++;
-      if (index >= items.length) return;
-      await task(items[index], index);
+function createBoundedQueue(maxConcurrency) {
+  const pending = [];
+  let active = 0;
+  const promises = [];
+  const pump = () => {
+    while (active < maxConcurrency && pending.length > 0) {
+      const { task, resolve } = pending.shift();
+      active++;
+      Promise.resolve()
+        .then(task)
+        .catch(() => {})
+        .finally(() => {
+          active--;
+          resolve();
+          pump();
+        });
     }
   };
-  await Promise.allSettled(Array.from({ length: Math.min(maxConcurrency, items.length) }, () => worker()));
+  return {
+    enqueue(task) {
+      const done = new Promise((resolve) => {
+        pending.push({ task, resolve });
+      });
+      promises.push(done);
+      pump();
+      return done;
+    },
+    async drain() {
+      while (promises.length > 0) {
+        const batch = promises.splice(0, promises.length);
+        await Promise.all(batch);
+      }
+    },
+  };
 }
 
 export function emptyQuietDiscovery() {
-  return { searchCalls: 0, commentCalls: 0 };
+  return { searchCalls: 0, commentBatchCalls: 0, commentCalls: 0 };
 }
 
 export function emptyQuietHistory() {
@@ -147,9 +175,10 @@ function emptyScan() {
   };
 }
 
-// Reads open-issue candidates and their comments with at most four concurrent requests, pre-checks
-// reopen absence in bounded GraphQL batches, and falls back to ordered REST timelines for reopened
-// or unconfirmed issues. Progress stays complete on failure so callers can report partial coverage.
+// Reads open-issue candidates, their comments, and reopen absence in bounded combined GraphQL
+// batches with at most four concurrent requests, falling back to paginated REST /comments for
+// unconfirmed or >100-comment issues and ordered REST /timeline for reopened or unconfirmed issues.
+// Progress stays complete on failure so callers can report partial coverage.
 export async function scanQuietClaimCandidates(flags, deps, {
   loadSettingsForRepo,
   defaultSettings,
@@ -216,11 +245,23 @@ export async function scanQuietClaimCandidates(flags, deps, {
     }
 
     const commentReads = new Array(progress.candidates.length);
+    const requestQueue = createBoundedQueue(4);
+    const pendingTriggers = [];
+    const immediateResolves = [];
+
     const countCommentCall = () => {
       progress.discovery.commentCalls++;
       progress.callsUsed++;
     };
-    await runBoundedPool(progress.candidates, 4, async (issue, index) => {
+    const recordHistoryCall = (kind = 'timeline') => {
+      if (kind === 'witness') progress.history.witnessCalls++;
+      else progress.history.timelineCalls++;
+      progress.history.callsUsed++;
+      progress.callsUsed++;
+    };
+
+    const readCandidateComments = (index) => requestQueue.enqueue(async () => {
+      const issue = progress.candidates[index];
       try {
         const read = await readQuietCandidateComments(issue, progress.repo, deps, countCommentCall);
         commentReads[index] = read;
@@ -232,50 +273,7 @@ export async function scanQuietClaimCandidates(flags, deps, {
       }
     });
 
-    const resolvableIndices = [];
-    const batchNumbers = [];
-    for (let index = 0; index < progress.candidates.length; index++) {
-      const read = commentReads[index];
-      if (!read?.ok) continue;
-      resolvableIndices.push(index);
-      const issue = progress.candidates[index];
-      const quick = currentClaimComments(issue, read.comments);
-      if (!quick.ok && quick.reason === 'timeline-required') {
-        progress.history.needed++;
-        if (canonicalTimelineUrl(issue, progress.repo)) batchNumbers.push(issue.number);
-      }
-    }
-
-    const batchConfirmedNoReopen = new Set();
-    if (batchNumbers.length > 0) {
-      const batches = [];
-      for (let start = 0; start < batchNumbers.length; start += REOPEN_CHECK_BATCH_SIZE) {
-        batches.push(batchNumbers.slice(start, start + REOPEN_CHECK_BATCH_SIZE));
-      }
-      await runBoundedPool(batches, 4, async (numbers) => {
-        progress.history.batchCalls++;
-        progress.history.callsUsed++;
-        progress.callsUsed++;
-        let result;
-        try {
-          result = await deps.ghAsync(reopenBatchCheckArgs(progress.repo, numbers));
-        } catch {
-          result = null;
-        }
-        for (const number of parseNoReopenBatch(progress.repo, numbers, result)) {
-          batchConfirmedNoReopen.add(number);
-        }
-      });
-      progress.history.batchConfirmedNoReopen = batchConfirmedNoReopen.size;
-    }
-
-    const recordHistoryCall = (kind = 'timeline') => {
-      if (kind === 'witness') progress.history.witnessCalls++;
-      else progress.history.timelineCalls++;
-      progress.history.callsUsed++;
-      progress.callsUsed++;
-    };
-    await runBoundedPool(resolvableIndices, 4, async (index) => {
+    const runResolve = async (index, noReopenConfirmed) => {
       const issue = progress.candidates[index];
       const read = commentReads[index];
       try {
@@ -285,7 +283,7 @@ export async function scanQuietClaimCandidates(flags, deps, {
           progress.repo,
           recordHistoryCall,
           resolveActiveClaim,
-          batchConfirmedNoReopen.has(issue.number),
+          noReopenConfirmed,
         );
         progress.outcomes[index] = outcome;
         if (outcome.ok || outcome.examined) progress.examined++;
@@ -293,7 +291,103 @@ export async function scanQuietClaimCandidates(flags, deps, {
         progress.outcomes[index] = { ok: false, code: 'invalid-comment-response', examined: true };
         progress.examined++;
       }
-    });
+    };
+
+    const scheduleResolve = (index, noReopenConfirmed) => {
+      const read = commentReads[index];
+      if (!read?.ok) return;
+      const issue = progress.candidates[index];
+      const quick = currentClaimComments(issue, read.comments);
+      const needsTimeline = !quick.ok && quick.reason === 'timeline-required';
+      if (needsTimeline) {
+        progress.history.needed++;
+        if (noReopenConfirmed) progress.history.batchConfirmedNoReopen++;
+      }
+      if (!needsTimeline || noReopenConfirmed) {
+        immediateResolves.push(runResolve(index, noReopenConfirmed));
+      } else {
+        requestQueue.enqueue(() => runResolve(index, false));
+      }
+    };
+
+    const combinedBatchable = [];
+    const overLimitBatchable = [];
+
+    for (let index = 0; index < progress.candidates.length; index++) {
+      const issue = progress.candidates[index];
+      if (!canonicalTimelineUrl(issue, progress.repo)) {
+        pendingTriggers.push(readCandidateComments(index).then(() => scheduleResolve(index, false)));
+      } else if (Number.isSafeInteger(issue.comments) && issue.comments > CLAIMS_BATCH_COMMENTS_LIMIT) {
+        overLimitBatchable.push({ issue, index });
+      } else {
+        combinedBatchable.push({ issue, index });
+      }
+    }
+
+    // Schedule longest-comment issues first so large paginated fallbacks never trail at the end.
+    overLimitBatchable.sort((a, b) => (b.issue.comments - a.issue.comments) || (a.index - b.index));
+
+    if (combinedBatchable.length > 0) {
+      for (let start = 0; start < combinedBatchable.length; start += CLAIMS_BATCH_SIZE) {
+        const batch = combinedBatchable.slice(start, start + CLAIMS_BATCH_SIZE);
+        requestQueue.enqueue(async () => {
+          progress.discovery.commentBatchCalls++;
+          progress.history.batchCalls++;
+          progress.callsUsed++;
+          const numbers = batch.map(({ issue }) => issue.number);
+          let result;
+          try {
+            result = await deps.ghAsync(claimsBatchReadArgs(progress.repo, numbers));
+          } catch {
+            result = null;
+          }
+          const parsedBatch = parseClaimsBatch(progress.repo, numbers, result);
+          for (const { issue, index } of batch) {
+            const entry = parsedBatch.get(issue.number);
+            if (entry && Array.isArray(entry.comments)) {
+              commentReads[index] = { ok: true, comments: entry.comments };
+              scheduleResolve(index, entry.noReopenConfirmed);
+            } else {
+              const noReopen = Boolean(entry?.noReopenConfirmed);
+              pendingTriggers.push(readCandidateComments(index).then(() => scheduleResolve(index, noReopen)));
+            }
+          }
+        });
+      }
+    }
+
+    if (overLimitBatchable.length > 0) {
+      const overLimitNoReopen = new Set();
+      for (let start = 0; start < overLimitBatchable.length; start += REOPEN_CHECK_BATCH_SIZE) {
+        const batch = overLimitBatchable.slice(start, start + REOPEN_CHECK_BATCH_SIZE);
+        const numbers = batch.map(({ issue }) => issue.number);
+        const reopenPromise = requestQueue.enqueue(async () => {
+          progress.history.batchCalls++;
+          progress.history.callsUsed++;
+          progress.callsUsed++;
+          let result;
+          try {
+            result = await deps.ghAsync(reopenBatchCheckArgs(progress.repo, numbers));
+          } catch {
+            result = null;
+          }
+          for (const number of parseNoReopenBatch(progress.repo, numbers, result)) {
+            overLimitNoReopen.add(number);
+          }
+        });
+        for (const { issue, index } of batch) {
+          const commentPromise = readCandidateComments(index);
+          pendingTriggers.push(
+            Promise.all([commentPromise, reopenPromise]).then(() => scheduleResolve(index, overLimitNoReopen.has(issue.number))),
+          );
+        }
+      }
+    }
+
+    await requestQueue.drain();
+    await Promise.all(pendingTriggers);
+    await requestQueue.drain();
+    await Promise.all(immediateResolves);
     return progress;
   } catch (error) {
     // Keep partial candidate outcomes available to the command's incomplete-coverage report.
