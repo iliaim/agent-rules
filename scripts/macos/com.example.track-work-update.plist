@@ -5,10 +5,10 @@
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key>
-		<string>/usr/bin:/bin:/opt/homebrew/bin</string>
+		<string>/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin</string>
 	</dict>
 	<key>Label</key>
-	<string>com.user.track-work-update</string>
+	<string>com.example.track-work-update</string>
 	<key>ProgramArguments</key>
 	<array>
 		<string>/bin/bash</string>

@@ -1,6 +1,7 @@
 ---
 name: ask-smart-questions
 description: Frames requests only when the next response must ask the user to provide a fact, choose, authorize, or perform a user-only action. Reports, explanations, and advice with no user request are outside its scope.
+license: MIT
 ---
 
 # Ask Smart Questions

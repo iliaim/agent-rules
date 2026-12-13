@@ -1,0 +1,43 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "core-workflow",
+  "version": "1.0.0",
+  "description": "Core coding-agent workflow skills for GitHub issue and PR tracking (track-work) and concise, necessity-checked user requests (ask-smart-questions).",
+  "author": {
+    "name": "Ilia Imerlishvili",
+    "url": "https://github.com/iliaim"
+  },
+  "homepage": "https://github.com/iliaim/agent-rules",
+  "repository": "https://github.com/iliaim/agent-rules",
+  "license": "MIT",
+  "keywords": [
+    "agents",
+    "workflow",
+    "github",
+    "issues",
+    "track-work",
+    "ask-smart-questions"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Core Workflow",
+        "shortDescription": "GitHub issue/PR tracking and concise, necessity-checked user requests.",
+        "longDescription": "Portable coding-agent skills for recording issue/PR ownership, claims, triage, handoffs, evidence, and closure (track-work), and framing concise, evidence-grounded user questions, decisions, and action requests (ask-smart-questions).",
+        "developerName": "Ilia Imerlishvili",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Interactive",
+          "Read",
+          "Write"
+        ],
+        "defaultPrompt": [
+          "Preview or claim ready GitHub issues using track-work",
+          "Record acceptance evidence and close a completed issue using track-work",
+          "Draft a concise owner decision request using ask-smart-questions"
+        ],
+        "websiteURL": "https://github.com/iliaim/agent-rules"
+      }
+    }
+  }
+}

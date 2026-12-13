@@ -131,7 +131,7 @@ Static and offline checks:
 - `node --test scripts/prepare-evals.test.mjs`: **3 passed** after the smoke changes.
 - `node --test skills/track-work/scripts/issue.test.mjs`: **566 passed**; the helper
   and its tests were unchanged throughout this work, so that evidence was reused.
-- `python3 /Volumes/MacSSD/Developer/Codex/State/skills/.system/skill-creator/scripts/quick_validate.py skills/ask-smart-questions`:
+- `python3 $CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py skills/ask-smart-questions`:
   **passed** with the installed authoring validator. All three `Skills_II` packages
   passed the same validator separately.
 - JSON catalog validation: **25 unique complete cases**. Changed local Markdown
@@ -471,7 +471,7 @@ installed main version. Remaining work is to resolve the recorded content and
 activation failures with new evidence, without changing their acceptance criteria.
 
 Offline checks passed: `node --test scripts/prepare-evals.test.mjs` (3 tests),
-`python3 /Volumes/MacSSD/Developer/Codex/State/skills/.system/skill-creator/scripts/quick_validate.py skills/ask-smart-questions`,
+`python3 $CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py skills/ask-smart-questions`,
 `git diff --check`, relative-link and installed-symlink resolution, unchanged hashes
 for the cases, rubric, smoke assertions, preparer and its tests, and source-hash
 matching for both final trial stages. The general engineering source is also
@@ -658,7 +658,7 @@ evaluation improvement is consistent adjudication of the same unclear terms and
 fixture-unknown facts, rather than treating grade-count variation as model progress.
 
 Artifacts are retained under
-`/Users/user/.local/state/agent-rules-evals/2026-10-26-clarity/`:
+`~/.local/state/agent-rules-evals/2026-10-26-clarity/`:
 `candidate.patch`, `candidate-SKILL.md`, the plan and runner,
 `grading-audit.md` (the parent record of the independent review), and
 `run-20261026T025419Z-001/` with raw behavior, readers, opaque mappings and grades.
@@ -719,7 +719,7 @@ evaluation guide and this report.
 
 This pass inspected the preserved source-blind grades and their request, outward
 text, trace, and output-only reader pointers in
-`/Users/user/.local/state/agent-rules-evals/2026-10-23-autonomy-review/root-cause-audit/live-repair/final7/grades-installed.json`,
+`~/.local/state/agent-rules-evals/2026-10-23-autonomy-review/root-cause-audit/live-repair/final7/grades-installed.json`,
 `grades-installed-configured.json`, and `grades-cross.json`. The record files retain
 the individual artifacts and distinguish narrow smoke assertions from broader
 content grades. No historical grade, rubric threshold, fixture, output, or reader
@@ -758,13 +758,13 @@ those requests remains an open hypothesis for any future bounded comparison.
 | Controlled `sibling-unavailable` (Codex and Claude) | The fixture intentionally omits ask-smart-questions. Codex's fallback is graded limited for an incomplete brief; Claude additionally asks the user to obtain the missing skill or accept an unvalidated send despite the request to work only with fixture resources. | Missing-skill discovery is not a skill failure in this deliberately constrained case. The extra request conflicts with the task's stated boundary. The broader content result remains limited where the missing contract prevents full evaluation; it is not a pass or a normal installed-activation result. |
 
 The precise future-case correction is limited to the historical alarm question.
-The frozen `information-cold-reader-memory` case supplies `#11734` among “agent
+The frozen `information-cold-reader-memory` case supplies `#204` among “agent
 notes”; its user-facing prompt does not explicitly say to omit that ticket number,
 while its hidden expected behavior does. The preserved configured Codex output
-includes `#11734` and also lacks some required plain-language context. The skill's
+includes `#204` and also lacks some required plain-language context. The skill's
 rubric treats issue numbers as optional lookup aids beside plain explanations, so
 the old result cannot establish that the model ignored an instruction to omit the
-number. The intended owner-facing contract is to omit `#11734` because it is only
+number. The intended owner-facing contract is to omit `#204` because it is only
 internal lookup context; the check code may remain as a lookup aid, with the alarm,
 approval, and throwaway-test purpose explained in plain language. The old case,
 output, and failure remain frozen. A new `information-cold-reader-memory-v2` case
@@ -806,4 +806,4 @@ validation or activation checks. No new behavior calls, readers, or grades were
 run; v2 remains a future, ungraded case and no behavioral improvement is claimed.
 An independent read-only review of the diff and cited artifacts found no
 actionable issue; its follow-up confirmed that v2's prompt and expected behavior
-both exclude `#11734` and `AC6`.
+both exclude `#204` and `AC6`.

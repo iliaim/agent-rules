@@ -28,7 +28,7 @@ function claimIdentityFromBody(body) {
   // that no `--as` value can reproduce.
   const match = (body || '').match(/^Log · claimed: ([^\r\n]+)/);
   if (!match) return null;
-  // Claims written by helper versions before fightcardai#17685 may carry this takeover suffix.
+  // Claims written by helper versions before age-based takeovers were removed may carry this takeover suffix.
   return match[1].replace(/ \(took over a claim quiet since [^)]+\)$/, '');
 }
 

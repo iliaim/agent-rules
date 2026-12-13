@@ -44,7 +44,7 @@ test('close --done: refuses closure when an AC lacks verified evidence', async (
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
 });
 
-test('close --done --dry-run refuses an issue with unticked task-list items outside its acceptance criteria and names them (fightcardai#17483)', async () => {
+test('close --done --dry-run refuses an issue with unticked task-list items outside its acceptance criteria and names them', async () => {
   const body = '## Objective\nMigrate the runner.\n\n## Build order\n- [x] step one landed\n- [ ] recap task type\n- [ ] event-update task type\n1. [ ] owner live step\n- [ ] evidence migration\n';
   const { deps, stdout } = closeDeps({ issueBody: body, issueTitle: 'Epic: agent runner', comments: [] });
   assert.equal(await run(['close', '7', '--done', 'All 1 child issues closed: #40', '--dry-run', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
@@ -902,17 +902,17 @@ test('close --done: Verify issues require a terminal result and evidence pointer
 
 test('close --done: Verify closure accepts zero planner candidates with positive source proof', async () => {
   const reopenAt = '2026-10-16T19:06:20Z';
-  const currentEvidenceUrl = `https://github.com/${REPO}/issues/7#issuecomment-6222785158`;
-  const oldEvidenceUrl = `https://github.com/${REPO}/issues/7#issuecomment-6221661107`;
+  const currentEvidenceUrl = `https://github.com/${REPO}/issues/7#issuecomment-1002`;
+  const oldEvidenceUrl = `https://github.com/${REPO}/issues/7#issuecomment-1001`;
   const currentEvidence = {
-    body: 'Log · verified: AC1 ✔ Current UFC event card and Oct. 12 Fight By Fight Preview agree on Cerminara vs Stiller; the preview says Stiller replaces Horth. Fresh reconciliation matched 13/13 official and local bouts, replacement planning matched all 13 pairings, and the public fight page rendered the title with HTTP 200. https://www.ufc.com/event/ufc-fight-night-october-17-2026 https://www.ufc.com/news/fight-by-fight-preview-ufc-edmonton-buckley-malott https://fightcardiq.com/fights/cerminara-vs-stiller/',
+    body: 'Log · verified: AC1 ✔ Current league event schedule and Oct. 12 Event Preview agree on Alpha vs Beta; the preview says Beta replaces Gamma. Fresh reconciliation matched 13/13 official and local entries, replacement planning matched all 13 pairings, and the public event page rendered the title with HTTP 200. https://schedule.example.test/event/october-17-2026 https://schedule.example.test/news/preview-october-12 https://events.example.test/matches/alpha-vs-beta/',
     created_at: '2026-10-16T19:08:46Z',
     html_url: currentEvidenceUrl,
   };
-  const issueBody = `## What to confirm\nDetermine the authorized UFC Oct. 17 pairing for Katlyn Cerminara.\n\n## How to check\nCompare the UFC event page and official Oct. 12 Fight By Fight Preview, then run the official-card reconciliation and replacement planner.\n`;
-  const done = 'pass: Current UFC event page and Oct. 12 Fight By Fight Preview agree on Cerminara vs Stiller, and the preview says Stiller replaces Horth. Fresh reconciliation matched 13/13 official and local bouts; replacement planning matched 13/13 with zero unmatched pairs and zero candidates; the public Cerminara–Stiller route rendered the title with HTTP 200. https://www.ufc.com/event/ufc-fight-night-october-17-2026 https://www.ufc.com/news/fight-by-fight-preview-ufc-edmonton-buckley-malott https://fightcardiq.com/fights/cerminara-vs-stiller/';
+  const issueBody = `## What to confirm\nDetermine the authorized Oct. 17 pairing for Alpha.\n\n## How to check\nCompare the league event page and official Oct. 12 Event Preview, then run the schedule reconciliation and replacement planner.\n`;
+  const done = 'pass: Current league event page and Oct. 12 Event Preview agree on Alpha vs Beta, and the preview says Beta replaces Gamma. Fresh reconciliation matched 13/13 official and local entries; replacement planning matched 13/13 with zero unmatched pairs and zero candidates; the public Alpha–Beta route rendered the title with HTTP 200. https://schedule.example.test/event/october-17-2026 https://schedule.example.test/news/preview-october-12 https://events.example.test/matches/alpha-vs-beta/';
   const { deps, stdout } = closeDeps({
-    issueTitle: 'Verify: Reconcile conflicting UFC sources for the Oct 17 Cerminara bout',
+    issueTitle: 'Verify: Reconcile conflicting schedule sources for the Oct 17 Alpha match',
     issueBody,
     comments: [
       { body: 'Log · verified: AC1 ✔ earlier evidence https://example.com/old', created_at: '2026-10-16T18:07:24Z', html_url: oldEvidenceUrl },
@@ -928,16 +928,16 @@ test('close --done: Verify closure accepts zero planner candidates with positive
   assert.match(closureBody, /^Done: pass: .*zero unmatched pairs and zero candidates/m);
   assert.equal(closureBody.match(/\b13\/13\b/g)?.length, 2);
   assert.match(closureBody, new RegExp(`Evidence: ${currentEvidenceUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
-  assert.doesNotMatch(closureBody, /issuecomment-6221661107/);
+  assert.doesNotMatch(closureBody, /issuecomment-1001/);
   assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'close')).length, 1);
 
   const negative = closeDeps({
-    issueTitle: 'Verify: Reconcile conflicting UFC sources for the Oct 17 Cerminara bout',
+    issueTitle: 'Verify: Reconcile conflicting schedule sources for the Oct 17 Alpha match',
     issueBody,
     comments: [currentEvidence],
     events: [{ event: 'reopened', created_at: reopenAt }],
   });
-  const noObservedMatches = done.replace('matched 13/13 official and local bouts', 'zero official and local bouts matched');
+  const noObservedMatches = done.replace('matched 13/13 official and local entries', 'zero official and local entries matched');
   assert.equal(await run(['close', '7', '--done', noObservedMatches, '--repo', REPO], negative.deps), EXIT_CODES.INCOMPLETE, negative.stdout.text());
   assert.match(negative.stdout.text(), /Verify closure pass result is not positive/);
   assert.equal(negative.deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment') || isCmd(args, 'issue', 'close')).length, 0);
@@ -1499,7 +1499,7 @@ test('answer: records the owner words, fills Answer, drops needs:owner and close
 });
 
 test('answer: scoped unrelated PR stays in Answer and saved-pointer recovery closes without reposting', async () => {
-  const readAs = 'The authorization covers the scoped deliverable in merged PR #12217 (https://github.com/other/project/pull/12217).';
+  const readAs = 'The authorization covers the scoped deliverable in merged PR #42 (https://github.com/other/project/pull/42).';
   const { deps } = answerDeps({ closeResults: [{ status: 1, stdout: '', stderr: 'simulated close failure' }] });
   const first = await run(['answer', '7', '--said', 'Proceed with the scoped work.', '--read-as', readAs, '--repo', REPO], deps);
   assert.equal(first, EXIT_CODES.MUTATION_RECONCILE_REQUIRED);
@@ -1580,10 +1580,10 @@ test('close --done: an acceptance disposition requires a resolvable Answer point
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
 });
 
-test('close --done: the editorial backlog title reference survives its unrelated title negation', async (t) => {
-  for (const body of ['', 'Refs #11557']) await t.test(body || 'title reference only', async () => {
+test('close --done: the backlog title reference survives its unrelated title negation', async (t) => {
+  for (const body of ['', 'Refs #90']) await t.test(body || 'title reference only', async () => {
     const { deps, stdout } = closeDeps({
-      issueNumber: 11557,
+      issueNumber: 90,
       issueBody: CLOSE_BODY,
       comments: [{ body: `Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1\nAC2 ✔ regression passed https://github.com/${REPO}/pull/12`, created_at: '2026-09-25T12:00:00Z' }],
     });
@@ -1591,14 +1591,14 @@ test('close --done: the editorial backlog title reference survives its unrelated
     deps.gh = (args, opts) => {
       if (isCmd(args, 'api') && args[1] === `repos/${REPO}/pulls/12`) {
         return okPrJson(12, {
-          title: 'Sync editorial-backlog issues from lane-receipt-sweep, not GitHub Actions (Refs #11557)',
+          title: 'Sync backlog issues from scheduled sweep, not GitHub Actions (Refs #90)',
           body,
           merged_at: '2026-09-25T11:00:00Z',
         });
       }
       return baseGh(args, opts);
     };
-    assert.equal(await run(['close', '11557', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+    assert.equal(await run(['close', '90', '--done', 'shipped the fix', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
   });
 });
 
@@ -1621,7 +1621,7 @@ test('close --done: explicit negative PR references still fail even with a posit
 });
 
 test('close --done --success: typed PR number pointers use merged PR validation, not issue lookup', async (t) => {
-  for (const pointer of ['PR #12217', 'pull request #12217']) await t.test(pointer, async () => {
+  for (const pointer of ['PR #42', 'pull request #42']) await t.test(pointer, async () => {
     const { deps, stdout } = closeDeps({
       issueBody: '## Success criteria\nThe odds page loads correctly.\n\n## Acceptance criteria\n- [ ] AC1: fixed\n',
       comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
@@ -1629,18 +1629,18 @@ test('close --done --success: typed PR number pointers use merged PR validation,
     const baseGh = deps.gh;
     let sawPullLookup = false;
     deps.gh = (args, opts) => {
-      if (isCmd(args, 'api') && args[1] === `repos/${REPO}/pulls/12217`) {
+      if (isCmd(args, 'api') && args[1] === `repos/${REPO}/pulls/42`) {
         sawPullLookup = true;
-        return okPrJson(12217, { title: 'Deliver the fix', body: 'Refs #7', merged_at: '2026-09-25T11:00:00Z' });
+        return okPrJson(42, { title: 'Deliver the fix', body: 'Refs #7', merged_at: '2026-09-25T11:00:00Z' });
       }
-      if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/12217`) {
-        return okJson({ number: 12217, state: 'closed', title: 'Issue 12217', body: '', labels: [] });
+      if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/42`) {
+        return okJson({ number: 42, state: 'closed', title: 'Issue 42', body: '', labels: [] });
       }
       return baseGh(args, opts);
     };
     assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', `observed production check passed in ${pointer}`, '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
     assert.equal(sawPullLookup, true);
-    assert.equal(baseGh.calls.some((a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/12217`), false);
+    assert.equal(baseGh.calls.some((a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/42`), false);
   });
 });
 
@@ -1652,16 +1652,16 @@ test('close --done --success: a bare issue reference is retained beside a typed 
   const baseGh = deps.gh;
   let sawIssueLookup = false;
   deps.gh = (args, opts) => {
-    if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/12217`) {
+    if (isCmd(args, 'api') && args[1] === `repos/${REPO}/issues/42`) {
       sawIssueLookup = true;
       return { status: 1, stdout: '', stderr: 'Not Found' };
     }
-    if (isCmd(args, 'api') && args[1] === `repos/${REPO}/pulls/12217`) {
-      return okPrJson(12217, { title: 'Deliver the fix', body: 'Refs #7', merged_at: '2026-09-25T11:00:00Z' });
+    if (isCmd(args, 'api') && args[1] === `repos/${REPO}/pulls/42`) {
+      return okPrJson(42, { title: 'Deliver the fix', body: 'Refs #7', merged_at: '2026-09-25T11:00:00Z' });
     }
     return baseGh(args, opts);
   };
-  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed PR #12217 and issue #12217', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed PR #42 and issue #42', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   assert.equal(sawIssueLookup, true);
   assert.equal(baseGh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
 });
@@ -1674,15 +1674,15 @@ test('close --done --success: unqualified #N remains an issue pointer', async ()
   const baseGh = deps.gh;
   let sawIssueLookup = false;
   deps.gh = (args, opts) => {
-    if (isCmd(args, 'api') && args[1] === 'repos/' + REPO + '/issues/12217') {
+    if (isCmd(args, 'api') && args[1] === 'repos/' + REPO + '/issues/42') {
       sawIssueLookup = true;
-      return okJson({ number: 12217, state: 'closed', title: 'Issue 12217', body: '', labels: [] });
+      return okJson({ number: 42, state: 'closed', title: 'Issue 42', body: '', labels: [] });
     }
     return baseGh(args, opts);
   };
-  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed check passed in #12217', '--repo', REPO], deps), EXIT_CODES.OK);
+  assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed check passed in #42', '--repo', REPO], deps), EXIT_CODES.OK);
   assert.equal(sawIssueLookup, true);
-  assert.equal(baseGh.calls.some((a) => isCmd(a, 'api') && a[1] === 'repos/' + REPO + '/pulls/12217'), false);
+  assert.equal(baseGh.calls.some((a) => isCmd(a, 'api') && a[1] === 'repos/' + REPO + '/pulls/42'), false);
 });
 
 test('close --done --success: typed PR pointers still require merged PRs that reference this issue', async (t) => {
@@ -1692,10 +1692,10 @@ test('close --done --success: typed PR pointers still require merged PRs that re
       comments: [{ body: 'Log · verified: AC1 ✔ scenario passed https://github.com/acme/widgets/issues/1', created_at: '2026-09-25T12:00:00Z' }],
     });
     const baseGh = deps.gh;
-    deps.gh = (args, opts) => isCmd(args, 'api') && args[1] === 'repos/' + REPO + '/pulls/12217'
-      ? okPrJson(12217, { title: 'Deliver the fix', body, merged_at: mergedAt })
+    deps.gh = (args, opts) => isCmd(args, 'api') && args[1] === 'repos/' + REPO + '/pulls/42'
+      ? okPrJson(42, { title: 'Deliver the fix', body, merged_at: mergedAt })
       : baseGh(args, opts);
-    assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed production check passed in PR #12217', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
+    assert.equal(await run(['close', '7', '--done', 'shipped the fix', '--success', 'observed production check passed in PR #42', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
     assert.equal(baseGh.calls.filter((a) => isCmd(a, 'issue', 'comment') || isCmd(a, 'issue', 'close')).length, 0);
   });
 });

@@ -20,7 +20,7 @@ Approach / next action: <one short line; update at meaningful milestones, no app
 - `<path/to/file>` (`<create|modify|delete|migrate|config|docs|read-only>`) — <what changes, or `- None — <reason>`>
 
 ## Success criteria
-<target or explicit decision rule, evidence source, observation window and when it will be checked. Keep later proof as an unchecked criterion with its review trigger; create a `Verify:` child only when it needs its own owner, worker or independently managed check, following deliver-change>
+<target or explicit decision rule, evidence source, observation window and when it will be checked. Keep later proof as an unchecked criterion with its review trigger; create a `Verify:` child only when it needs its own owner, worker or independently managed check, following the repository's delivery workflow>
 
 ## Acceptance criteria
 - [ ] AC1: <one atomic observable claim with material input/scope and a pass rule; use plain prose or Given/When/Then>.

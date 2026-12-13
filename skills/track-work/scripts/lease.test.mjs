@@ -263,7 +263,7 @@ test('claims written before the first-holds line read as before: a later one rep
   ];
   assert.equal(activeClaimStatus(comments.slice(0, 3)).token, 'token-b');
   assert.equal(activeClaimStatus(comments), null);
-  // Takeovers written by helpers from before fightcardai#17685 are unmarked and still count.
+  // Takeovers written by helpers from before age-based takeovers were removed are unmarked and still count.
   const takeover = [
     comments[0],
     { body: 'Log · claimed: worker-c · widgets (took over a claim quiet since 2026-10-09T18:59:25.000Z)\nClaim token: token-c', created_at: '2026-10-15T10:00:00Z', id: 5 },

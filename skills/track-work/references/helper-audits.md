@@ -77,7 +77,7 @@ an ambiguous mutation or closure audit.
   retry or further work.
 - Claims written before that line existed read as they always did: a later one replaces the active claim. Their
   records rely on it. Older helpers wrote releases without a token, which the next claim superseded, and
-  takeovers from before fightcardai#17685 replaced the claim on purpose.
+  takeovers from before age-based takeovers were removed replaced the claim on purpose.
 - **What the check cannot rule out.** GitHub comments have no compare-and-swap, so the check relies on the final
   read listing every earlier comment, ordered by GitHub's `created_at` (comment id within the same second). If
   GitHub serves a list that does not yet show a claim posted just before yours, or stamps a later claim with an

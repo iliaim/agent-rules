@@ -19,10 +19,23 @@ if [[ ! -d "$repository" ]]; then
 fi
 mkdir -p "$releases"
 
+gh_bin=
+for candidate in /opt/homebrew/bin/gh /usr/local/bin/gh /usr/bin/gh; do
+    if [[ -x "$candidate" ]]; then
+        gh_bin=$candidate
+        break
+    fi
+done
+
 # Fetch into a private branch so Git rejects a non-fast-forward upstream change.
-/usr/bin/git -C "$repository" \
-    -c credential.helper= \
-    -c 'credential.https://github.com.helper=!/opt/homebrew/bin/gh auth git-credential' \
+fetch_args=(-C "$repository")
+if [[ -n "$gh_bin" ]]; then
+    fetch_args+=(
+        -c credential.helper=
+        -c "credential.https://github.com.helper=!$gh_bin auth git-credential"
+    )
+fi
+/usr/bin/git "${fetch_args[@]}" \
     fetch --quiet --no-tags --no-recurse-submodules --no-write-fetch-head \
     "$upstream" refs/heads/main:refs/heads/main
 revision=$(/usr/bin/git -C "$repository" rev-parse refs/heads/main)
@@ -76,7 +89,8 @@ if [[ $(/usr/bin/readlink "$link") == "$release" ]]; then
 fi
 
 # Rename in the link's own directory so readers see one complete release at a time.
-link_staging=$(/usr/bin/mktemp -d "${link%/*}/.track-work-update.XXXXXXXX")
+link_dir=$(/usr/bin/dirname "$link")
+link_staging=$(/usr/bin/mktemp -d "$link_dir/.track-work-update.XXXXXXXX")
 /bin/ln -s "$release" "$link_staging/track-work"
 /bin/mv -fh "$link_staging/track-work" "$link"
 printf '%s Track Work updated to %s\n' "$(/bin/date -u '+%Y-%m-%dT%H:%M:%SZ')" "$revision"
