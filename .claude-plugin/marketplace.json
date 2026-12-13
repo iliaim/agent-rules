@@ -9,7 +9,7 @@
   "plugins": [
     {
       "name": "core-workflow",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "source": "./",
       "description": "Core coding-agent workflow skills for GitHub issue and PR tracking (track-work) and concise, necessity-checked user requests (ask-smart-questions).",
       "author": {
@@ -30,7 +30,7 @@
     },
     {
       "name": "skills-ii",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "source": {
         "source": "github",
         "repo": "iliaim/skills_ii"

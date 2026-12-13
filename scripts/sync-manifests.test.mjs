@@ -94,6 +94,20 @@ test('all manifest relative targets exist on disk and skills carry SKILL.md + ro
   assert.ok(existsSync(resolve(REPO_ROOT, universalLocal[0].source.path)));
   assert.equal(universalLocal[0].category, readRepoJson('plugin.json').extensions['com.openai'].interface.category);
 
+  const iconPath = join(REPO_ROOT, '.claude-plugin', 'icon.png');
+  assert.ok(existsSync(iconPath), 'Missing .claude-plugin/icon.png');
+  const iconBytes = readFileSync(iconPath);
+  assert.ok(
+    iconBytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])),
+    '.claude-plugin/icon.png must have a valid PNG signature',
+  );
+  assert.equal(iconBytes.subarray(12, 16).toString('ascii'), 'IHDR');
+  const iconW = iconBytes.readUInt32BE(16);
+  const iconH = iconBytes.readUInt32BE(20);
+  assert.equal(iconW, iconH, `Plugin icon must be square, got ${iconW}x${iconH}`);
+  assert.ok(iconW >= 512 && iconW <= 2048, `Plugin icon size must be 512..2048px, got ${iconW}`);
+  assert.ok(iconBytes.length < 2 * 1024 * 1024, `Plugin icon exceeds 2 MB: ${iconBytes.length}`);
+
   const rootLicense = readFileSync(join(REPO_ROOT, 'LICENSE'));
   const skillDirs = readdirSync(join(REPO_ROOT, 'skills'), { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
