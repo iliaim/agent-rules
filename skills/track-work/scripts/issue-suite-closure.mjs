@@ -44,7 +44,7 @@ test('close --done: refuses closure when an AC lacks verified evidence', async (
   assert.equal(deps.gh.calls.filter((a) => isCmd(a, 'issue', 'close')).length, 0);
 });
 
-test('close --done --dry-run refuses an issue with unticked task-list items outside its acceptance criteria and names them (fightcardai#17483)', async () => {
+test('close --done --dry-run refuses an issue with unticked task-list items outside its acceptance criteria and names them (#17483)', async () => {
   const body = '## Objective\nMigrate the runner.\n\n## Build order\n- [x] step one landed\n- [ ] recap task type\n- [ ] event-update task type\n1. [ ] owner live step\n- [ ] evidence migration\n';
   const { deps, stdout } = closeDeps({ issueBody: body, issueTitle: 'Epic: agent runner', comments: [] });
   assert.equal(await run(['close', '7', '--done', 'All 1 child issues closed: #40', '--dry-run', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
@@ -905,14 +905,14 @@ test('close --done: Verify closure accepts zero planner candidates with positive
   const currentEvidenceUrl = `https://github.com/${REPO}/issues/7#issuecomment-6222785158`;
   const oldEvidenceUrl = `https://github.com/${REPO}/issues/7#issuecomment-6221661107`;
   const currentEvidence = {
-    body: 'Log · verified: AC1 ✔ Current UFC event card and Oct. 12 Fight By Fight Preview agree on Cerminara vs Stiller; the preview says Stiller replaces Horth. Fresh reconciliation matched 13/13 official and local bouts, replacement planning matched all 13 pairings, and the public fight page rendered the title with HTTP 200. https://www.ufc.com/event/ufc-fight-night-october-17-2026 https://www.ufc.com/news/fight-by-fight-preview-ufc-edmonton-buckley-malott https://fightcardiq.com/fights/cerminara-vs-stiller/',
+    body: 'Log · verified: AC1 ✔ Current league event schedule and Oct. 12 Event Preview agree on Alpha vs Beta; the preview says Beta replaces Gamma. Fresh reconciliation matched 13/13 official and local entries, replacement planning matched all 13 pairings, and the public event page rendered the title with HTTP 200. https://schedule.example.test/event/october-17-2026 https://schedule.example.test/news/preview-october-12 https://events.example.test/matches/alpha-vs-beta/',
     created_at: '2026-10-16T19:08:46Z',
     html_url: currentEvidenceUrl,
   };
-  const issueBody = `## What to confirm\nDetermine the authorized UFC Oct. 17 pairing for Katlyn Cerminara.\n\n## How to check\nCompare the UFC event page and official Oct. 12 Fight By Fight Preview, then run the official-card reconciliation and replacement planner.\n`;
-  const done = 'pass: Current UFC event page and Oct. 12 Fight By Fight Preview agree on Cerminara vs Stiller, and the preview says Stiller replaces Horth. Fresh reconciliation matched 13/13 official and local bouts; replacement planning matched 13/13 with zero unmatched pairs and zero candidates; the public Cerminara–Stiller route rendered the title with HTTP 200. https://www.ufc.com/event/ufc-fight-night-october-17-2026 https://www.ufc.com/news/fight-by-fight-preview-ufc-edmonton-buckley-malott https://fightcardiq.com/fights/cerminara-vs-stiller/';
+  const issueBody = `## What to confirm\nDetermine the authorized Oct. 17 pairing for Alpha.\n\n## How to check\nCompare the league event page and official Oct. 12 Event Preview, then run the schedule reconciliation and replacement planner.\n`;
+  const done = 'pass: Current league event page and Oct. 12 Event Preview agree on Alpha vs Beta, and the preview says Beta replaces Gamma. Fresh reconciliation matched 13/13 official and local entries; replacement planning matched 13/13 with zero unmatched pairs and zero candidates; the public Alpha–Beta route rendered the title with HTTP 200. https://schedule.example.test/event/october-17-2026 https://schedule.example.test/news/preview-october-12 https://events.example.test/matches/alpha-vs-beta/';
   const { deps, stdout } = closeDeps({
-    issueTitle: 'Verify: Reconcile conflicting UFC sources for the Oct 17 Cerminara bout',
+    issueTitle: 'Verify: Reconcile conflicting schedule sources for the Oct 17 Alpha match',
     issueBody,
     comments: [
       { body: 'Log · verified: AC1 ✔ earlier evidence https://example.com/old', created_at: '2026-10-16T18:07:24Z', html_url: oldEvidenceUrl },
@@ -932,12 +932,12 @@ test('close --done: Verify closure accepts zero planner candidates with positive
   assert.equal(deps.gh.calls.filter((args) => isCmd(args, 'issue', 'close')).length, 1);
 
   const negative = closeDeps({
-    issueTitle: 'Verify: Reconcile conflicting UFC sources for the Oct 17 Cerminara bout',
+    issueTitle: 'Verify: Reconcile conflicting schedule sources for the Oct 17 Alpha match',
     issueBody,
     comments: [currentEvidence],
     events: [{ event: 'reopened', created_at: reopenAt }],
   });
-  const noObservedMatches = done.replace('matched 13/13 official and local bouts', 'zero official and local bouts matched');
+  const noObservedMatches = done.replace('matched 13/13 official and local entries', 'zero official and local entries matched');
   assert.equal(await run(['close', '7', '--done', noObservedMatches, '--repo', REPO], negative.deps), EXIT_CODES.INCOMPLETE, negative.stdout.text());
   assert.match(negative.stdout.text(), /Verify closure pass result is not positive/);
   assert.equal(negative.deps.gh.calls.filter((args) => isCmd(args, 'issue', 'comment') || isCmd(args, 'issue', 'close')).length, 0);

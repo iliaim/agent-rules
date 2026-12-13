@@ -194,7 +194,7 @@ test('sweep reads its two open search populations without a CLI backlog recount'
   assert.equal(openSearches, 2); // quiet claims and the open queue; no recursive close backlog recount
 });
 
-test('sweep does not list a parent with unticked task-list items in its body as finished, and reports it with the open count (fightcardai#17483)', async () => {
+test('sweep does not list a parent with unticked task-list items in its body as finished, and reports it with the open count (#17483)', async () => {
   const proven = '## Acceptance criteria\n- [ ] AC1: shipped\n';
   const withOpenWork = proven + '\n## Build order\n- [x] step one\n- [ ] step two\n- [ ] step three\n';
   const verified = (number, id) => [{ id, body: 'Log · verified: AC1 ✔ scenario passed at https://example.com/proof', created_at: '2026-09-25T12:00:00Z', html_url: `https://github.com/${REPO}/issues/${number}#issuecomment-${id}`, issue_url: `https://api.github.com/repos/${REPO}/issues/${number}`, url: `https://api.github.com/repos/${REPO}/issues/comments/${id}` }];

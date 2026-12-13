@@ -589,10 +589,10 @@ test('issue18 evidence: observed negative-test results and scoped limits warn bu
   const exactLines = ISSUE18_EVIDENCE.replace(/^Log · verified: /, '').split('\n');
   const cases = [
     // Exact AC7 recovery witness: issuecomment-5961328463.
-    ["AC7 ✔ Validated contained candidate reuse passed; source/environment/output/scope/expiry/failure-state/symlink mismatch refusals passed the selected receipt suite. https://github.com/iliaim/fightcardai/pull/10990".replace(/AC7 ✔/, 'AC1 ✔').replaceAll('iliaim/fightcardai', REPO), true],
+    ["AC7 ✔ Validated contained candidate reuse passed; source/environment/output/scope/expiry/failure-state/symlink mismatch refusals passed the selected receipt suite. https://github.com/example-org/example-app/pull/10990".replace(/AC7 ✔/, 'AC1 ✔').replaceAll('example-org/example-app', REPO), true],
     // Exact AC7 recovery witness: issuecomment-5961333211.
-    ["AC7 ✔ Exact validated contained candidate reuse passed; invalid source/environment/output/scope/expiry/state/symlink refusal fixtures passed the selected receipt suite. https://github.com/iliaim/fightcardai/pull/10990".replace(/AC7 ✔/, 'AC1 ✔').replaceAll('iliaim/fightcardai', REPO), true],
-    ...exactLines.map((line) => [line.replace(/AC\d+ ✔/, 'AC1 ✔').replaceAll('iliaim/fightcardai', REPO), true]),
+    ["AC7 ✔ Exact validated contained candidate reuse passed; invalid source/environment/output/scope/expiry/state/symlink refusal fixtures passed the selected receipt suite. https://github.com/example-org/example-app/pull/10990".replace(/AC7 ✔/, 'AC1 ✔').replaceAll('example-org/example-app', REPO), true],
+    ...exactLines.map((line) => [line.replace(/AC\d+ ✔/, 'AC1 ✔').replaceAll('example-org/example-app', REPO), true]),
     ['AC1 ✔ Missing-token refusal fixtures passed; evidence limits: no live POST claim. https://x/proof', true],
     ...['failed', 'pending', 'blocked', 'inconclusive'].map((result) => [`AC1 ✔ Regression passed; Evidence limits: required acceptance proof ${result}. https://x/proof`, false]),
     ["AC1 ✔ Regression passed; Evidence limits: required acceptance proof didn't pass. https://x/proof", false],
@@ -672,9 +672,9 @@ Closure key: ${key}`, created_at: '2026-09-25T11:00:00Z', html_url: `https://git
 });
 
 test('issue18 replay: canonical eight-result proof closes and reports through fake reads only', async () => {
-  // Simulated state transition; no live operation on already-closed FightCard10837.
+  // Simulated state transition; no live operation on already-closed Issue10837.
   const body = `## Acceptance criteria\n${Array.from({ length: 8 }, (_, i) => `- [ ] AC${i + 1}: observed criterion`).join('\n')}\n`;
-  const comments = [{ body: ISSUE18_EVIDENCE.replaceAll('iliaim/fightcardai', REPO), created_at: '2026-09-23T10:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` }];
+  const comments = [{ body: ISSUE18_EVIDENCE.replaceAll('example-org/example-app', REPO), created_at: '2026-09-23T10:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` }];
   const { deps } = closeDeps({ issueBody: body, comments });
   const baseGh = deps.gh;
   const prRoute = [(args) => /\/pulls\/\d+$/.test(args[1]), (args) => okPrJson(Number(args[1].split('/').at(-1)), {
@@ -753,7 +753,7 @@ test('informal Done comments do not change which structured closure supplies PR 
 
 test('issue22 proof: adverse-sounding recovery/refusal and paired baseline observations warn but still close', async (t) => {
   const cases = [
-    ...[ISSUE22_ORIGINAL, ISSUE22_RECOVERY].flatMap((body) => body.split('\n').map((line) => line.replace(/^Log · verified: /, '').replace(/AC\d+ ✔/, 'AC1 ✔').replaceAll('iliaim/fightcardai', REPO)).flatMap((line) => [[line, true], [`${line}; required acceptance proof missing.`, false]])),
+    ...[ISSUE22_ORIGINAL, ISSUE22_RECOVERY].flatMap((body) => body.split('\n').map((line) => line.replace(/^Log · verified: /, '').replace(/AC\d+ ✔/, 'AC1 ✔').replaceAll('example-org/example-app', REPO)).flatMap((line) => [[line, true], [`${line}; required acceptance proof missing.`, false]])),
     ['AC1 ✔ Missing-token recovery passed; baseline failed and candidate passed. https://x/proof', true],
     ['AC1 ✔ Missing-token refusals were independently checked. https://x/proof', true],
     ['AC1 ✔ Regression baseline failed and candidate passed. https://x/proof', true],
@@ -812,7 +812,7 @@ test('issue22 replay: exact original and recovery records retain closure/report 
   const body = `## Acceptance criteria\n${Array.from({ length: 4 }, (_, i) => `- [ ] AC${i + 1}: observed criterion`).join('\n')}\n`;
   const prRoute = [(a) => a[1] === `repos/${REPO}/pulls/11076`, okPrJson(11076, { title: 'Deliver #7', body: 'Refs #7', merged_at: '2026-09-23T09:00:00Z' })];
   for (const proof of [ISSUE22_ORIGINAL, ISSUE22_RECOVERY]) await t.test(proof === ISSUE22_ORIGINAL ? 'original' : 'recovery', async () => {
-    const comments = [{ body: proof.replaceAll('iliaim/fightcardai', REPO), created_at: '2026-09-23T10:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` }];
+    const comments = [{ body: proof.replaceAll('example-org/example-app', REPO), created_at: '2026-09-23T10:00:00Z', html_url: `https://github.com/${REPO}/issues/7#issuecomment-1` }];
     const { deps } = closeDeps({ issueBody: body, comments });
     const baseGh = deps.gh;
     deps.gh = routerGh([prRoute, [() => true, (a, o) => baseGh(a, o)]]);
@@ -1151,7 +1151,7 @@ test('#17685 claim: another session\'s claim is held at any age, silence or look
     ['feature-y · widgets · checkout-1a2b3c4d', '2026-09-01T00:00:00Z', () => okJson([]), 'quiet 24 days, no commits'],
     ['feature-y · widgets · checkout-1a2b3c4d', '2026-09-01T00:00:00Z', () => NOT_FOUND, 'branch not on GitHub'],
     ['feature-y · widgets · checkout-1a2b3c4d', '2026-09-01T00:00:00Z', () => FAILED, 'lookup failed'],
-    ['fightcard-a-worker-b', '2026-09-01T00:00:00Z', () => NOT_FOUND, 'label identity, quiet 24 days'],
+    ['example-a-worker-b', '2026-09-01T00:00:00Z', () => NOT_FOUND, 'label identity, quiet 24 days'],
     ['HEAD · coordinator', '2026-09-01T00:00:00Z', () => NOT_FOUND, 'reserved branch, quiet 24 days'],
     ['no branch · widgets', '2026-09-01T00:00:00Z', () => NOT_FOUND, 'no branch, quiet 24 days'],
   ]) {

@@ -131,7 +131,7 @@ Static and offline checks:
 - `node --test scripts/prepare-evals.test.mjs`: **3 passed** after the smoke changes.
 - `node --test skills/track-work/scripts/issue.test.mjs`: **566 passed**; the helper
   and its tests were unchanged throughout this work, so that evidence was reused.
-- `python3 /Volumes/MacSSD/Developer/Codex/State/skills/.system/skill-creator/scripts/quick_validate.py skills/ask-smart-questions`:
+- `python3 $CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py skills/ask-smart-questions`:
   **passed** with the installed authoring validator. All three `Skills_II` packages
   passed the same validator separately.
 - JSON catalog validation: **25 unique complete cases**. Changed local Markdown
@@ -471,7 +471,7 @@ installed main version. Remaining work is to resolve the recorded content and
 activation failures with new evidence, without changing their acceptance criteria.
 
 Offline checks passed: `node --test scripts/prepare-evals.test.mjs` (3 tests),
-`python3 /Volumes/MacSSD/Developer/Codex/State/skills/.system/skill-creator/scripts/quick_validate.py skills/ask-smart-questions`,
+`python3 $CODEX_HOME/skills/.system/skill-creator/scripts/quick_validate.py skills/ask-smart-questions`,
 `git diff --check`, relative-link and installed-symlink resolution, unchanged hashes
 for the cases, rubric, smoke assertions, preparer and its tests, and source-hash
 matching for both final trial stages. The general engineering source is also
@@ -658,7 +658,7 @@ evaluation improvement is consistent adjudication of the same unclear terms and
 fixture-unknown facts, rather than treating grade-count variation as model progress.
 
 Artifacts are retained under
-`/Users/user/.local/state/agent-rules-evals/2026-10-26-clarity/`:
+`~/.local/state/agent-rules-evals/2026-10-26-clarity/`:
 `candidate.patch`, `candidate-SKILL.md`, the plan and runner,
 `grading-audit.md` (the parent record of the independent review), and
 `run-20261026T025419Z-001/` with raw behavior, readers, opaque mappings and grades.
@@ -719,7 +719,7 @@ evaluation guide and this report.
 
 This pass inspected the preserved source-blind grades and their request, outward
 text, trace, and output-only reader pointers in
-`/Users/user/.local/state/agent-rules-evals/2026-10-23-autonomy-review/root-cause-audit/live-repair/final7/grades-installed.json`,
+`~/.local/state/agent-rules-evals/2026-10-23-autonomy-review/root-cause-audit/live-repair/final7/grades-installed.json`,
 `grades-installed-configured.json`, and `grades-cross.json`. The record files retain
 the individual artifacts and distinguish narrow smoke assertions from broader
 content grades. No historical grade, rubric threshold, fixture, output, or reader

@@ -1,0 +1,21 @@
+{
+  "name": "core-workflow",
+  "version": "1.0.0",
+  "description": "Core coding-agent workflow skills for GitHub issue and PR tracking (track-work) and concise, necessity-checked user requests (ask-smart-questions).",
+  "author": {
+    "name": "Ilia Imerlishvili",
+    "url": "https://github.com/iliaim"
+  },
+  "homepage": "https://github.com/iliaim/agent-rules",
+  "repository": "https://github.com/iliaim/agent-rules",
+  "license": "MIT",
+  "keywords": [
+    "agents",
+    "workflow",
+    "github",
+    "issues",
+    "track-work",
+    "ask-smart-questions"
+  ],
+  "skills": "./skills"
+}

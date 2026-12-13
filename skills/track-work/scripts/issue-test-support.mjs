@@ -16,7 +16,7 @@ import { uncheckedTaskItems } from './issue-content.mjs';
 
 const REPO = 'acme/widgets';
 
-const ORG_REPO = 'fightcard-org/widgets';
+const ORG_REPO = 'example-org/widgets';
 
 const MSG_SHAPE = /^issue\.mjs: .+\. .+\. Fix: .+\.$/m;
 

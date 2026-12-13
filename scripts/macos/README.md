@@ -8,12 +8,12 @@ in the [repository README](../../README.md), then install these files from the r
 
 ```sh
 track_work_dir="$HOME/Library/Application Support/Track Work"
-track_work_plist="$HOME/Library/LaunchAgents/com.user.track-work-update.plist"
-track_work_label="gui/$(id -u)/com.user.track-work-update"
+track_work_plist="$HOME/Library/LaunchAgents/com.example.track-work-update.plist"
+track_work_label="gui/$(id -u)/com.example.track-work-update"
 mkdir -p "$HOME/Library/LaunchAgents"
 mkdir -p -m 700 "$track_work_dir"
 install -m 600 scripts/macos/track-work-update.sh "$track_work_dir/update.sh"
-install -m 600 scripts/macos/com.user.track-work-update.plist "$track_work_plist"
+install -m 600 scripts/macos/com.example.track-work-update.plist "$track_work_plist"
 plutil -replace ProgramArguments.1 -string "$track_work_dir/update.sh" "$track_work_plist"
 plutil -replace ProgramArguments.2 -string "$HOME/.agents/skills/track-work" "$track_work_plist"
 plutil -replace StandardOutPath -string "$track_work_dir/update.log" "$track_work_plist"

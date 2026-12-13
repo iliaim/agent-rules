@@ -68,8 +68,8 @@ Run live issue operations from the target checkout so its settings/templates app
 can name a target outside a checkout, using built-in settings; it cannot redirect an unrelated GitHub
 checkout. Explicitly validate the target before changing remote state.
 
-When the host profile names an authenticated GitHub CLI wrapper, set `TRACK_WORK_GH` (the older
-`FIGHTCARD_GH` still works) to that executable for the helper invocation. It overrides automatic binary discovery for all GitHub calls;
+When the host profile names an authenticated GitHub CLI wrapper, set `TRACK_WORK_GH` to that
+executable for the helper invocation. It overrides automatic binary discovery for all GitHub calls;
 a missing or failing configured executable fails closed without trying another credential route.
 
 `--dry-run` suppresses GitHub mutations but still reads GitHub and may write local draft/temporary

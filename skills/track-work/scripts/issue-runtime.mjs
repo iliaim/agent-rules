@@ -121,16 +121,12 @@ export async function runProcessAsync(cmd, args, optsOrIo = {}, legacyIo = {}) {
   };
 }
 
-// Hosts that need an authenticated gh wrapper set TRACK_WORK_GH (or the older FIGHTCARD_GH alias).
-// LEGACY_GH_CANDIDATES keeps one FightCard host path working until those hosts set the variable;
-// delete it then. Other machines skip it because the file does not exist.
-const LEGACY_GH_CANDIDATES = ['/Library/Application Support/FightCard/bin/gh'];
-
+// Hosts that need an authenticated gh wrapper set TRACK_WORK_GH.
 export function resolveGhBin(env = process.env, exists = nodeFs.existsSync) {
   // Commissioned hosts may use an authenticated wrapper; never fall back after its failure.
-  const configured = env.TRACK_WORK_GH || env.FIGHTCARD_GH;
+  const configured = env.TRACK_WORK_GH;
   if (configured) return configured;
-  for (const candidate of [...LEGACY_GH_CANDIDATES, '/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/usr/bin/gh']) {
+  for (const candidate of ['/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/usr/bin/gh']) {
     if (exists(candidate)) return candidate;
   }
   return 'gh';

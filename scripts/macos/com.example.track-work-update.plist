@@ -8,7 +8,7 @@
 		<string>/usr/bin:/bin:/opt/homebrew/bin</string>
 	</dict>
 	<key>Label</key>
-	<string>com.user.track-work-update</string>
+	<string>com.example.track-work-update</string>
 	<key>ProgramArguments</key>
 	<array>
 		<string>/bin/bash</string>

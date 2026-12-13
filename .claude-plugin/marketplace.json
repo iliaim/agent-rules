@@ -1,0 +1,56 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "core-workflow",
+  "description": "Personal coding-agent workflow marketplace bundling core-workflow (track-work, ask-smart-questions) and skills-ii (multi-agent coordination, orchestration, dispatch, communication, and session forensics).",
+  "owner": {
+    "name": "Ilia Imerlishvili",
+    "url": "https://github.com/iliaim"
+  },
+  "plugins": [
+    {
+      "name": "core-workflow",
+      "version": "1.0.0",
+      "source": "./",
+      "description": "Core coding-agent workflow skills for GitHub issue and PR tracking (track-work) and concise, necessity-checked user requests (ask-smart-questions).",
+      "author": {
+        "name": "Ilia Imerlishvili",
+        "url": "https://github.com/iliaim"
+      },
+      "homepage": "https://github.com/iliaim/agent-rules",
+      "repository": "https://github.com/iliaim/agent-rules",
+      "license": "MIT",
+      "keywords": [
+        "agents",
+        "workflow",
+        "github",
+        "issues",
+        "track-work",
+        "ask-smart-questions"
+      ]
+    },
+    {
+      "name": "skills-ii",
+      "version": "1.0.0",
+      "source": {
+        "source": "github",
+        "repo": "iliaim/skills_ii"
+      },
+      "description": "Multi-agent workflow skills for executive coordination, repository queue and task-graph orchestration, worker dispatch, cross-provider agent communication, and read-only session forensics.",
+      "author": {
+        "name": "Ilia Imerlishvili",
+        "url": "https://github.com/iliaim"
+      },
+      "homepage": "https://github.com/iliaim/skills_ii",
+      "repository": "https://github.com/iliaim/skills_ii",
+      "license": "MIT",
+      "keywords": [
+        "agents",
+        "orchestration",
+        "chief-of-staff",
+        "dispatch",
+        "multi-agent",
+        "session-investigation"
+      ]
+    }
+  ]
+}

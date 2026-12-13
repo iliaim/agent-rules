@@ -791,14 +791,12 @@ test('CLI runs through a symlink, while importing the module stays silent', () =
 
 test('configured GitHub wrapper wins over installed system gh and never falls back on failure', () => {
   const wrapper = '/configured host/authenticated gh';
-  const selected = resolveGhBin({ FIGHTCARD_GH: wrapper }, () => true);
+  const selected = resolveGhBin({ TRACK_WORK_GH: wrapper }, () => true);
   assert.equal(selected, wrapper);
-  const missing = resolveGhBin({ FIGHTCARD_GH: '/no/such/track-work-gh' }, () => true);
+  const missing = resolveGhBin({ TRACK_WORK_GH: '/no/such/track-work-gh' }, () => true);
   assert.equal(runProcess(missing, ['--version']).error.code, 'ENOENT');
-  assert.equal(resolveGhBin({}, () => true), '/Library/Application Support/FightCard/bin/gh');
-  assert.equal(resolveGhBin({ FIGHTCARD_GH: '' }, () => false), 'gh');
-  // The generic variable wins over the legacy alias, and needs no FightCard path.
-  assert.equal(resolveGhBin({ TRACK_WORK_GH: '/wrap/gh', FIGHTCARD_GH: '/old/gh' }, () => true), '/wrap/gh');
+  assert.equal(resolveGhBin({}, () => true), '/opt/homebrew/bin/gh');
+  assert.equal(resolveGhBin({ TRACK_WORK_GH: '' }, () => false), 'gh');
   assert.equal(resolveGhBin({ TRACK_WORK_GH: '/wrap/gh' }, () => false), '/wrap/gh');
 });
 

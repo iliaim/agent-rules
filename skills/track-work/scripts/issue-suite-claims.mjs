@@ -805,7 +805,7 @@ test('claim: an unidentifiable claimant branch (e.g. no branch) holds through th
 
 test('claim: a claimant without genuine checkout-branch metadata keeps its claim through the idle window and is never looked up as a branch', async () => {
   for (const claimant of [
-    'fightcard-a-worker-b',
+    'example-a-worker-b',
     'feature-y · widgets',
     'no branch · widgets',
     'feature-y · widgets · checkout-1',
@@ -848,7 +848,7 @@ test('claim: a claimant on genuine checkout metadata with no recent commits is n
 });
 
 test('claim: a quiet-stale claim is held for a --as label, a reserved branch and a missing branch', async () => {
-  for (const claimant of ['fightcard-a-worker-b', 'no branch · widgets', 'main · widgets · checkout-1a2b3c4d', 'feature-y · widgets · checkout-1a2b3c4d']) {
+  for (const claimant of ['example-a-worker-b', 'no branch · widgets', 'main · widgets · checkout-1a2b3c4d', 'feature-y · widgets · checkout-1a2b3c4d']) {
     const r = await idleAttempt({ claimant, claimedAt: '2026-09-20T12:00:00Z', commits: () => NOT_FOUND });
     assert.equal(r.code, EXIT_CODES.CLAIM_LOST, claimant);
     assert.equal(r.posted, undefined, claimant);
@@ -858,7 +858,7 @@ test('claim: a quiet-stale claim is held for a --as label, a reserved branch and
 
 test('claim: holds name the evidence handoff route, and a third party releases the claim only with its identity and token', async () => {
   for (const [claimant, quoted, commits] of [
-    ['fightcard-a-worker-b', 'fightcard-a-worker-b', () => NOT_FOUND],
+    ['example-a-worker-b', 'example-a-worker-b', () => NOT_FOUND],
     ['feature-y · widgets · checkout-1a2b3c4d', `'feature-y · widgets · checkout-1a2b3c4d'`, () => NOT_FOUND],
   ]) {
     const held = await idleAttempt({ claimant, commits });
@@ -869,7 +869,7 @@ test('claim: holds name the evidence handoff route, and a third party releases t
     assert.doesNotMatch(held.stderr, /quiet 3 days/);
   }
 
-  const claimant = 'fightcard-a-worker-b';
+  const claimant = 'example-a-worker-b';
   const { deps, stdout } = claimDeps({
     comments: [{ body: `Log · claimed: ${claimant}\nClaim token: ${IDLE_TOKEN}`, created_at: '2026-09-25T05:00:00Z' }],
   });
@@ -913,7 +913,7 @@ test('claim: a past-stale claim is held whatever a branch lookup would say, and 
 test('eligible gives the same answer as claim for idle and quiet claims: a confirmed conflict, with no branch lookup', async () => {
   const argv = ['eligible', '5', '--json', '--repo', REPO, '--as', 'feature-x · widgets'];
   for (const [claimant, commits] of [
-    ['fightcard-a-worker-b', () => NOT_FOUND],
+    ['example-a-worker-b', () => NOT_FOUND],
     ['feature-y · widgets · checkout-1a2b3c4d', () => NOT_FOUND],
     ['feature-y · widgets · checkout-1a2b3c4d', () => okJson([])],
   ]) {

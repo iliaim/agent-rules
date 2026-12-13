@@ -111,7 +111,7 @@ function idleClaimDeps({ claimedAt, commits }) {
 
 // #17092: these two used to count an unpushed or unidentifiable branch as idle; since #17685 no claim is taken over on age.
 
-// #17092 removed the unproven 6-hour takeover; fightcardai#17685 removed every age-based takeover. Whatever the
+// #17092 removed the unproven 6-hour takeover; #17685 removed every age-based takeover. Whatever the
 // claimant identity or branch-activity answer, a foreign claim holds and no branch is looked up.
 
 const IDLE_TOKEN = '11111111-1111-4111-8111-111111111111';
@@ -167,13 +167,13 @@ const postedClaims = (ctx) => ctx.deps.gh.calls.filter((a) => isCmd(a, 'issue', 
 // A malformed or duplicate owner record never counts as "mine". Age does not free it either (#17685); it moves
 // by a handoff under its identity and token, the same route as any other claim.
 
-// --- claims command and optional claim fields (FightCard #17146 slice 2) ---
+// --- claims command and optional claim fields (#17146 slice 2) ---
 
 const claimsCommentsCalls = (calls) => calls.filter((args) => args[0] === 'api' && /\/issues\/\d+\/comments$/.test(args[1]));
 
 const FIELD_COMMENT = (calls) => calls.map((args) => args[args.indexOf('--body') + 1]).find((body) => /^Log · claimed/.test(body || ''));
 
-// --- ready: one ordered answer to "what can I start" (FightCard #17250 slice 1) ---
+// --- ready: one ordered answer to "what can I start" (#17250 slice 1) ---
 
 function handoffHarness(blockers = [{ number: 43 }]) {
   const identity = 'feature-x · widgets';

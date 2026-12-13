@@ -186,7 +186,7 @@ const readyIssue = (number, extra = {}) => completeSearchIssue({ number, title: 
 
 const lbl = (...names) => names.map((name) => ({ name }));
 
-// --- sweep: list held quiet claims (never releases, fightcardai#17685) and finished parents (FightCard #17250 slice 2) ---
+// --- sweep: list held quiet claims (never releases, #17685) and finished parents (#17250 slice 2) ---
 
 function sweepDeps({ claims = new Map(), parents = [], subIssues = new Map(), commits = [], parentBodies = new Map(), timelines = new Map(), failTimeline = new Set() } = {}) {
   const issues = [...claims.keys()].map((number) => quietClaimIssue(number));
@@ -226,11 +226,11 @@ const sweepClaim = (number, id, identity, token, at) => quietClaimComment(number
 
 const SWEEP_PARENT = (number, total, completed) => ({ number, title: `parent ${number}`, labels: [{ name: 'type:epic' }], sub_issues_summary: { total, completed, percent_completed: total ? Math.floor((completed / total) * 100) : 0 } });
 
-// --- flow measures: report-only numbers from history (FightCard #17250 slice 6) ---
+// --- flow measures: report-only numbers from history (#17250 slice 6) ---
 
 // Reports, never fails: growth of the skill text must not block a push. The message names the fix.
 
-// --- fightcardai#17685: a claim moves on evidence about its session, never on age, silence or a lookup ---
+// --- #17685: a claim moves on evidence about its session, never on age, silence or a lookup ---
 // The helper never decides a session is gone. Another session's claim moves only by a handoff under its exact
 // identity and token: the holder's own, or one recorded by someone holding evidence that the session ended.
 
