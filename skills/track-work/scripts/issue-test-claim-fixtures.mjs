@@ -182,7 +182,7 @@ function handoffHarness(blockers = [{ number: 43 }]) {
   const made = makeDeps({ gh: routerGh([
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [], html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` })],
     [(a) => isCmd(a, 'api') && a[1].endsWith('/dependencies/blocked_by'), blockers === null
-      ? { status: 1, stderr: 'HTTP 502', stdout: '' } : okJson(blockers)],
+      ? { status: 1, stderr: 'HTTP 502', stdout: '' } : okJson(blockers.map(item => ({ url: `https://api.github.com/repos/${REPO}/issues/${item.number}`, ...item })))],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => {
@@ -218,7 +218,7 @@ function stateHarness(initialComments = [], issueState = 'open', timeline = [], 
   const made = makeDeps({ gh: routerGh([
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, () => okJson({ number: 5, title: 'A started issue', labels: [], body: '', state: issueState, html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` })],
     [(a) => isCmd(a, 'api') && a[1].endsWith('/dependencies/blocked_by'), blockers === null
-      ? { status: 1, stderr: 'HTTP 502', stdout: '' } : okJson(blockers)],
+      ? { status: 1, stderr: 'HTTP 502', stdout: '' } : okJson(blockers.map(item => ({ url: `https://api.github.com/repos/${REPO}/issues/${item.number}`, ...item })))],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson(timeline)],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => {

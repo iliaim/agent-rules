@@ -303,8 +303,11 @@ function unbackedDependencyWait(issue, comments, repo) {
       continue;
     }
     if (parseWaitRecord(issue.body)?.dependency === dependency) return null;
-    if (issue.blockedBy?.nodes?.some(node => node?.number === dependency)) return null;
-    const backing = fullConnection(issue.blockedBy) ? 'missing' : 'unknown';
+    if (issue.blockedBy?.nodes?.some(node => node?.number === dependency
+      && sameRepo(node.repository?.nameWithOwner, repo))) return null;
+    const backingKnown = fullConnection(issue.blockedBy) && issue.blockedBy.nodes.every(node =>
+      issueNumber(node?.number) && typeof node.repository?.nameWithOwner === 'string');
+    const backing = backingKnown ? 'missing' : 'unknown';
     const repair = backing === 'missing' ? `link ${issue.number} --blocked-by ${dependency} --repo ${repo}` : null;
     return { dependency, url: comment.html_url, backing, repair };
   }

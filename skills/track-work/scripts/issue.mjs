@@ -1590,7 +1590,7 @@ function nextStateDependencyAdvice(state, n, repo, deps, issue) {
   const loaded = issue ? { ok: true, issue } : loadClaimIssue(deps, repo, n);
   if (loaded.ok && parseWaitRecord(loaded.issue.body)?.dependency === dependency) return null;
   const native = readNativeBlockers(deps, repo, n);
-  if (native.ok && native.value.some(item => item.number === dependency)) return null;
+  if (native.ok && native.value.some(item => hasCanonicalIssueIdentity(item, repo, dependency))) return null;
   return `Note: no verified dependency on #${dependency} backs this next state. Check the native dependency and use \`link ${n} --blocked-by ${dependency}\` if it is missing.`;
 }
 
@@ -3179,9 +3179,9 @@ function cmdLink(args, flags, deps) {
   if (!edited.ok) return edited.code;
   if (flags['blocked-by']) {
     const blockers = readNativeBlockers(deps, repo, n);
-    const observed = new Set(blockers.ok ? blockers.value.map(item => item.number) : []);
     const requested = flags['blocked-by'].split(',').map(Number);
-    if (requested.some(number => !observed.has(number))) {
+    if (!blockers.ok || requested.some(number =>
+      !blockers.value.some(item => hasCanonicalIssueIdentity(item, repo, number)))) {
       print(deps.stderr, 'The edit was accepted, but the requested native dependency could not be confirmed. Re-read the blocked-by list before retrying.');
       return EXIT_CODES.MUTATION_AUDIT_INCOMPLETE;
     }

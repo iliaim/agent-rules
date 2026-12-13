@@ -1651,7 +1651,7 @@ test('state on an unheld issue posts one comment whose last line is the line a h
 });
 
 test('an unverified dependency cannot be recorded as a waiting state and does not prevent handoff', async () => {
-  for (const blockers of [[], null]) {
+  for (const blockers of [[], null, [{ number: 43, url: 'https://api.github.com/repos/acme/other/issues/43' }]]) {
     const unheld = stateHarness([], 'open', [], blockers);
     assert.equal(await unheld.state('waiting #43'), EXIT_CODES.INCOMPLETE);
     assert.equal(unheld.posted.length, 0);

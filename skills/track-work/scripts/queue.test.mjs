@@ -103,16 +103,18 @@ test('an unbacked dependency is advisory and a later state or a new open period 
     history(5, [wait(5), { __typename: 'ReopenedEvent', id: 'reopen-5', createdAt: released }]),
     history(6, [comment(6, 600, 'Log · handoff: left\nUnverified dependency wait: #42')]),
     history(7, [wait(7)], { blockedBy: null }),
+    history(9, [wait(9)], { blockedBy: connection([{ number: 42, state: 'OPEN', repository: { nameWithOwner: 'example/other' } }]) }),
     history(8, [wait(8)], { body: '<!-- track-work:wait\nreason: recovery\nresolution: complete\ndependency: 42\n-->' }),
     issue(42)
   ]));
-  const [missing, backed, superseded, plainHandoff, reopened, diagnostic, unknown, bodyBacked] = snapshot.rows;
+  const [missing, backed, superseded, plainHandoff, reopened, diagnostic, unknown, foreignBlocker, bodyBacked] = snapshot.rows;
   assert.deepEqual(missing.dependencyWaitDiscrepancy, { dependency: 42, url: wait(1).url, backing: 'missing', repair: `link 1 --blocked-by 42 --repo ${repo}` });
   assert.equal(missing.ready, true);
   assert.equal(backed.ready, false);
   for (const row of [backed, superseded, plainHandoff, reopened, bodyBacked]) assert.equal(row.dependencyWaitDiscrepancy, null);
   assert.equal(diagnostic.dependencyWaitDiscrepancy.backing, 'missing');
   assert.equal(unknown.dependencyWaitDiscrepancy.backing, 'unknown');
+  assert.equal(foreignBlocker.dependencyWaitDiscrepancy.backing, 'missing');
 });
 
 test('overflow falls back to ordered REST evidence and distinguishes previous-open custody from prior start', () => {
