@@ -131,7 +131,31 @@ function quietClaimIssue(number) {
   return completeSearchIssue({ number, title: `quiet ${number}`, labels: [], body: '' });
 }
 
-function claimsOnlyDeps({ issues = [], searchResult, comments = new Map(), repoResult, timelines = new Map(), failTimeline = new Set() } = {}) {
+function reopenBatchResponse(args, { timelines = new Map(), failTimeline = new Set(), repo = REPO } = {}) {
+  const queryArg = args.find((arg) => typeof arg === 'string' && arg.startsWith('query='));
+  const query = queryArg ? queryArg.slice('query='.length) : '';
+  const repository = { nameWithOwner: repo };
+  for (const match of query.matchAll(/n(\d+):\s*issue\(number:\s*(\d+)\)/g)) {
+    const number = Number(match[2]);
+    if (failTimeline.has(number)) {
+      repository[`n${number}`] = null;
+      continue;
+    }
+    const reopens = (timelines.get(number) || []).filter((event) => String(event?.event || '').toLowerCase() === 'reopened');
+    repository[`n${number}`] = {
+      number,
+      state: 'OPEN',
+      reopens: {
+        totalCount: reopens.length,
+        pageInfo: { hasNextPage: false },
+        nodes: reopens.length ? [{ __typename: 'ReopenedEvent' }] : [],
+      },
+    };
+  }
+  return okJson({ data: { repository } });
+}
+
+function claimsOnlyDeps({ issues = [], searchResult, comments = new Map(), repoResult, timelines = new Map(), failTimeline = new Set(), graphqlBatch } = {}) {
   const { deps, stdout, stderr } = makeDeps();
   const calls = [];
   deps.gh = () => { throw new Error('synchronous gh must not be used by claims-only report'); };
@@ -143,6 +167,10 @@ function claimsOnlyDeps({ issues = [], searchResult, comments = new Map(), repoR
     }
     if (args[0] === 'api' && String(args[1]).startsWith('search/issues?q=')) {
       return searchResult === undefined ? validSearchEnvelope(issues) : searchResult;
+    }
+    if (args[0] === 'api' && args[1] === 'graphql') {
+      if (graphqlBatch !== undefined) return typeof graphqlBatch === 'function' ? graphqlBatch(args) : graphqlBatch;
+      return reopenBatchResponse(args, { timelines, failTimeline });
     }
     if (args[0] === 'api' && String(args[1]).includes('/commits?')) return okJson([]);
     const timeline = String(args[1] || '').match(/\/issues\/(\d+)\/timeline$/);
@@ -202,6 +230,7 @@ function sweepDeps({ claims = new Map(), parents = [], subIssues = new Map(), co
       const number = Number(a[1].match(/issues\/(\d+)$/)[1]);
       return okJson({ number, state: 'open', title: `parent ${number}`, labels: [{ name: 'type:change' }], body: parentBodies.get(number).body, html_url: `https://github.com/${REPO}/issues/${number}`, url: `https://api.github.com/repos/${REPO}/issues/${number}`, created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' });
     }],
+    [(a) => isCmd(a, 'api') && a[1] === 'graphql', (a) => reopenBatchResponse(a, { timelines, failTimeline })],
     [(a) => isCmd(a, 'api') && /issues\/(\d+)\/timeline/.test(a[1]), (a) => {
       const number = Number(a[1].match(/issues\/(\d+)\/timeline/)[1]);
       return failTimeline.has(number) ? { status: 1, stdout: '', stderr: 'boom' } : okJson(timelines.get(number) || []);

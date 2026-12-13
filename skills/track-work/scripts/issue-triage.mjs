@@ -9,7 +9,13 @@ import { isUnspecifiedVerifyField, isVerifyTitle, parseSections, uncheckedTaskIt
 import { readNextState } from './issue-log.mjs';
 import { issueSearchArgs } from './issue-search.mjs';
 import { CLAIM_FIELD_NAMES, DEFAULT_IDLE_LEASE_MS, activeClaimStatus, evaluateLeaseAge } from './lease.mjs';
-import { classifyQuietClaims, normalizeQuietFailureCode, scanQuietClaimCandidates } from './quiet-claims.mjs';
+import {
+  classifyQuietClaims,
+  emptyQuietDiscovery,
+  emptyQuietHistory,
+  normalizeQuietFailureCode,
+  scanQuietClaimCandidates,
+} from './quiet-claims.mjs';
 import { DEFAULT_SETTINGS, EXIT_CODES, localDateString, msg, print, printUsage, shJoin } from './issue-shared.mjs';
 import { loadSettingsForRepo, readIssueComments, repoOrFail, reportGhFailure } from './issue-gh.mjs';
 import {
@@ -29,10 +35,19 @@ function latestNextState(comments) {
   return null;
 }
 
+function formatHistoryBreakdown(discovery, history) {
+  const d = discovery || emptyQuietDiscovery();
+  const h = history || emptyQuietHistory();
+  const witness = h.witnessCalls ? `, ${h.witnessCalls} witness` : '';
+  return `discovery: ${d.searchCalls} search, ${d.commentCalls} comments; history: ${h.callsUsed} (${h.batchCalls} batch, ${h.timelineCalls} timeline${witness}; ${h.batchConfirmedNoReopen}/${h.needed} no-reopen confirmed)`;
+}
+
 function quietClaimsData({
   eligible = null,
   examined = 0,
   callsUsed = 0,
+  discovery = emptyQuietDiscovery(),
+  history = emptyQuietHistory(),
   complete = false,
   failedSearch = null,
   failedCandidates = [],
@@ -42,7 +57,7 @@ function quietClaimsData({
   return {
     auditScope: 'quiet-claims',
     claimedButQuiet,
-    coverage: { quietClaims: { eligible, examined, callsUsed, complete } },
+    coverage: { quietClaims: { eligible, examined, callsUsed, discovery, history, complete } },
     failedSearch,
     failedCandidates,
     repairableFindings,
@@ -60,7 +75,7 @@ function printQuietClaimsReport(deps, flags, data) {
     : ''}`);
   const coverage = data.coverage.quietClaims;
   const eligible = coverage.eligible === null ? 'unknown' : coverage.eligible;
-  print(deps.stdout, `Quiet-claims review coverage: ${coverage.examined}/${eligible} examined (${coverage.callsUsed} gh invocations${coverage.complete ? ', complete' : ', incomplete'})`);
+  print(deps.stdout, `Quiet-claims review coverage: ${coverage.examined}/${eligible} examined (${coverage.callsUsed} gh invocations${coverage.complete ? ', complete' : ', incomplete'}) [${formatHistoryBreakdown(coverage.discovery, coverage.history)}]`);
   if (data.failedSearch) print(deps.stdout, `Quiet-claim search failure: ${data.failedSearch.code}`);
   for (const failure of data.failedCandidates) print(deps.stdout, `Quiet-claim read failure #${failure.number}: ${failure.code}`);
   for (const finding of data.repairableFindings) print(deps.stdout, `Repair #${finding.number}: ${finding.repair}`);
@@ -81,6 +96,8 @@ function quietClaimsFailureData(scan) {
     eligible: scan.eligible,
     examined: scan.examined,
     callsUsed: scan.callsUsed,
+    discovery: scan.discovery,
+    history: scan.history,
     failedSearch: scan.eligible === null ? { code: 'request-failed' } : null,
     failedCandidates: scan.eligible === null ? [] : failed,
   });
@@ -103,13 +120,13 @@ export async function cmdReportClaimsOnly(args, flags, deps) {
     scan = await scanQuietClaimCandidates(flags, deps, {
       loadSettingsForRepo,
       defaultSettings: DEFAULT_SETTINGS,
-      resolveActiveClaim: (issue, comments, countCall, repo) => activeClaimForIssueAsync(issue, comments, deps, repo, countCall),
+      resolveActiveClaim: (issue, comments, countCall, repo, options) => activeClaimForIssueAsync(issue, comments, deps, repo, countCall, options),
     });
   } catch {
     scan = {
       stop: { kind: 'search', code: 'request-failed', callsUsed: 0 },
       repo: null, settings: null, nowMs: null, candidates: [], outcomes: [],
-      eligible: null, examined: 0, callsUsed: 0, updatedSince: null,
+      eligible: null, examined: 0, callsUsed: 0, discovery: emptyQuietDiscovery(), history: emptyQuietHistory(), updatedSince: null,
     };
   }
   if (scan.stop) {
@@ -118,12 +135,12 @@ export async function cmdReportClaimsOnly(args, flags, deps) {
     } else if (scan.stop.kind === 'exception') {
       printQuietClaimsReport(deps, flags, quietClaimsFailureData(scan));
     } else {
-      const data = quietClaimsData({ callsUsed: scan.stop.callsUsed, failedSearch: { code: scan.stop.code } });
+      const data = quietClaimsData({ callsUsed: scan.stop.callsUsed, discovery: scan.discovery, history: scan.history, failedSearch: { code: scan.stop.code } });
       printQuietClaimsReport(deps, flags, data);
     }
     return EXIT_CODES.INCOMPLETE;
   }
-  const { repo, candidates, examined } = scan;
+  const { repo, candidates, examined, discovery, history } = scan;
   const callsUsed = scan.callsUsed;
   try {
     const { failedCandidates, claimedButQuiet } = await classifyQuietClaims(scan);
@@ -140,6 +157,8 @@ export async function cmdReportClaimsOnly(args, flags, deps) {
       eligible: candidates.length,
       examined,
       callsUsed,
+      discovery,
+      history,
       complete,
       failedCandidates,
       claimedButQuiet: complete ? claimedButQuiet.map(({ number, ageDays }) => ({ number, ageDays })) : [],
@@ -153,9 +172,9 @@ export async function cmdReportClaimsOnly(args, flags, deps) {
   }
 }
 
-// Read-only list of every active claim. Cost: one search plus one comments call per open issue, and
-// a timeline read only when comments contain a raw active claim. Candidates are the same as the
-// quiet-claim audit's: open issues
+// Read-only list of every active claim. Cost: one search plus one comments call per open candidate,
+// bounded GraphQL no-reopen pre-checks for claim-bearing candidates, and a REST timeline read only
+// for reopened or unconfirmed issues. Candidates are the same as the quiet-claim audit's: open issues
 // minus the pinned report issue and automation-prefixed ones. State is a read-only label by age: live < 6h <= idle < staleClaimDays <= stale;
 // no label moves a claim.
 export async function cmdClaims(args, flags, deps) {
@@ -179,7 +198,7 @@ export async function cmdClaims(args, flags, deps) {
     loadSettingsForRepo,
     defaultSettings: DEFAULT_SETTINGS,
     withinHours,
-    resolveActiveClaim: (issue, comments, countCall, repo) => activeClaimForIssueAsync(issue, comments, deps, repo, countCall),
+    resolveActiveClaim: (issue, comments, countCall, repo, options) => activeClaimForIssueAsync(issue, comments, deps, repo, countCall, options),
   });
   const scanFailure = scan.stop?.kind === 'exception'
     ? { kind: 'search', code: 'request-failed', callsUsed: scan.callsUsed }
@@ -188,12 +207,17 @@ export async function cmdClaims(args, flags, deps) {
     if (scanFailure.kind === 'repo') {
       print(deps.stderr, 'Claim repository lookup failed; pass --repo owner/name or repair repository access.');
     } else {
-      const data = { claims: [], coverage: { scope, eligible: null, examined: 0, callsUsed: scanFailure.callsUsed, complete: false }, failedSearch: { code: scanFailure.code }, failedCandidates: [] };
+      const data = {
+        claims: [],
+        coverage: { scope, eligible: null, examined: 0, callsUsed: scanFailure.callsUsed, discovery: scan.discovery, history: scan.history, complete: false },
+        failedSearch: { code: scanFailure.code },
+        failedCandidates: [],
+      };
       print(deps.stdout, flags.json ? JSON.stringify(data, null, 2) : `Claim search failure: ${scanFailure.code}`);
     }
     return EXIT_CODES.INCOMPLETE;
   }
-  const { settings, nowMs, candidates, outcomes, examined, callsUsed } = scan;
+  const { settings, nowMs, candidates, outcomes, examined, callsUsed, discovery, history } = scan;
   const claims = [];
   const failedCandidates = [];
   candidates.forEach((issue, index) => {
@@ -222,7 +246,12 @@ export async function cmdClaims(args, flags, deps) {
     });
   });
   const complete = failedCandidates.length === 0 && examined === candidates.length;
-  const data = { claims, coverage: { scope, eligible: candidates.length, examined, callsUsed, complete }, failedSearch: null, failedCandidates };
+  const data = {
+    claims,
+    coverage: { scope, eligible: candidates.length, examined, callsUsed, discovery, history, complete },
+    failedSearch: null,
+    failedCandidates,
+  };
   if (flags.json) {
     print(deps.stdout, JSON.stringify(data, null, 2));
   } else {
@@ -232,7 +261,7 @@ export async function cmdClaims(args, flags, deps) {
       const line = `#${claim.number} ${claim.state} ${claim.ageHours}h — ${claim.identity} — ${claim.title} [${extra}] (claimed ${claim.claimedAt}, last activity ${claim.lastActivityAt})`;
       print(deps.stdout, line.replace(/\p{Cc}|\p{Zl}|\p{Zp}/gu, ' '));
     }
-    print(deps.stdout, `Coverage: ${examined}/${candidates.length} examined (${callsUsed} gh invocations${complete ? ', complete' : ', incomplete'}) scope=${scope}${withinHours === null ? '' : ' — claims on issues with no update in that window are NOT listed'}`);
+    print(deps.stdout, `Coverage: ${examined}/${candidates.length} examined (${callsUsed} gh invocations${complete ? ', complete' : ', incomplete'}) [${formatHistoryBreakdown(discovery, history)}] scope=${scope}${withinHours === null ? '' : ' — claims on issues with no update in that window are NOT listed'}`);
     for (const failure of failedCandidates) print(deps.stdout, `Claim read failure #${failure.number}: ${failure.code}`);
   }
   return complete ? EXIT_CODES.OK : EXIT_CODES.INCOMPLETE;
@@ -365,7 +394,7 @@ export async function cmdSweep(args, flags, deps) {
   const scan = await scanQuietClaimCandidates(flags, deps, {
     loadSettingsForRepo,
     defaultSettings: DEFAULT_SETTINGS,
-    resolveActiveClaim: (issue, comments, countCall, repo) => activeClaimForIssueAsync(issue, comments, deps, repo, countCall),
+    resolveActiveClaim: (issue, comments, countCall, repo, options) => activeClaimForIssueAsync(issue, comments, deps, repo, countCall, options),
   });
   if (scan.stop?.kind === 'exception') throw scan.error || new Error('quiet-claim scan failed unexpectedly');
   if (scan.stop) {
@@ -374,7 +403,7 @@ export async function cmdSweep(args, flags, deps) {
       : `Sweep search failure: ${scan.stop.code}`);
     return EXIT_CODES.INCOMPLETE;
   }
-  const { repo, settings, candidates, examined } = scan;
+  const { repo, settings, candidates, examined, discovery, history } = scan;
   let callsUsed = scan.callsUsed;
   const { failedCandidates, claimedButQuiet } = await classifyQuietClaims(scan);
   const dryRun = !flags.apply;
@@ -466,7 +495,7 @@ export async function cmdSweep(args, flags, deps) {
   } catch { parentsKnown = false; }
 
   const complete = failedCandidates.length === 0 && examined === candidates.length && parentsKnown;
-  const data = { dryRun, releasedClaims, heldClaims, overdueVerifies, dueReviews, finishedParents, parentsWithOpenItems, failedCandidates, coverage: { eligible: candidates.length, examined, callsUsed, complete }, complete };
+  const data = { dryRun, releasedClaims, heldClaims, overdueVerifies, dueReviews, finishedParents, parentsWithOpenItems, failedCandidates, coverage: { eligible: candidates.length, examined, callsUsed, discovery, history, complete }, complete };
   if (flags.json) {
     print(deps.stdout, JSON.stringify(data, null, 2));
   } else {

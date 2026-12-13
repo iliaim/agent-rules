@@ -97,7 +97,7 @@ function reportUnconfirmedReopen(deps) {
     'compare the REST issue timeline with the GraphQL reopen history before retrying'));
 }
 
-export async function currentClaimCommentsAsync(issue, comments, deps, repo, countCall = () => {}) {
+export async function currentClaimCommentsAsync(issue, comments, deps, repo, countCall = () => {}, { noReopenConfirmed = false } = {}) {
   const current = filterCurrentClaimComments(issue, comments);
   if (current.ok || current.reason !== 'timeline-required') {
     return current.ok ? current : { ...current, code: 'identity-mismatch' };
@@ -108,8 +108,12 @@ export async function currentClaimCommentsAsync(issue, comments, deps, repo, cou
     print(deps.stderr, msg('issue timeline identity is invalid', 'reopen history cannot be checked safely', 'repair the GitHub issue identity and retry'));
     return { ok: false, code: 'identity-mismatch' };
   }
+  if (noReopenConfirmed) {
+    const resolved = filterCurrentClaimComments(issue, comments, []);
+    return resolved.ok ? resolved : { ...resolved, code: 'invalid-comment-response' };
+  }
   const args = ['api', timelineUrl, '--paginate'];
-  countCall();
+  countCall('timeline');
   let result;
   try { result = await deps.ghAsync(args); } catch { result = null; }
   if (!processSucceeded(result)) {
@@ -122,7 +126,7 @@ export async function currentClaimCommentsAsync(issue, comments, deps, repo, cou
     return { ok: false, code: 'invalid-comment-response' };
   }
   if (needsReopenWitness(parsed.value) || needsReopenWitness(comments)) {
-    countCall();
+    countCall('witness');
     let witness;
     try { witness = await deps.ghAsync(reopenWitnessArgs(repo, issue.number)); } catch { witness = null; }
     if (!corroboratesClaimTimeline(issue, repo, comments, parsed.value, witness)) {
@@ -134,8 +138,8 @@ export async function currentClaimCommentsAsync(issue, comments, deps, repo, cou
   return resolved.ok ? resolved : { ...resolved, code: 'invalid-comment-response' };
 }
 
-export async function activeClaimForIssueAsync(issue, comments, deps, repo, countCall) {
-  const current = await currentClaimCommentsAsync(issue, comments, deps, repo, countCall);
+export async function activeClaimForIssueAsync(issue, comments, deps, repo, countCall, options) {
+  const current = await currentClaimCommentsAsync(issue, comments, deps, repo, countCall, options);
   return current.ok ? { ok: true, active: activeClaimStatus(current.comments) } : current;
 }
 

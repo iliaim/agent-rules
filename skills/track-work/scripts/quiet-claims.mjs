@@ -6,7 +6,14 @@ import {
   readIssueSearch,
   readPaginated,
 } from './github-response.mjs';
+import { canonicalTimelineUrl } from './closure-evidence.mjs';
 import { countedOpenIssues } from './issue-backlog.mjs';
+import {
+  currentClaimComments,
+  parseNoReopenBatch,
+  REOPEN_CHECK_BATCH_SIZE,
+  reopenBatchCheckArgs,
+} from './issue-history.mjs';
 import { quietClaimSearchArgs } from './issue-search.mjs';
 import { evaluateLeaseAge } from './lease.mjs';
 
@@ -57,9 +64,9 @@ async function resolveQuietClaimsRepo(flags, deps) {
   return { ok: true, repo };
 }
 
-async function readQuietCandidate(issue, repo, deps, incrementCalls, resolveActiveClaim) {
+async function readQuietCandidateComments(issue, repo, deps, countCommentCall) {
   const args = ['api', `repos/${repo}/issues/${issue.number}/comments`, '--paginate'];
-  incrementCalls();
+  countCommentCall();
   let result;
   try {
     result = await deps.ghAsync(args);
@@ -83,13 +90,44 @@ async function readQuietCandidate(issue, repo, deps, incrementCalls, resolveActi
     if (ids.has(comment.id)) return { ok: false, code: 'invalid-comment-response' };
     ids.add(comment.id);
   }
+  return { ok: true, comments: parsed.value };
+}
+
+async function resolveQuietCandidate(issue, comments, repo, recordHistoryCall, resolveActiveClaim, noReopenConfirmed) {
   try {
-    const claim = await resolveActiveClaim(issue, parsed.value, incrementCalls, repo);
+    const claim = await resolveActiveClaim(issue, comments, recordHistoryCall, repo, { noReopenConfirmed });
     if (!claim?.ok) return { ok: false, code: normalizeQuietFailureCode(claim?.code), examined: true };
-    return { ok: true, comments: parsed.value, active: claim.active?.token ? claim.active : null };
+    return { ok: true, comments, active: claim.active?.token ? claim.active : null };
   } catch {
     return { ok: false, code: 'invalid-comment-response', examined: true };
   }
+}
+
+async function runBoundedPool(items, maxConcurrency, task) {
+  let nextIndex = 0;
+  const worker = async () => {
+    for (;;) {
+      const index = nextIndex++;
+      if (index >= items.length) return;
+      await task(items[index], index);
+    }
+  };
+  await Promise.allSettled(Array.from({ length: Math.min(maxConcurrency, items.length) }, () => worker()));
+}
+
+export function emptyQuietDiscovery() {
+  return { searchCalls: 0, commentCalls: 0 };
+}
+
+export function emptyQuietHistory() {
+  return {
+    needed: 0,
+    batchCalls: 0,
+    batchConfirmedNoReopen: 0,
+    timelineCalls: 0,
+    witnessCalls: 0,
+    callsUsed: 0,
+  };
 }
 
 function emptyScan() {
@@ -103,12 +141,15 @@ function emptyScan() {
     eligible: null,
     examined: 0,
     callsUsed: 0,
+    discovery: emptyQuietDiscovery(),
+    history: emptyQuietHistory(),
     updatedSince: null,
   };
 }
 
-// Reads open-issue candidates and their comments with at most four concurrent requests. The returned
-// progress is complete even on failure so callers can report partial coverage without shared mutation.
+// Reads open-issue candidates and their comments with at most four concurrent requests, pre-checks
+// reopen absence in bounded GraphQL batches, and falls back to ordered REST timelines for reopened
+// or unconfirmed issues. Progress stays complete on failure so callers can report partial coverage.
 export async function scanQuietClaimCandidates(flags, deps, {
   loadSettingsForRepo,
   defaultSettings,
@@ -143,6 +184,7 @@ export async function scanQuietClaimCandidates(flags, deps, {
 
     progress.updatedSince = withinHours === null ? null
       : new Date(Math.floor((progress.nowMs - withinHours * 3600000) / 1000) * 1000).toISOString().replace('.000Z', 'Z');
+    progress.discovery.searchCalls = 1;
     progress.callsUsed = 1;
 
     let searchResult;
@@ -173,22 +215,85 @@ export async function scanQuietClaimCandidates(flags, deps, {
       return stop('search', 'invalid-envelope');
     }
 
-    let nextIndex = 0;
-    const incrementCalls = () => { progress.callsUsed++; };
-    const worker = async () => {
-      for (;;) {
-        const index = nextIndex++;
-        if (index >= progress.candidates.length) return;
-        try {
-          const outcome = await readQuietCandidate(progress.candidates[index], progress.repo, deps, incrementCalls, resolveActiveClaim);
-          progress.outcomes[index] = outcome;
-          if (outcome.ok || outcome.examined) progress.examined++;
-        } catch {
-          progress.outcomes[index] = { ok: false, code: 'request-failed' };
-        }
-      }
+    const commentReads = new Array(progress.candidates.length);
+    const countCommentCall = () => {
+      progress.discovery.commentCalls++;
+      progress.callsUsed++;
     };
-    await Promise.allSettled(Array.from({ length: Math.min(4, progress.candidates.length) }, () => worker()));
+    await runBoundedPool(progress.candidates, 4, async (issue, index) => {
+      try {
+        const read = await readQuietCandidateComments(issue, progress.repo, deps, countCommentCall);
+        commentReads[index] = read;
+        if (!read.ok) progress.outcomes[index] = read;
+      } catch {
+        const failed = { ok: false, code: 'request-failed' };
+        commentReads[index] = failed;
+        progress.outcomes[index] = failed;
+      }
+    });
+
+    const resolvableIndices = [];
+    const batchNumbers = [];
+    for (let index = 0; index < progress.candidates.length; index++) {
+      const read = commentReads[index];
+      if (!read?.ok) continue;
+      resolvableIndices.push(index);
+      const issue = progress.candidates[index];
+      const quick = currentClaimComments(issue, read.comments);
+      if (!quick.ok && quick.reason === 'timeline-required') {
+        progress.history.needed++;
+        if (canonicalTimelineUrl(issue, progress.repo)) batchNumbers.push(issue.number);
+      }
+    }
+
+    const batchConfirmedNoReopen = new Set();
+    if (batchNumbers.length > 0) {
+      const batches = [];
+      for (let start = 0; start < batchNumbers.length; start += REOPEN_CHECK_BATCH_SIZE) {
+        batches.push(batchNumbers.slice(start, start + REOPEN_CHECK_BATCH_SIZE));
+      }
+      await runBoundedPool(batches, 4, async (numbers) => {
+        progress.history.batchCalls++;
+        progress.history.callsUsed++;
+        progress.callsUsed++;
+        let result;
+        try {
+          result = await deps.ghAsync(reopenBatchCheckArgs(progress.repo, numbers));
+        } catch {
+          result = null;
+        }
+        for (const number of parseNoReopenBatch(progress.repo, numbers, result)) {
+          batchConfirmedNoReopen.add(number);
+        }
+      });
+      progress.history.batchConfirmedNoReopen = batchConfirmedNoReopen.size;
+    }
+
+    const recordHistoryCall = (kind = 'timeline') => {
+      if (kind === 'witness') progress.history.witnessCalls++;
+      else progress.history.timelineCalls++;
+      progress.history.callsUsed++;
+      progress.callsUsed++;
+    };
+    await runBoundedPool(resolvableIndices, 4, async (index) => {
+      const issue = progress.candidates[index];
+      const read = commentReads[index];
+      try {
+        const outcome = await resolveQuietCandidate(
+          issue,
+          read.comments,
+          progress.repo,
+          recordHistoryCall,
+          resolveActiveClaim,
+          batchConfirmedNoReopen.has(issue.number),
+        );
+        progress.outcomes[index] = outcome;
+        if (outcome.ok || outcome.examined) progress.examined++;
+      } catch {
+        progress.outcomes[index] = { ok: false, code: 'invalid-comment-response', examined: true };
+        progress.examined++;
+      }
+    });
     return progress;
   } catch (error) {
     // Keep partial candidate outcomes available to the command's incomplete-coverage report.

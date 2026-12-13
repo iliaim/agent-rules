@@ -18,6 +18,8 @@ export function needsReopenWitness(entries) {
   return entries.length >= 500;
 }
 
+export const REOPEN_CHECK_BATCH_SIZE = 25;
+
 const REOPEN_WITNESS = `query($owner:String!, $repository:String!, $number:Int!) {
   repository(owner:$owner, name:$repository) {
     nameWithOwner
@@ -34,6 +36,48 @@ export function reopenWitnessArgs(repo, number) {
   const [owner, repository] = repo.split('/');
   return ['api', 'graphql', '-f', `query=${REOPEN_WITNESS}`,
     '-f', `owner=${owner}`, '-f', `repository=${repository}`, '-F', `number=${number}`];
+}
+
+// Bounded GraphQL pre-check for read-only fleet claims audits. Only an explicit zero-reopen
+// connection with complete pagination and matching repository/issue identity avoids REST timeline.
+export function reopenBatchCheckArgs(repo, numbers) {
+  const [owner, repository] = repo.split('/');
+  const valid = numbers.filter((number) => Number.isSafeInteger(number) && number > 0);
+  const selections = valid.map((number) => (
+    `    n${number}: issue(number:${number}) { number state reopens: timelineItems(itemTypes:[REOPENED_EVENT], first:1) { totalCount pageInfo { hasNextPage } nodes { __typename } } }`
+  )).join('\n');
+  const query = `query($owner:String!, $repository:String!) {\n  repository(owner:$owner, name:$repository) {\n    nameWithOwner\n${selections}\n  }\n}`;
+  return ['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `repository=${repository}`];
+}
+
+export function parseNoReopenBatch(repo, numbers, result) {
+  const confirmed = new Set();
+  const parsed = readObject(result, 'reopen batch');
+  if (!parsed.ok) return confirmed;
+  if (parsed.value.errors !== undefined
+    && (!Array.isArray(parsed.value.errors) || parsed.value.errors.length > 0)) {
+    return confirmed;
+  }
+  const repository = parsed.value.data?.repository;
+  if (typeof repository?.nameWithOwner !== 'string'
+    || repository.nameWithOwner.toLowerCase() !== repo.toLowerCase()) {
+    return confirmed;
+  }
+  for (const number of numbers) {
+    if (!Number.isSafeInteger(number) || number <= 0) continue;
+    const observed = repository[`n${number}`];
+    const reopens = observed?.reopens;
+    if (observed?.number !== number
+      || observed.state !== 'OPEN'
+      || reopens?.totalCount !== 0
+      || reopens.pageInfo?.hasNextPage !== false
+      || !Array.isArray(reopens.nodes)
+      || reopens.nodes.length !== 0) {
+      continue;
+    }
+    confirmed.add(number);
+  }
+  return confirmed;
 }
 
 export function corroboratesClaimTimeline(issue, repo, comments, events, result) {
