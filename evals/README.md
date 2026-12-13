@@ -6,8 +6,11 @@ It is maintenance material, not another reference loaded by normal skill users.
 
 For behavior or route-loading changes to `ask-smart-questions`, use its
 [cases](../skills/ask-smart-questions/evals/cases.json) and
-[rubric](../skills/ask-smart-questions/evals/rubric.md). Keep evaluation procedures
-here or in that rubric, outside the runtime skill.
+[rubric](../skills/ask-smart-questions/evals/rubric.md). For changes to `track-work` or its
+tracking decisions, use its [evaluation procedure](../skills/track-work/evals/README.md),
+[behavioral cases](../skills/track-work/evals/evals.json), and
+[rubric](../skills/track-work/evals/rubric.md). Keep evaluation procedures
+here or in those rubrics, outside the runtime skills.
 
 ```sh
 node scripts/prepare-evals.mjs /tmp/agent-rules-eval-$(date +%Y%m%d-%H%M%S)
