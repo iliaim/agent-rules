@@ -49,6 +49,12 @@ event or time prompts the next check. Routine recovery uses the existing claim a
 A deadline can prompt inspection or alter lease availability under policy. It never proves a
 release-only claim was released.
 
+## Connect a goal or planning workflow
+
+For work that needs shared tracking, reuse the canonical issue or create one through Track Work instead of maintaining a second local action list. Put the approved-to-share outcome, scope, ownership, acceptance checks and current next action in the issue. Link it from the existing checkpoint; leave drafts, exact-plan approvals, execution cursors, private evidence and resume state with the planning workflow that owns them. An issue or claim is not approval to run a protected plan.
+
+Start with a manual handoff using the existing issue authoring and operations guides. Check destination visibility before posting, review the payload, and keep only the minimum shareable evidence or source pointers. Verify the exact issue after a write. If the tracker is unavailable, keep the existing checkpoint and reconcile when access returns rather than creating a replacement issue blindly. Keep a small or private task local unless repository policy or genuine coordination warrants a work record.
+
 ## Automation that files issues
 
 Any script or workflow that files issues must find and update its own open issue by a stable key
