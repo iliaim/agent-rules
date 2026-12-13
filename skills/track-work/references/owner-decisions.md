@@ -37,10 +37,35 @@ helper and how to launch it.
    limit, spend). Leave out any `in:title,body` qualifier: it skips comments, and owner answers often sit in comments.
    `gh issue list --state all --limit 100 --search "<topic words>"`. Also search any older decision notes the
    repository keeps (for example with `git grep -n -i "<topic>" -- <notes folder>`); they can name an answer but are
-   not the record. Also read the comments of the topic's tracking issue and any ADR or decision record the
-   repository has (`gh issue view <n> --comments`). Search results do not show comment text, so open a hit when its title does not settle
-   it. An existing answer is reused, never re-asked. If it is partly answered, ask only the missing part and quote the
-   earlier answer. Add to a matching open issue rather than asking twice.
+   not the record. Search results do not show comment text, so inspect candidate `Decide:` issues, tracking issues,
+   and ADRs when the title does not settle the question. For routine comment discovery, do **not** dump full comment
+   bodies (short records can carry machine-private Track Work claim fields); keep raw bodies inside `gh api --jq` and
+   project only discovery evidence:
+
+   ```sh
+   gh api "repos/<owner>/<repo>/issues/<n>/comments" --paginate --jq '
+     .[] | . as $c | ($c.body // "") as $body | {
+       id: $c.id,
+       created_at: $c.created_at,
+       author: ($c.user.login // null),
+       author_association: ($c.author_association // null),
+       url: $c.html_url,
+       kind: (
+         if ($body | test("^\\s*(?:ANSWER(?:\\s*\\([^)]*\\))?:|Owner answer,\\s*said in\\b)")) then "owner-answer"
+         elif ($body | test("^Log · (?:claimed|renewed|handoff)(?:[: (]|$)")) then "claim"
+         elif ($body | test("^Log · (?:finding|verified|blocked)(?:[: (]|$)")) then "log"
+         else "comment"
+         end
+       )
+     }'
+   ```
+
+   A projected hit is discovery only and never establishes an answer on its own. Before reusing a discovered answer,
+   verify the exact canonical issue and comment (`gh api "repos/<owner>/<repo>/issues/comments/<comment_id>"`), confirm
+   verified owner authority (ordinary or unrelated comments never count as an owner answer), and check the recorded
+   interpretation (`Answer:` / `Read as:`). Explicit custody (`lease`, `claims`, `handoff`) and `answer` commands keep
+   their existing routes. An existing answer is reused, never re-asked. If it is partly answered, ask only the missing
+   part and quote the earlier answer. Add to a matching open issue rather than asking twice.
 3. Run `new decide "<the one choice>"`, and fill the template so it can be read cold. One outcome per issue. Title it
    by topic and put the search keywords (synonyms included) on the template's `Search words:` line in the Background;
    `new` then also searches open and closed issues, bodies and comments, for them and prints what it finds as advice. Mark the waiting work `--blocked-by` it.

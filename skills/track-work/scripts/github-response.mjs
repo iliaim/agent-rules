@@ -40,8 +40,8 @@ function readJsonValue(result, label) {
   if (!processSucceeded(result)) return { ok: false, reason: `${label}: ${processFailureReason(result)}` };
   try {
     return { ok: true, value: JSON.parse(result.stdout || '') };
-  } catch (error) {
-    return { ok: false, reason: `${label}: malformed JSON (${error.message})` };
+  } catch {
+    return { ok: false, reason: `${label}: malformed JSON (invalid JSON)` };
   }
 }
 
@@ -89,8 +89,8 @@ function readJsonDocuments(result, label) {
     }
     try {
       documents.push(JSON.parse(text.slice(start, position)));
-    } catch (error) {
-      return issueSearchFailure(ISSUE_SEARCH_FAILURE_CODES.INVALID_JSON, `${label}: malformed JSON (${error.message})`);
+    } catch {
+      return issueSearchFailure(ISSUE_SEARCH_FAILURE_CODES.INVALID_JSON, `${label}: malformed JSON (invalid JSON document)`);
     }
   }
 
