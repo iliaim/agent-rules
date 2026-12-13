@@ -112,7 +112,7 @@ export async function currentClaimCommentsAsync(issue, comments, deps, repo, cou
     const resolved = filterCurrentClaimComments(issue, comments, []);
     return resolved.ok ? resolved : { ...resolved, code: 'invalid-comment-response' };
   }
-  const args = ['api', timelineUrl, '--paginate'];
+  const args = ['api', `${timelineUrl}?per_page=100`, '--paginate'];
   countCall('timeline');
   let result;
   try { result = await deps.ghAsync(args); } catch { result = null; }

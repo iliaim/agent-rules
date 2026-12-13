@@ -1,6 +1,7 @@
 import support from './issue-test-support.mjs';
 import claimFixtures from './issue-test-claim-fixtures.mjs';
 import searchFixtures from './issue-test-search-fixtures.mjs';
+import { hasCanonicalIssueCommentIdentity } from './github-response.mjs';
 
 const { REPO, fs, join, isCmd, makeDeps, routerGh, okJson, rawArrayPages, rawJsonDocuments, emptyComments } = support;
 const { rawSearch, completeSearchIssue, validSearchEnvelope } = searchFixtures;
@@ -131,13 +132,59 @@ function quietClaimIssue(number) {
   return completeSearchIssue({ number, title: `quiet ${number}`, labels: [], body: '' });
 }
 
-function reopenBatchResponse(args, { timelines = new Map(), failTimeline = new Set(), repo = REPO } = {}) {
+function extractMockComments(response, repo, number) {
+  if (Array.isArray(response)) {
+    return response.every((item) => hasCanonicalIssueCommentIdentity(item, repo, number)) ? response : null;
+  }
+  if (!response || typeof response === 'function' || response.status !== 0 || response.error || response.signal) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(response.stdout);
+    if (!Array.isArray(parsed)) return null;
+    return parsed.every((item) => hasCanonicalIssueCommentIdentity(item, repo, number)) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function toGraphqlCommentNode(comment) {
+  return {
+    databaseId: comment.id,
+    body: comment.body,
+    createdAt: comment.created_at,
+    updatedAt: comment.updated_at || comment.created_at,
+    url: comment.html_url,
+    author: comment.user === null ? null : { login: comment.user?.login || 'worker-bot' },
+  };
+}
+
+function claimsBatchResponse(args, { comments = new Map(), timelines = new Map(), failTimeline = new Set(), repo = REPO } = {}) {
   const queryArg = args.find((arg) => typeof arg === 'string' && arg.startsWith('query='));
   const query = queryArg ? queryArg.slice('query='.length) : '';
+  const includesComments = query.includes('comments(first:');
   const repository = { nameWithOwner: repo };
   for (const match of query.matchAll(/n(\d+):\s*issue\(number:\s*(\d+)\)/g)) {
     const number = Number(match[2]);
-    if (failTimeline.has(number)) {
+    if (!includesComments) {
+      if (failTimeline.has(number)) {
+        repository[`n${number}`] = null;
+        continue;
+      }
+      const reopens = (timelines.get(number) || []).filter((event) => String(event?.event || '').toLowerCase() === 'reopened');
+      repository[`n${number}`] = {
+        number,
+        state: 'OPEN',
+        reopens: {
+          totalCount: reopens.length,
+          pageInfo: { hasNextPage: false },
+          nodes: reopens.length ? [{ __typename: 'ReopenedEvent' }] : [],
+        },
+      };
+      continue;
+    }
+    const list = comments.has(number) ? extractMockComments(comments.get(number), repo, number) : null;
+    if (!list) {
       repository[`n${number}`] = null;
       continue;
     }
@@ -145,7 +192,15 @@ function reopenBatchResponse(args, { timelines = new Map(), failTimeline = new S
     repository[`n${number}`] = {
       number,
       state: 'OPEN',
-      reopens: {
+      url: `https://github.com/${repo}/issues/${number}`,
+      createdAt: '2026-09-01T00:00:00Z',
+      updatedAt: '2026-09-25T11:00:00Z',
+      comments: {
+        totalCount: list.length,
+        pageInfo: { hasNextPage: list.length > 100 },
+        nodes: list.slice(0, 100).map(toGraphqlCommentNode),
+      },
+      reopens: failTimeline.has(number) ? null : {
         totalCount: reopens.length,
         pageInfo: { hasNextPage: false },
         nodes: reopens.length ? [{ __typename: 'ReopenedEvent' }] : [],
@@ -170,15 +225,15 @@ function claimsOnlyDeps({ issues = [], searchResult, comments = new Map(), repoR
     }
     if (args[0] === 'api' && args[1] === 'graphql') {
       if (graphqlBatch !== undefined) return typeof graphqlBatch === 'function' ? graphqlBatch(args) : graphqlBatch;
-      return reopenBatchResponse(args, { timelines, failTimeline });
+      return claimsBatchResponse(args, { comments, timelines, failTimeline });
     }
     if (args[0] === 'api' && String(args[1]).includes('/commits?')) return okJson([]);
-    const timeline = String(args[1] || '').match(/\/issues\/(\d+)\/timeline$/);
+    const timeline = String(args[1] || '').match(/\/issues\/(\d+)\/timeline(?:\?|$)/);
     if (timeline) {
       const number = Number(timeline[1]);
       return failTimeline.has(number) ? { status: 1, stdout: '', stderr: 'boom' } : okJson(timelines.get(number) || []);
     }
-    const match = String(args[1] || '').match(/\/issues\/(\d+)\/comments$/);
+    const match = String(args[1] || '').match(/\/issues\/(\d+)\/comments(?:\?|$)/);
     if (match) {
       const response = comments.get(Number(match[1]));
       return typeof response === 'function' ? response(args) : response;
@@ -230,14 +285,14 @@ function sweepDeps({ claims = new Map(), parents = [], subIssues = new Map(), co
       const number = Number(a[1].match(/issues\/(\d+)$/)[1]);
       return okJson({ number, state: 'open', title: `parent ${number}`, labels: [{ name: 'type:change' }], body: parentBodies.get(number).body, html_url: `https://github.com/${REPO}/issues/${number}`, url: `https://api.github.com/repos/${REPO}/issues/${number}`, created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-01T00:00:00Z' });
     }],
-    [(a) => isCmd(a, 'api') && a[1] === 'graphql', (a) => reopenBatchResponse(a, { timelines, failTimeline })],
+    [(a) => isCmd(a, 'api') && a[1] === 'graphql', (a) => claimsBatchResponse(a, { comments, timelines, failTimeline })],
     [(a) => isCmd(a, 'api') && /issues\/(\d+)\/timeline/.test(a[1]), (a) => {
       const number = Number(a[1].match(/issues\/(\d+)\/timeline/)[1]);
       return failTimeline.has(number) ? { status: 1, stdout: '', stderr: 'boom' } : okJson(timelines.get(number) || []);
     }],
     [(a) => isCmd(a, 'api') && /issues\/\d+\/comments/.test(a[1]) && parentBodies.has(Number(a[1].match(/issues\/(\d+)\//)[1])), (a) => rawArrayPages([parentBodies.get(Number(a[1].match(/issues\/(\d+)\//)[1])).comments || []])],
     [(a) => isCmd(a, 'api') && /\/sub_issues$/.test(a[1]), (a) => okJson(subIssues.get(Number(a[1].match(/issues\/(\d+)\//)[1])) || [])],
-    [(a) => isCmd(a, 'api') && /\/comments$/.test(a[1]), (a) => rawArrayPages([comments.get(Number(a[1].match(/issues\/(\d+)\//)[1])) || []])],
+    [(a) => isCmd(a, 'api') && /\/comments(?:\?|$)/.test(a[1]), (a) => rawArrayPages([comments.get(Number(a[1].match(/issues\/(\d+)\//)[1])) || []])],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => {
       posted.push(a);
       const number = Number(a[2]);

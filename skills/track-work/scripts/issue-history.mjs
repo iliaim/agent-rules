@@ -1,4 +1,9 @@
-import { readObject } from './github-response.mjs';
+import {
+  hasCanonicalIssueCommentIdentity,
+  hasCanonicalIssueIdentity,
+  isRecord,
+  readObject,
+} from './github-response.mjs';
 import { isClaimComment } from './lease.mjs';
 
 export function latestReopenEpoch(events) {
@@ -19,6 +24,8 @@ export function needsReopenWitness(entries) {
 }
 
 export const REOPEN_CHECK_BATCH_SIZE = 25;
+export const CLAIMS_BATCH_SIZE = 20;
+export const CLAIMS_BATCH_COMMENTS_LIMIT = 100;
 
 const REOPEN_WITNESS = `query($owner:String!, $repository:String!, $number:Int!) {
   repository(owner:$owner, name:$repository) {
@@ -78,6 +85,142 @@ export function parseNoReopenBatch(repo, numbers, result) {
     confirmed.add(number);
   }
   return confirmed;
+}
+
+function isValidTimestamp(value) {
+  return typeof value === 'string' && Number.isFinite(Date.parse(value));
+}
+
+function hasHttpsCanonicalIssueUrl(url, repo, number) {
+  if (typeof url !== 'string') return false;
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.port || parsed.search || parsed.hash) {
+      return false;
+    }
+  } catch {
+    return false;
+  }
+  return hasCanonicalIssueIdentity({ number, html_url: url }, repo, number);
+}
+
+function mapGraphqlCommentNode(node, repo, number) {
+  if (!isRecord(node)) return null;
+  const id = node.databaseId;
+  if (!Number.isSafeInteger(id) || id < 1) return null;
+  if (typeof node.body !== 'string') return null;
+  if (!isValidTimestamp(node.createdAt)) return null;
+  if (!isValidTimestamp(node.updatedAt)) return null;
+  if (typeof node.url !== 'string') return null;
+  try {
+    const parsedUrl = new URL(node.url);
+    if (parsedUrl.protocol !== 'https:' || parsedUrl.username || parsedUrl.password || parsedUrl.port || parsedUrl.search) {
+      return null;
+    }
+  } catch {
+    return null;
+  }
+  let user = null;
+  if (node.author !== null && node.author !== undefined) {
+    if (!isRecord(node.author) || typeof node.author.login !== 'string' || !node.author.login) return null;
+    user = { login: node.author.login };
+  }
+  const comment = {
+    id,
+    body: node.body,
+    created_at: node.createdAt,
+    updated_at: node.updatedAt,
+    html_url: node.url,
+    issue_url: `https://api.github.com/repos/${repo}/issues/${number}`,
+    url: `https://api.github.com/repos/${repo}/issues/comments/${id}`,
+    user,
+  };
+  if (!hasCanonicalIssueCommentIdentity(comment, repo, number)) return null;
+  return comment;
+}
+
+// Bounded combined GraphQL batch read for read-only fleet claims audits.
+// Fetches issue identity/state, up to 100 comments, and reopen presence in one request per batch.
+// Any error, omission, identity/state mismatch, malformed comment, or truncated comment connection
+// (>100 comments) fails closed so the caller falls back to paginated REST /comments and /timeline.
+export function claimsBatchReadArgs(repo, numbers) {
+  const [owner, repository] = repo.split('/');
+  const valid = numbers.filter((number) => Number.isSafeInteger(number) && number > 0);
+  const selections = valid.map((number) => (
+    `    n${number}: issue(number:${number}) { number state url createdAt updatedAt comments(first:${CLAIMS_BATCH_COMMENTS_LIMIT}) { totalCount pageInfo { hasNextPage } nodes { databaseId body createdAt updatedAt url author { login } } } reopens: timelineItems(itemTypes:[REOPENED_EVENT], first:1) { totalCount pageInfo { hasNextPage } nodes { __typename } } }`
+  )).join('\n');
+  const query = `query($owner:String!, $repository:String!) {\n  repository(owner:$owner, name:$repository) {\n    nameWithOwner\n${selections}\n  }\n}`;
+  return ['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `repository=${repository}`];
+}
+
+export function parseClaimsBatch(repo, numbers, result) {
+  const entries = new Map();
+  const parsed = readObject(result, 'claims batch');
+  if (!parsed.ok) return entries;
+  if (parsed.value.errors !== undefined
+    && (!Array.isArray(parsed.value.errors) || parsed.value.errors.length > 0)) {
+    return entries;
+  }
+  const repository = parsed.value.data?.repository;
+  if (typeof repository?.nameWithOwner !== 'string'
+    || repository.nameWithOwner.toLowerCase() !== repo.toLowerCase()) {
+    return entries;
+  }
+  for (const number of numbers) {
+    if (!Number.isSafeInteger(number) || number <= 0) continue;
+    const observed = repository[`n${number}`];
+    if (!isRecord(observed)
+      || observed.number !== number
+      || observed.state !== 'OPEN'
+      || !hasHttpsCanonicalIssueUrl(observed.url, repo, number)
+      || !isValidTimestamp(observed.createdAt)
+      || !isValidTimestamp(observed.updatedAt)) {
+      continue;
+    }
+    const reopens = observed.reopens;
+    const noReopenConfirmed = Boolean(
+      reopens
+      && reopens.totalCount === 0
+      && reopens.pageInfo?.hasNextPage === false
+      && Array.isArray(reopens.nodes)
+      && reopens.nodes.length === 0,
+    );
+    const commentsConn = observed.comments;
+    if (!isRecord(commentsConn)
+      || !Number.isSafeInteger(commentsConn.totalCount)
+      || commentsConn.totalCount < 0
+      || typeof commentsConn.pageInfo?.hasNextPage !== 'boolean'
+      || !Array.isArray(commentsConn.nodes)) {
+      continue;
+    }
+    if (commentsConn.pageInfo.hasNextPage) {
+      // Truncated (>100 comments): fall back to paginated REST /comments while retaining
+      // confirmed no-reopen status when the connection metadata itself is self-consistent.
+      if (commentsConn.totalCount > CLAIMS_BATCH_COMMENTS_LIMIT && noReopenConfirmed) {
+        entries.set(number, { comments: null, noReopenConfirmed: true });
+      }
+      continue;
+    }
+    if (commentsConn.nodes.length !== commentsConn.totalCount
+      || commentsConn.nodes.length > CLAIMS_BATCH_COMMENTS_LIMIT) {
+      continue;
+    }
+    const comments = [];
+    const ids = new Set();
+    let commentsValid = true;
+    for (const node of commentsConn.nodes) {
+      const mapped = mapGraphqlCommentNode(node, repo, number);
+      if (!mapped || ids.has(mapped.id)) {
+        commentsValid = false;
+        break;
+      }
+      ids.add(mapped.id);
+      comments.push(mapped);
+    }
+    if (!commentsValid) continue;
+    entries.set(number, { comments, noReopenConfirmed });
+  }
+  return entries;
 }
 
 export function corroboratesClaimTimeline(issue, repo, comments, events, result) {

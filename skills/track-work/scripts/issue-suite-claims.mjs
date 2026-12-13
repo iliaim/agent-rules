@@ -1772,19 +1772,19 @@ test('claims --json lists every active claim with identity, claimedAt, lastActiv
   assert.equal(data.claims[0].ageHours, 1);
   assert.equal('fields' in data.claims[0], false);
   assert.deepEqual(data.claims[2].fields, { host: 'mini' });
-  // Batched GraphQL no-reopen pre-check replaces per-issue REST timeline fan-out; no branch lookups.
+  // Combined GraphQL batch replaces per-issue REST comment and timeline fan-out; no branch lookups.
   assert.deepEqual(data.coverage, {
     scope: 'all-open',
     eligible: 4,
     examined: 4,
-    callsUsed: 6,
-    discovery: { searchCalls: 1, commentCalls: 4 },
-    history: { needed: 3, batchCalls: 1, batchConfirmedNoReopen: 3, timelineCalls: 0, witnessCalls: 0, callsUsed: 1 },
+    callsUsed: 2,
+    discovery: { searchCalls: 1, commentBatchCalls: 1, commentCalls: 0 },
+    history: { needed: 3, batchCalls: 1, batchConfirmedNoReopen: 3, timelineCalls: 0, witnessCalls: 0, callsUsed: 0 },
     complete: true,
   });
-  assert.equal(claimsCommentsCalls(calls).length, 4);
+  assert.equal(claimsCommentsCalls(calls).length, 0);
   assert.equal(calls.filter((args) => args[0] === 'api' && args[1] === 'graphql').length, 1);
-  assert.equal(calls.filter((args) => String(args[1]).endsWith('/timeline')).length, 0);
+  assert.equal(calls.filter((args) => /\/issues\/\d+\/timeline(?:\?|$)/.test(String(args[1]))).length, 0);
   assert.equal(calls.some((args) => String(args[1]).includes('/commits?')), false);
 });
 
@@ -1877,7 +1877,8 @@ test('claims --within-hours narrows the one search to recently updated issues an
   assert.equal(data.coverage.scope, 'updated-within-6h');
   assert.equal(data.coverage.complete, true);
   assert.equal(data.claims.length, 1);
-  assert.equal(claimsCommentsCalls(calls).length, 1);
+  assert.equal(claimsCommentsCalls(calls).length, 0);
+  assert.equal(calls.filter((args) => args[0] === 'api' && args[1] === 'graphql').length, 1);
 });
 
 test('claims without --within-hours keeps the full search and reports scope all-open', async () => {
@@ -2140,30 +2141,37 @@ test('claims inventory counts the extra read and withholds inconsistent custody'
   assert.equal(await run(['claims', '--json', '--repo', REPO], deps), EXIT_CODES.INCOMPLETE);
   const data = JSON.parse(stdout.text());
   assert.equal(corroborations, 1);
-  assert.equal(data.coverage.callsUsed, 5);
+  assert.equal(data.coverage.callsUsed, 4);
+  assert.deepEqual(data.coverage.discovery, { searchCalls: 1, commentBatchCalls: 1, commentCalls: 0 });
   assert.deepEqual(data.coverage.history, {
     needed: 1,
     batchCalls: 1,
     batchConfirmedNoReopen: 0,
     timelineCalls: 1,
     witnessCalls: 1,
-    callsUsed: 3,
+    callsUsed: 2,
   });
   assert.equal(data.coverage.complete, false);
   assert.deepEqual(data.claims, []);
 });
 
-test('claims batches no-reopen checks across a 60-issue cohort while retaining authoritative reopen and same-second ordering', async () => {
+test('claims combines GraphQL comment and reopen batching across a 60-issue cohort while falling back for >100-comment and reopened issues', async () => {
   const entries = [];
-  // 40 non-reopened active claims (mix of live, idle, stale)
-  for (let n = 1; n <= 40; n++) {
+  // 39 non-reopened active claims (mix of live, idle, stale; #1 has a deleted author)
+  for (let n = 1; n <= 39; n++) {
     const createdAt = n <= 15 ? '2026-09-25T11:00:00Z' : n <= 30 ? '2026-09-25T04:00:00Z' : '2026-09-20T00:00:00Z';
-    entries.push({
-      number: n,
-      title: `active ${n}`,
-      comments: [quietClaimComment(n, n * 10 + 1, `Log · claimed: worker-${n}\nClaim token: tok-${n}`, createdAt)],
-    });
+    const comment = quietClaimComment(n, n * 10 + 1, `Log · claimed: worker-${n}\nClaim token: tok-${n}`, createdAt);
+    if (n === 1) comment.user = null;
+    entries.push({ number: n, title: `active ${n}`, comments: [comment] });
   }
+  // #40: non-reopened active claim beyond 100 comments -> must fall back to paginated REST /comments + /timeline
+  const manyComments = Array.from({ length: 101 }, (_, idx) => quietClaimComment(
+    40,
+    4000 + idx + 1,
+    idx === 100 ? 'Log · claimed: worker-40\nClaim token: tok-40' : `Ordinary note ${idx + 1}`,
+    idx === 100 ? '2026-09-25T11:20:00Z' : '2026-09-20T00:00:00Z',
+  ));
+  entries.push({ number: 40, title: 'active 40 over 100 comments', comments: manyComments });
   // 17 non-reopened inactive historical claims (claimed then handed off)
   for (let n = 41; n <= 57; n++) {
     entries.push({
@@ -2175,7 +2183,7 @@ test('claims batches no-reopen checks across a 60-issue cohort while retaining a
       ],
     });
   }
-  // 3 reopened issues requiring ordered REST timeline fallback:
+  // 3 reopened issues requiring ordered REST timeline fallback (comments still served from GraphQL batch):
   // #58: pre-reopen claim only -> must be excluded
   entries.push({
     number: 58,
@@ -2215,32 +2223,39 @@ test('claims batches no-reopen checks across a 60-issue cohort while retaining a
   assert.equal(data.coverage.complete, true);
   assert.equal(data.coverage.eligible, 60);
   assert.equal(data.coverage.examined, 60);
-  assert.deepEqual(data.coverage.discovery, { searchCalls: 1, commentCalls: 60 });
+  assert.deepEqual(data.coverage.discovery, { searchCalls: 1, commentBatchCalls: 3, commentCalls: 1 });
   assert.deepEqual(data.coverage.history, {
     needed: 60,
     batchCalls: 3,
     batchConfirmedNoReopen: 57,
     timelineCalls: 3,
     witnessCalls: 0,
-    callsUsed: 6,
+    callsUsed: 3,
   });
-  assert.equal(data.coverage.callsUsed, 67);
+  assert.equal(data.coverage.callsUsed, 8);
 
   const graphqlCalls = calls.filter((args) => args[0] === 'api' && args[1] === 'graphql');
-  const timelineCalls = calls.filter((args) => args[0] === 'api' && /\/issues\/\d+\/timeline$/.test(String(args[1])));
+  const commentCalls = claimsCommentsCalls(calls);
+  const timelineCalls = calls.filter((args) => args[0] === 'api' && /\/issues\/\d+\/timeline(?:\?|$)/.test(String(args[1])));
   assert.equal(graphqlCalls.length, 3);
   const batchSizes = graphqlCalls.map((args) => {
     const query = args.find((arg) => typeof arg === 'string' && arg.startsWith('query=')) || '';
     return [...query.matchAll(/n(\d+): issue\(number:\d+\)/g)].length;
   }).sort((a, b) => b - a);
-  assert.deepEqual(batchSizes, [25, 25, 10]);
+  assert.deepEqual(batchSizes, [20, 20, 20]);
   assert.deepEqual(
-    timelineCalls.map((args) => Number(String(args[1]).match(/issues\/(\d+)\/timeline$/)[1])).sort((a, b) => a - b),
+    commentCalls.map((args) => Number(String(args[1]).match(/issues\/(\d+)\/comments(?:\?|$)/)[1])),
+    [40],
+  );
+  assert.deepEqual(
+    timelineCalls.map((args) => Number(String(args[1]).match(/issues\/(\d+)\/timeline(?:\?|$)/)[1])).sort((a, b) => a - b),
     [58, 59, 60],
   );
 
-  // Exact lease outcomes: 40 non-reopened active + #59 post-reopen + #60 post-tie = 42 active claims.
+  // Exact lease outcomes: 39 non-reopened active + #40 (>100 comments REST fallback) + #59 post-reopen + #60 post-tie = 42 active claims.
   assert.equal(data.claims.length, 42);
+  assert.equal(data.claims.find((claim) => claim.number === 1)?.identity, 'worker-1');
+  assert.equal(data.claims.find((claim) => claim.number === 40)?.identity, 'worker-40');
   assert.equal(data.claims.some((claim) => claim.number === 58), false);
   assert.equal(data.claims.find((claim) => claim.number === 59)?.identity, 'post-59');
   assert.equal(data.claims.find((claim) => claim.number === 60)?.identity, 'post-tie-60');
@@ -2248,35 +2263,58 @@ test('claims batches no-reopen checks across a 60-issue cohort while retaining a
   // Text mode also exposes discovery, history, and coverage counts.
   const textRun = claimsScenario(entries);
   assert.equal(await run(['claims', '--repo', REPO], textRun.deps), EXIT_CODES.OK);
-  assert.match(textRun.stdout.text(), /Coverage: 60\/60 examined \(67 gh invocations, complete\) \[discovery: 1 search, 60 comments; history: 6 \(3 batch, 3 timeline; 57\/60 no-reopen confirmed\)\]/);
+  assert.match(textRun.stdout.text(), /Coverage: 60\/60 examined \(8 gh invocations, complete\) \[discovery: 1 search, 3 batch, 1 comments; history: 3 \(3 batch, 3 timeline; 57\/60 no-reopen confirmed\)\]/);
 });
 
-test('claims falls back to ordered REST timeline on GraphQL errors, partial pagination, and identity mismatches', async (t) => {
+test('claims falls back to REST comments and ordered REST timeline on GraphQL errors, partial pagination, malformed nodes, and identity mismatches', async (t) => {
   const token = '11111111-1111-4111-8111-111111111111';
   const issue1 = quietClaimIssue(1);
   const issue2 = quietClaimIssue(2);
+  const c1 = quietClaimComment(1, 101, `Log · claimed: w1\nClaim token: ${token}`, '2026-09-25T10:00:00Z');
+  const c2 = quietClaimComment(2, 201, `Log · claimed: w2\nClaim token: ${token}`, '2026-09-25T11:00:00Z');
   const baseComments = () => new Map([
-    [1, okJson([quietClaimComment(1, 101, `Log · claimed: w1\nClaim token: ${token}`, '2026-09-25T10:00:00Z')])],
-    [2, okJson([quietClaimComment(2, 201, `Log · claimed: w2\nClaim token: ${token}`, '2026-09-25T11:00:00Z')])],
+    [1, okJson([c1])],
+    [2, okJson([c2])],
   ]);
   const baseTimelines = () => new Map([
     [1, [{ event: 'reopened', created_at: '2026-09-25T10:30:00Z' }]],
     [2, []],
   ]);
+  const validNode = (comment, extra = {}) => ({
+    databaseId: comment.id,
+    body: comment.body,
+    createdAt: comment.created_at,
+    updatedAt: comment.created_at,
+    url: comment.html_url,
+    author: { login: 'worker' },
+    ...extra,
+  });
+  const validIssue = (number, comment, extra = {}) => ({
+    number,
+    state: 'OPEN',
+    url: `https://github.com/${REPO}/issues/${number}`,
+    createdAt: '2026-09-01T00:00:00Z',
+    updatedAt: '2026-09-25T11:00:00Z',
+    comments: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [validNode(comment)] },
+    reopens: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] },
+    ...extra,
+  });
 
-  const badBatchResponses = [
+  const fullFallbackBatchResponses = [
     ['provider HTTP error', { status: 1, stdout: '', stderr: 'HTTP 503' }],
     ['rejected subprocess', () => Promise.reject(new Error('network reset'))],
     ['malformed JSON', { status: 0, stdout: '{bad', stderr: '' }],
-    ['GraphQL errors array', okJson({ errors: [{ message: 'rate limit' }], data: { repository: { nameWithOwner: REPO, n1: { number: 1, state: 'OPEN', reopens: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] } } } } })],
-    ['wrong repository identity', okJson({ data: { repository: { nameWithOwner: 'elsewhere/other', n1: { number: 1, state: 'OPEN', reopens: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] } }, n2: { number: 2, state: 'OPEN', reopens: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] } } } } })],
-    ['mismatched issue number', okJson({ data: { repository: { nameWithOwner: REPO, n1: { number: 99, state: 'OPEN', reopens: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] } }, n2: { number: 2, state: 'CLOSED', reopens: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [] } } } } })],
-    ['partial pagination hasNextPage true', okJson({ data: { repository: { nameWithOwner: REPO, n1: { number: 1, state: 'OPEN', reopens: { totalCount: 0, pageInfo: { hasNextPage: true }, nodes: [] } }, n2: { number: 2, state: 'OPEN', reopens: { totalCount: 0, nodes: [] } } } } })],
-    ['contradictory nodes with zero count', okJson({ data: { repository: { nameWithOwner: REPO, n1: { number: 1, state: 'OPEN', reopens: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [{ __typename: 'ReopenedEvent' }] } }, n2: null } } })],
+    ['GraphQL errors array', okJson({ errors: [{ message: 'rate limit' }], data: { repository: { nameWithOwner: REPO, n1: validIssue(1, c1), n2: validIssue(2, c2) } } })],
+    ['wrong repository identity', okJson({ data: { repository: { nameWithOwner: 'elsewhere/other', n1: validIssue(1, c1), n2: validIssue(2, c2) } } })],
+    ['mismatched issue number and state', okJson({ data: { repository: { nameWithOwner: REPO, n1: validIssue(1, c1, { number: 99 }), n2: validIssue(2, c2, { state: 'CLOSED' }) } } })],
+    ['mismatched issue url and invalid timestamps', okJson({ data: { repository: { nameWithOwner: REPO, n1: validIssue(1, c1, { url: 'https://github.com/elsewhere/other/issues/1' }), n2: validIssue(2, c2, { createdAt: 'not-a-date' }) } } })],
+    ['comments hasNextPage true with unconfirmed reopen and totalCount mismatch', okJson({ data: { repository: { nameWithOwner: REPO, n1: validIssue(1, c1, { comments: { totalCount: 101, pageInfo: { hasNextPage: true }, nodes: [validNode(c1)] }, reopens: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [{ __typename: 'ReopenedEvent' }] } }), n2: validIssue(2, c2, { comments: { totalCount: 2, pageInfo: { hasNextPage: false }, nodes: [validNode(c2)] } }) } } })],
+    ['malformed comment url and invalid author object', okJson({ data: { repository: { nameWithOwner: REPO, n1: validIssue(1, c1, { comments: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [validNode(c1, { url: `https://github.com/${REPO}/issues/99#issuecomment-101` })] } }), n2: validIssue(2, c2, { comments: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [validNode(c2, { author: { login: '' } })] } }) } } })],
+    ['duplicate comment databaseId and omitted issue', okJson({ data: { repository: { nameWithOwner: REPO, n1: validIssue(1, c1, { comments: { totalCount: 2, pageInfo: { hasNextPage: false }, nodes: [validNode(c1), validNode(c1)] } }), n2: null } } })],
   ];
 
-  for (const [label, graphqlBatch] of badBatchResponses) {
-    await t.test(`${label} falls back to REST timeline and preserves reopen ordering`, async () => {
+  for (const [label, graphqlBatch] of fullFallbackBatchResponses) {
+    await t.test(`${label} falls back to REST comments and REST timeline and preserves reopen ordering`, async () => {
       const { deps, stdout, calls } = claimsOnlyDeps({
         issues: [issue1, issue2],
         comments: baseComments(),
@@ -2286,13 +2324,102 @@ test('claims falls back to ordered REST timeline on GraphQL errors, partial pagi
       assert.equal(await run(['claims', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
       const data = JSON.parse(stdout.text());
       assert.equal(data.coverage.complete, true);
+      assert.equal(data.coverage.discovery.commentBatchCalls, 1);
+      assert.equal(data.coverage.discovery.commentCalls, 2);
       assert.equal(data.coverage.history.batchCalls, 1);
       assert.equal(data.coverage.history.batchConfirmedNoReopen, 0);
       assert.equal(data.coverage.history.timelineCalls, 2);
-      assert.equal(calls.filter((args) => /\/issues\/\d+\/timeline$/.test(String(args[1]))).length, 2);
+      assert.equal(claimsCommentsCalls(calls).length, 2);
+      assert.equal(calls.filter((args) => /\/issues\/\d+\/timeline(?:\?|$)/.test(String(args[1]))).length, 2);
       assert.deepEqual(data.claims.map((claim) => claim.number), [2]);
     });
   }
+
+  await t.test('partial reopen pagination or contradictory reopen nodes keep GraphQL comments while falling back to REST timeline', async () => {
+    const graphqlBatch = okJson({
+      data: {
+        repository: {
+          nameWithOwner: REPO,
+          n1: validIssue(1, c1, { reopens: { totalCount: 0, pageInfo: { hasNextPage: true }, nodes: [] } }),
+          n2: validIssue(2, c2, { reopens: { totalCount: 0, pageInfo: { hasNextPage: false }, nodes: [{ __typename: 'ReopenedEvent' }] } }),
+        },
+      },
+    });
+    const { deps, stdout, calls } = claimsOnlyDeps({
+      issues: [issue1, issue2],
+      comments: baseComments(),
+      timelines: baseTimelines(),
+      graphqlBatch,
+    });
+    assert.equal(await run(['claims', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+    const data = JSON.parse(stdout.text());
+    assert.equal(data.coverage.complete, true);
+    assert.equal(data.coverage.discovery.commentBatchCalls, 1);
+    assert.equal(data.coverage.discovery.commentCalls, 0);
+    assert.equal(data.coverage.history.batchConfirmedNoReopen, 0);
+    assert.equal(data.coverage.history.timelineCalls, 2);
+    assert.equal(claimsCommentsCalls(calls).length, 0);
+    assert.deepEqual(data.claims.map((claim) => claim.number), [2]);
+  });
+
+  await t.test('partial batch with one omitted issue and one deleted-author issue falls back only for the omitted issue', async () => {
+    const graphqlBatch = okJson({
+      data: {
+        repository: {
+          nameWithOwner: REPO,
+          n1: null,
+          n2: validIssue(2, c2, {
+            comments: { totalCount: 1, pageInfo: { hasNextPage: false }, nodes: [validNode(c2, { author: null })] },
+          }),
+        },
+      },
+    });
+    const { deps, stdout, calls } = claimsOnlyDeps({
+      issues: [issue1, issue2],
+      comments: baseComments(),
+      timelines: baseTimelines(),
+      graphqlBatch,
+    });
+    assert.equal(await run(['claims', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+    const data = JSON.parse(stdout.text());
+    assert.equal(data.coverage.complete, true);
+    assert.deepEqual(data.coverage.discovery, { searchCalls: 1, commentBatchCalls: 1, commentCalls: 1 });
+    assert.deepEqual(data.coverage.history, {
+      needed: 2,
+      batchCalls: 1,
+      batchConfirmedNoReopen: 1,
+      timelineCalls: 1,
+      witnessCalls: 0,
+      callsUsed: 1,
+    });
+    assert.deepEqual(claimsCommentsCalls(calls).map((args) => args[1]), [`repos/${REPO}/issues/1/comments?per_page=100`]);
+    assert.deepEqual(data.claims.map((claim) => claim.number), [2]);
+  });
+
+  await t.test('search-advertised >100-comment issue routes directly to REST comments plus reopen-only GraphQL batch', async () => {
+    const overLimitIssue = { ...quietClaimIssue(10), comments: 150 };
+    const overLimitComment = quietClaimComment(10, 1001, `Log · claimed: w10\nClaim token: ${token}`, '2026-09-25T11:00:00Z');
+    const { deps, stdout, calls } = claimsOnlyDeps({
+      issues: [overLimitIssue, issue2],
+      comments: new Map([[10, okJson([overLimitComment])], [2, okJson([c2])]]),
+      timelines: new Map([[10, []], [2, []]]),
+    });
+    assert.equal(await run(['claims', '--json', '--repo', REPO], deps), EXIT_CODES.OK, stdout.text());
+    const data = JSON.parse(stdout.text());
+    assert.equal(data.coverage.complete, true);
+    assert.deepEqual(data.coverage.discovery, { searchCalls: 1, commentBatchCalls: 1, commentCalls: 1 });
+    assert.deepEqual(data.coverage.history, {
+      needed: 2,
+      batchCalls: 2,
+      batchConfirmedNoReopen: 2,
+      timelineCalls: 0,
+      witnessCalls: 0,
+      callsUsed: 1,
+    });
+    assert.equal(data.coverage.callsUsed, 4);
+    assert.deepEqual(claimsCommentsCalls(calls).map((args) => args[1]), [`repos/${REPO}/issues/10/comments?per_page=100`]);
+    assert.deepEqual(data.claims.map((claim) => claim.number), [10, 2]);
+  });
 
   await t.test('GraphQL failure combined with REST timeline failure stays incomplete', async () => {
     const { deps, stdout } = claimsOnlyDeps({
@@ -2306,6 +2433,8 @@ test('claims falls back to ordered REST timeline on GraphQL errors, partial pagi
     const data = JSON.parse(stdout.text());
     assert.equal(data.coverage.complete, false);
     assert.deepEqual(data.failedCandidates, [{ number: 1, code: 'request-failed' }]);
+    assert.equal(data.coverage.discovery.commentBatchCalls, 1);
+    assert.equal(data.coverage.discovery.commentCalls, 2);
     assert.equal(data.coverage.history.batchCalls, 1);
     assert.equal(data.coverage.history.batchConfirmedNoReopen, 0);
     assert.equal(data.coverage.history.timelineCalls, 2);

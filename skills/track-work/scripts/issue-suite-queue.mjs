@@ -246,7 +246,8 @@ test('sweep lists held quiet claims youngest first so claims only a few days old
 test('sweep reports an unreadable issue as incomplete and rejects positional arguments', async () => {
   const bad = sweepDeps({ claims: new Map([[1, []]]) });
   const base = bad.deps.gh;
-  bad.deps.ghAsync = async (args) => (/\/issues\/1\/comments$/.test(String(args[1])) ? { status: 1, stdout: '', stderr: 'boom' } : base(args));
+  bad.deps.ghAsync = async (args) => (args[1] === 'graphql' || /\/issues\/1\/comments(?:\?|$)/.test(String(args[1]))
+    ? { status: 1, stdout: '', stderr: 'boom' } : base(args));
   assert.equal(await run(['sweep', '--json', '--repo', REPO], bad.deps), EXIT_CODES.INCOMPLETE);
   assert.equal(JSON.parse(bad.stdout.text()).complete, false);
   const pos = sweepDeps();
