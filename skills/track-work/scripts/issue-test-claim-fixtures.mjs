@@ -175,12 +175,14 @@ const FIELD_COMMENT = (calls) => calls.map((args) => args[args.indexOf('--body')
 
 // --- ready: one ordered answer to "what can I start" (FightCard #17250 slice 1) ---
 
-function handoffHarness() {
+function handoffHarness(blockers = [{ number: 43 }]) {
   const identity = 'feature-x · widgets';
   const comments = [{ body: `Log · claimed: ${identity}\nClaim token: 11111111-1111-4111-8111-111111111111`, created_at: '2026-09-25T11:00:00Z' }];
   const posted = [];
   const made = makeDeps({ gh: routerGh([
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, okJson({ number: 5, state: 'open', title: 'task', body: '', labels: [], html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` })],
+    [(a) => isCmd(a, 'api') && a[1].endsWith('/dependencies/blocked_by'), blockers === null
+      ? { status: 1, stderr: 'HTTP 502', stdout: '' } : okJson(blockers)],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson([])],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => {
@@ -191,7 +193,7 @@ function handoffHarness() {
     }],
   ]) });
   const handoff = (text, ...extra) => run(['log', '5', 'handoff', text, '--as', identity, '--repo', REPO, ...extra], made.deps);
-  return { ...made, posted, handoff };
+  return { ...made, comments, posted, handoff, setBlockers: value => { blockers = value; } };
 }
 
 // Prose lines that look like the state line to a loose reader (any whitespace, any case, any position).
@@ -210,11 +212,13 @@ const HOSTILE_PROSE = [
 
 const STATE_VALUES = ['ready', 'waiting #43', 'waiting until 2026-12-01', 'owner', 'verify #99'];
 
-function stateHarness(initialComments = [], issueState = 'open', timeline = []) {
+function stateHarness(initialComments = [], issueState = 'open', timeline = [], blockers = [{ number: 43 }]) {
   const comments = [...initialComments];
   const posted = [];
   const made = makeDeps({ gh: routerGh([
     [(a) => isCmd(a, 'api') && a[1] === `repos/${REPO}/issues/5`, () => okJson({ number: 5, title: 'A started issue', labels: [], body: '', state: issueState, html_url: `https://github.com/${REPO}/issues/5`, url: `https://api.github.com/repos/${REPO}/issues/5` })],
+    [(a) => isCmd(a, 'api') && a[1].endsWith('/dependencies/blocked_by'), blockers === null
+      ? { status: 1, stderr: 'HTTP 502', stdout: '' } : okJson(blockers)],
     [(a) => isCmd(a, 'api') && a[1].includes('/timeline'), okJson(timeline)],
     [(a) => isCmd(a, 'api') && a[1].includes('/comments'), () => okJson(comments)],
     [(a) => isCmd(a, 'issue', 'comment'), (a) => {

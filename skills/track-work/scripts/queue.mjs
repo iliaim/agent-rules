@@ -5,7 +5,7 @@ import { realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { evaluateIssueEligibility, parseReviewInstant, parseWaitRecord } from './eligibility-core.mjs';
 import { isIssueComment, isTimelineEvent, processSucceeded, readPaginated } from './github-response.mjs';
-import { currentClaimComments } from './issue-history.mjs';
+import { commentsAfterLatestReopen, currentClaimComments, latestReopenEpoch } from './issue-history.mjs';
 import { readNextState } from './issue-log.mjs';
 import { activeClaimStatus, claimCustodyMetadata, isClaimComment, leaseProjection } from './lease.mjs';
 import { resolveGhBin, runProcess } from './issue-runtime.mjs';
@@ -290,8 +290,29 @@ function priorStart(issue, history) {
   return false;
 }
 
-function auditClaim(history, now) {
-  const unknown = { custody: 'unknown', claimStatus: 'unknown', active: null, lastRelease: null, commentWait: null };
+// Comment state can expose drift. Only canonical body/native evidence governs admission.
+function unbackedDependencyWait(issue, comments, repo) {
+  for (const comment of [...comments].reverse()) {
+    const state = readNextState(comment.body);
+    const handoff = comment.body.startsWith('Log · handoff:');
+    const recorded = /^waiting #([1-9]\d{0,8})$/.exec(state ?? '')?.[1];
+    const unverified = handoff ? /(?:^|\n)Unverified dependency wait: #([1-9]\d{0,8})\s*$/.exec(comment.body)?.[1] : null;
+    const dependency = Number(recorded ?? unverified);
+    if (!dependency) {
+      if (state || handoff) return null;
+      continue;
+    }
+    if (parseWaitRecord(issue.body)?.dependency === dependency) return null;
+    if (issue.blockedBy?.nodes?.some(node => node?.number === dependency)) return null;
+    const backing = fullConnection(issue.blockedBy) ? 'missing' : 'unknown';
+    const repair = backing === 'missing' ? `link ${issue.number} --blocked-by ${dependency} --repo ${repo}` : null;
+    return { dependency, url: comment.html_url, backing, repair };
+  }
+  return null;
+}
+
+function auditClaim(issue, history, now, repo) {
+  const unknown = { custody: 'unknown', claimStatus: 'unknown', active: null, lastRelease: null, commentWait: null, dependencyWaitDiscrepancy: null };
   if (!history) return unknown;
   const current = currentClaimComments({ state: 'open' }, history.comments, history.events);
   if (!current.ok) return unknown;
@@ -302,7 +323,8 @@ function auditClaim(history, now) {
   const next = [...current.comments].reverse().map(comment => readNextState(comment.body)).find(Boolean);
   const waitUntil = next?.startsWith('waiting until ') ? parseReviewInstant(next.slice('waiting until '.length)) : null;
   const commentWait = waitUntil === null ? null : { until: new Date(waitUntil).toISOString(), due: waitUntil <= now.getTime() };
-  if (!active) return { custody: 'unclaimed', claimStatus: 'unclaimed', active: null, lastRelease, commentWait };
+  const dependencyWaitDiscrepancy = unbackedDependencyWait(issue, commentsAfterLatestReopen(history.comments, history.events, latestReopenEpoch(history.events)), repo);
+  if (!active) return { custody: 'unclaimed', claimStatus: 'unclaimed', active: null, lastRelease, commentWait, dependencyWaitDiscrepancy };
   if (!active.token || !active.identity || !Number.isFinite(active.lastActivityAt)) return unknown;
   const lease = leaseProjection(active, now.getTime());
   const releaseOnly = active.releaseOnly ? claimCustodyMetadata(active, now.getTime()).activity : null;
@@ -319,7 +341,7 @@ function auditClaim(history, now) {
       activityAgeMs: now.getTime() - active.lastActivityAt,
       lease, releaseOnly,
     },
-    lastRelease, commentWait,
+    lastRelease, commentWait, dependencyWaitDiscrepancy,
   };
 }
 
@@ -343,7 +365,7 @@ export function readQueue({ repo, gh, clock = () => new Date() }) {
   for (const issue of issues.values()) {
     const eligibility = issueEligibility(issue, issues, waitTargets, repo, now);
     const history = graphHistory(issue, repo) || restHistory(issue, repo, readRest);
-    const audit = auditClaim(history, now);
+    const audit = auditClaim(issue, history, now, repo);
     // Match ready's conservative discovery semantics. An expired unreleased claim
     // can be claimed under exact admission without becoming unclaimed in this report.
     const ready = eligibility.eligible === false || ['held', 'release-only'].includes(audit.custody) || audit.commentWait?.due === false

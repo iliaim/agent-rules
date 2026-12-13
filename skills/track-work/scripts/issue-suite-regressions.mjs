@@ -270,6 +270,7 @@ for (const [name, argv] of [
 test('link: adds --parent and --blocked-by to an existing issue', async () => {
   const { deps } = makeDeps({
     gh: routerGh([
+      [(a) => isCmd(a, 'api') && a[1].endsWith('/dependencies/blocked_by'), okJson([{ number: 11 }, { number: 12 }])],
       [(a) => isCmd(a, 'issue', 'edit'), (a) => {
         assert.equal(a[a.indexOf('--parent') + 1], '10');
         assert.equal(a[a.indexOf('--add-blocked-by') + 1], '11,12');
@@ -279,6 +280,17 @@ test('link: adds --parent and --blocked-by to an existing issue', async () => {
   });
   const code = await run(['link', '5', '--parent', '10', '--blocked-by', '11,12', '--repo', REPO], deps);
   assert.equal(code, EXIT_CODES.OK);
+});
+
+test('link: accepted edit with absent or unreadable native edge reports incomplete audit', async () => {
+  for (const read of [okJson([]), { status: 1, stdout: '', stderr: 'HTTP 502' }]) {
+    const { deps, stderr } = makeDeps({ gh: routerGh([
+      [(a) => isCmd(a, 'issue', 'edit'), { status: 0, stdout: '', stderr: '' }],
+      [(a) => isCmd(a, 'api') && a[1].endsWith('/dependencies/blocked_by'), read],
+    ]) });
+    assert.equal(await run(['link', '5', '--blocked-by', '11', '--repo', REPO], deps), EXIT_CODES.MUTATION_AUDIT_INCOMPLETE);
+    assert.match(stderr.text(), /before retrying/);
+  }
 });
 
 test('link: requires at least one of --parent or --blocked-by', async () => {
