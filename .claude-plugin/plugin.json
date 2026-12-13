@@ -1,6 +1,6 @@
 {
   "name": "core-workflow",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Core coding-agent workflow skills for GitHub issue and PR tracking (track-work) and concise, necessity-checked user requests (ask-smart-questions).",
   "author": {
     "name": "Ilia Imerlishvili",
