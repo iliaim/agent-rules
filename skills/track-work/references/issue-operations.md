@@ -27,7 +27,8 @@
   `--owner-file` when the host can name the session (that record is what lets anyone later show the
   session has ended). Exit 4 means the issue is ineligible or another agent holds the claim; do not continue.
   Unleased claims keep first-holds behaviour: quiet age never releases or replaces them. Leased claims
-  (opted into with `--lease-ttl` or supplied by matching `claimLeasePolicy` labels) must be renewed with
+  (opted into with `--lease-ttl`, capped by `TRACK_WORK_WAKE_CLAIM_LEASE_MINUTES`, or supplied by matching
+  `claimLeasePolicy` labels) must be renewed with
   `renew N --as IDENTITY --claim-token TOKEN` or any matching token `Log ·` activity before the TTL.
   At the escalation interval, `claim N --take-over` may name the active token; after TTL, plain `claim N`
   may take the expired claim. An expired holder can renew if nobody has replaced it. For unleased claims,
@@ -44,8 +45,10 @@
   and extend a leased claim. A `log N finding|verified|blocked` written with the current token and
   identity also renews it. Renewal is refused after another claim becomes active.
 - **Lease flags:** `claim N --lease-ttl MINUTES [--lease-escalate MINUTES]` opts into a renewable lease.
-  Without flags, `.github/track-work.json` `claimLeasePolicy` picks the minimum `ttlMinutes` across
-  matching `labels` (or `default` when none match); without either source, the claim stays unleased.
+  Without explicit flags, `TRACK_WORK_WAKE_CLAIM_LEASE_MINUTES` (1 to 1440) caps the lease for automated
+  wake runs (never lengthening a shorter matching label policy), and `.github/track-work.json`
+  `claimLeasePolicy` picks the minimum `ttlMinutes` across matching `labels` (or `default` when none
+  match); without any of these sources, the claim stays unleased.
   `lease N --json` exposes lease progress and fresh/stale/expired state.
 - **Several chats in one checkout:** `claim N --owner-file <file>` records which chat holds the claim.
   The file is a JSON object with non-empty string fields `provider`, `nativeId`, `host`, `cwd` (an
