@@ -7,24 +7,33 @@ export function runProcess(cmd, args, opts = {}) {
   const dir = nodeFs.mkdtempSync(join(os.tmpdir(), 'track-work-gh-'));
   const stdoutPath = join(dir, 'stdout');
   const stderrPath = join(dir, 'stderr');
-  const stdoutFd = nodeFs.openSync(stdoutPath, 'w');
-  const stderrFd = nodeFs.openSync(stderrPath, 'w');
+  let stdoutFd = null;
+  let stderrFd = null;
   let result;
+  let stdout;
+  let stderr;
   try {
+    stdoutFd = nodeFs.openSync(stdoutPath, 'w');
+    stderrFd = nodeFs.openSync(stderrPath, 'w');
     // `timeoutMs` is optional; without it a call waits as long as it always did. A call that outlives it is killed
     // and comes back with error.code ETIMEDOUT, so callers treat it like any other failed process.
-    result = spawnSync(cmd, args, {
-      input: opts.input,
-      stdio: ['pipe', stdoutFd, stderrFd],
-      ...(opts.timeoutMs ? { timeout: opts.timeoutMs, killSignal: 'SIGKILL' } : {}),
-    });
+    try {
+      result = spawnSync(cmd, args, {
+        input: opts.input,
+        stdio: ['pipe', stdoutFd, stderrFd],
+        ...(opts.timeoutMs ? { timeout: opts.timeoutMs, killSignal: 'SIGKILL' } : {}),
+      });
+    } finally {
+      if (stdoutFd !== null) { nodeFs.closeSync(stdoutFd); stdoutFd = null; }
+      if (stderrFd !== null) { nodeFs.closeSync(stderrFd); stderrFd = null; }
+    }
+    stdout = nodeFs.readFileSync(stdoutPath, 'utf8');
+    stderr = nodeFs.readFileSync(stderrPath, 'utf8');
   } finally {
-    nodeFs.closeSync(stdoutFd);
-    nodeFs.closeSync(stderrFd);
+    if (stdoutFd !== null) try { nodeFs.closeSync(stdoutFd); } catch { /* ignore */ }
+    if (stderrFd !== null) try { nodeFs.closeSync(stderrFd); } catch { /* ignore */ }
+    try { nodeFs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort cleanup */ }
   }
-  const stdout = nodeFs.readFileSync(stdoutPath, 'utf8');
-  const stderr = nodeFs.readFileSync(stderrPath, 'utf8');
-  try { nodeFs.rmSync(dir, { recursive: true, force: true }); } catch { /* best effort cleanup */ }
   return {
     status: result.status,
     signal: result.signal || null,
