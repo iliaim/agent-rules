@@ -62,6 +62,17 @@ repository-supplied launch line when present (for example a pinned-Node wrapper)
 node <track-work-directory>/scripts/issue.mjs <command> ...
 ```
 
+Quick syntax cheatsheet:
+
+```text
+new <kind> "<title>" --parent N --body-file <path>
+# Acceptance criteria in --body-file: - [ ] ACn: <criterion>
+claim N --as "<agent>"
+log N verified "ACn ✔ <scenario/result> <url>"
+close N --done "<summary>" [--success "<check> <url>"]
+close N --done "<summary>" --deferred-to <Verify N>
+```
+
 `--help` is local and lists supported commands. The helper handles issue operations; PRs use `gh pr`
 or repository delivery tooling. Do not infer extra commands or flags from prose.
 
@@ -101,7 +112,8 @@ explains coverage, the difference from admission, and how to start using the ski
 
 To see every active claim, use read-only `claims [--json]`; optional `--provider/--host/--session/--orchestrator` on `claim` are informational labels only. See [issue operations](references/issue-operations.md).
 
-Claims are unleased unless `claim` receives `--lease-ttl` (optionally `--lease-escalate`) or a matching
+Claims are unleased unless `claim` receives `--lease-ttl` (optionally `--lease-escalate`),
+`TRACK_WORK_WAKE_CLAIM_LEASE_MINUTES` (1 to 1440) caps the lease for automated wake runs, or a matching
 label policy in `.github/track-work.json` supplies the lease. Keep leased work progressing before its
 TTL with `renew N --as IDENTITY --claim-token TOKEN` or another matching token log.
 

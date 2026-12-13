@@ -43,6 +43,8 @@ export function closureCommentMatches(comment, flags, closureKey, repo = null, i
 
 const VERIFY_RESULT = /^(pass|fail|inconclusive)\s*[:\-–—]\s*(.+)$/i;
 
+export const CLOSURE_FIELD_BOUNDARY_RE = /^(?:Done:|Evidence:|Closure key:|Disposition:|Success check:|Verification deferred to #\d+$)/i;
+
 export function parseDoneClosure(comment, issueNumber, repo, verify = false) {
   const body = comment.body || '';
   const lines = body.split(/\r?\n/);
@@ -55,7 +57,16 @@ export function parseDoneClosure(comment, issueNumber, repo, verify = false) {
   if (successMarkers.length > 1 || deferredMarkers.length > 1 || keyMarkers.length !== 1) return { ok: false };
   if (successMarkers.some((line) => !/^Success check: .+$/.test(line))) return { ok: false };
   if (deferredMarkers.some((line) => !/^Verification deferred to #\d+$/.test(line))) return { ok: false };
-  const success = successMarkers[0]?.slice('Success check: '.length);
+  const successIdx = lines.findIndex((line) => /^Success check:/i.test(line));
+  let success;
+  if (successIdx !== -1) {
+    const successLines = [lines[successIdx].slice('Success check: '.length)];
+    for (let i = successIdx + 1; i < lines.length; i++) {
+      if (CLOSURE_FIELD_BOUNDARY_RE.test(lines[i])) break;
+      successLines.push(lines[i]);
+    }
+    success = successLines.join('\n');
+  }
   const deferredMatch = deferredMarkers[0]?.match(/^Verification deferred to #(\d+)$/);
   const evidence = lines.filter((line) => /^Evidence:/i.test(line));
   if (evidence.length !== 1 || !/^Evidence: .+$/.test(evidence[0])) return { ok: false };

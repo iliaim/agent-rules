@@ -166,20 +166,20 @@ export function evaluateDoneClosePlan({ issue, number, repo, flags, closureKey, 
   if (flags.success && !hasExternalDurablePointer(flags.success, number, repo)) {
     print('stdout', msg('Success check has no durable evidence pointer',
       'a free-text assertion cannot be checked later',
-      'include the check URL or linked issue in --success, or defer it to a Verify issue'));
+      'include the check URL or linked issue in --success (e.g. --success "verified live response on https://example.com/ — 200 OK"), or defer it to a Verify issue'));
     return reject();
   }
   if (flags.success && !hasEvidenceContext(flags.success)) {
     print('stdout', msg('Success check has no observation context',
       evidenceContextProblem(flags.success),
-      'describe the check and result, then include its URL or linked issue in --success'));
+      'describe the check and result, then include its URL or linked issue in --success (e.g. --success "verified live headers on https://example.com/ returned 304")'));
     return reject();
   }
   if (flags.success && !hasPositiveSuccessResult(flags.success)) {
     print('stdout', msg(
       'Success check is not a positive result',
       positiveSuccessProblem(flags.success),
-      'record a passing or positively observed result, or defer the criterion to a Verify issue'
+      'record a passing or positively observed result (e.g. --success "checked live route on https://example.com/ — passed"), or defer the criterion to a Verify issue'
     ));
     return reject();
   }
@@ -187,7 +187,9 @@ export function evaluateDoneClosePlan({ issue, number, repo, flags, closureKey, 
     print('stdout', msg('Success check issue pointer is not resolvable', 'a referenced issue must exist and cannot be the issue being closed', 'repair the success evidence pointer or defer the criterion to Verify'));
     return reject();
   }
-  if (!validatePullRequestPointers(repo, number, `${flags.done}\n${flags.success || ''}`, isVerifyIssue ? verifyParentNumber(issue, repo) : null)) return reject();
+  const parentNumber = isVerifyIssue ? verifyParentNumber(issue, repo) : null;
+  if (!validatePullRequestPointers(repo, number, flags.done, parentNumber)) return reject();
+  if (flags.success && !validatePullRequestPointers(repo, number, flags.success, parentNumber, { allowChildIssues: isEpicIssue })) return reject();
   const terminalResult = /^\s*(pass|fail|inconclusive)\s*[:\-–—]/i.test(flags.done);
   if (isVerifyIssue && !terminalResult) {
     print('stdout', msg(

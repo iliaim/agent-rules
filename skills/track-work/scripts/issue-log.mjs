@@ -53,7 +53,7 @@ export function normalizeLogContent(raw) {
 
 // A handoff that stops with work left states the issue's next state in one exact form, `--state <value>`,
 // each value naming a record that already exists (a `Needs: #N` dependency, `Review by:` for a dated event, the
-// `needs:owner` label, a `Verify:` child). The helper checks only that value; it reads no prose. The stated value
+// `needs:owner` label, a `Verify:` child). The helper accepts only that value; the one prose it reads is the owner-decision hold warning below. The stated value
 // lands in the comment as one `Next state:` line. A missing or invalid value never refuses the handoff.
 export const NEXT_STATE_FORMS = 'ready | waiting #N | waiting until YYYY-MM-DD | owner | verify #N';
 export const NO_NEXT_STATE_ADVICE = `Note: this handoff states no next state. Add \`--state\` with one of: ${NEXT_STATE_FORMS}. A wait on another issue names that issue; a date belongs only to a wait on a dated event.`;
@@ -81,4 +81,23 @@ export function parseNextState(value) {
     if (day.getUTCFullYear() !== Number(match[1]) || day.getUTCMonth() !== Number(match[2]) - 1 || day.getUTCDate() !== Number(match[3])) return null;
   }
   return value;
+}
+
+// A hold that cites an "owner decision" must link the owner's own words, or it is an agent hold that can be removed.
+// Report-only: callers print the warning and never change an exit code. The owner's words are a comment link
+// (`#issuecomment-`), a quoted line (`> ...`), a quoted sentence of three or more words, or a `Decide: #N` /
+// `Decide #N` reference to the question the owner answered, all within the paragraph that cites the decision.
+const OWNER_DECISION_CITATION = /\bowner(?:['\u2019]s)?[\s-]+(?:decisions?|decided|chose|choices?|approved|approval|calls?|rulings?)\b|\b(?:decisions?|decided|chosen|approved|ruled|called)\s+by\s+(?:the\s+)?owner\b/i;
+const OWNER_WORDS_LINK = /#issuecomment-\d+|^\s*>\s*\S|["\u201c][^"\u201d\n]*\S+\s+\S+\s+\S+[^"\u201d\n]*["\u201d]|\bDecide:?\s+#\d+/im;
+
+export function citesOwnerDecisionWithoutWords(text) {
+  // Owner words count only in the paragraph that cites the decision, so a link elsewhere cannot vouch for it.
+  return String(text ?? '').split(/\n\s*\n/)
+    .some((paragraph) => OWNER_DECISION_CITATION.test(paragraph) && !OWNER_WORDS_LINK.test(paragraph));
+}
+
+export function ownerDecisionHoldWarning(where) {
+  return `issue.mjs: WARNING: ${where} cites an owner decision but links none of the owner's words. `
+    + 'Without them this is an agent hold, and it can be removed (no artificial clock windows or named-agent waits). '
+    + "Fix: link the owner's words (a Decide: issue answer, an `issue.mjs answer` record, or a quoted chat line), or remove the hold. Nothing was blocked.";
 }

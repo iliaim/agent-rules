@@ -23,7 +23,20 @@ export function evaluateLeaseAge({ lastActivityAt, nowMs, staleDays, idleMs = DE
   };
 }
 
-function claimIdentityFromBody(body) {
+export const WAKE_CLAIM_LEASE_VARIABLE = 'TRACK_WORK_WAKE_CLAIM_LEASE_MINUTES';
+
+/**
+ * Short lease an automated wake run's claim gets, from TRACK_WORK_WAKE_CLAIM_LEASE_MINUTES (1 to 1440), or null.
+ * Runners may set it so `issue.mjs claim` uses a shorter lease cap unless `--lease-ttl` is given explicitly.
+ */
+export function wakeClaimLease(env = process.env) {
+  const value = String(env?.[WAKE_CLAIM_LEASE_VARIABLE] ?? '');
+  if (!/^[1-9]\d{0,3}$/.test(value) || Number(value) > 1440) return null;
+  const ttlMinutes = Number(value);
+  return { ttlMinutes, escalateMinutes: ttlMinutes >= 2 ? Math.max(1, Math.floor(ttlMinutes * 2 / 3)) : null };
+}
+
+export function claimIdentityFromBody(body) {
   // Stop at the first CR or LF: a comment saved with CRLF (or a stray CR) must not yield an identity carrying a \r
   // that no `--as` value can reproduce.
   const match = (body || '').match(/^Log · claimed: ([^\r\n]+)/);
@@ -193,8 +206,11 @@ export function evaluateClaimAvailability({ identity, owner = null, comments, no
   if (!Number.isFinite(active.lastActivityAt)) {
     return { claimable: null, status: 'invalid-activity', active };
   }
-  if (isOwnClaim(active, identity, owner)) return { claimable: true, status: 'already-owned', active };
   const projection = leaseProjection(active, nowMs);
+  // An owner-less (legacy) claim is "mine" only by display name, so once its lease has expired it proves nothing about
+  // this session. An expired legacy claim is replaced like any expired lease; a claim with an owner record still matches by owner tuple.
+  const expiredLegacy = !owner && active.ownerStatus === 'legacy' && projection?.state === 'expired';
+  if (!expiredLegacy && isOwnClaim(active, identity, owner)) return { claimable: true, status: 'already-owned', active };
   if (projection?.state === 'expired') return { claimable: true, status: 'lease-expired', active, takeoverEligible: true };
   if (projection?.state === 'stale') return { claimable: false, status: 'lease-stale', active, takeoverEligible: true };
   return { claimable: false, status: 'active-claim', active };

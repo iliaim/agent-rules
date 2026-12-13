@@ -241,7 +241,7 @@ function isIssueListItem(item, { closed = false, repo = null } = {}) {
       && isTimestamp(item.closed_at)));
 }
 
-function isIssueDetail(item) {
+export function isIssueDetail(item) {
   return isRecord(item)
     && (item.state === 'open' || item.state === 'closed')
     && typeof item.title === 'string'
