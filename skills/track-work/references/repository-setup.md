@@ -21,7 +21,8 @@ applicable and resolve the script relative to the installed skill.
 node <track-work-directory>/scripts/queue.mjs --repo owner/name
 ```
 
-This JSON report covers all open GitHub issues observed during the scan, including unlabeled issues.
+This JSON report covers all open GitHub issues observed during the scan, including unlabeled issues,
+except those matching the repository's `automationTitlePrefixes` (see below).
 It uses Track Work's issue-level rules and current-period claim replay. Each row shows eligibility,
 custody, lease state, prior-start evidence, and advisory `ready`. An unreleased expired claim stays
 out of `ready`, matching the existing ready list's conservative treatment. The exact claim command

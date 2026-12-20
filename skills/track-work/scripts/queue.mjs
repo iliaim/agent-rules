@@ -190,9 +190,10 @@ function fillClaimHistory(issues, repo, read) {
   }
 }
 
-function readWaitTargets(issues, repo, read) {
+// Only queued issues' wait records are read; any observed open issue is a known target.
+function readWaitTargets(queued, issues, repo, read) {
   const targets = new Set();
-  for (const issue of issues.values()) {
+  for (const issue of queued.values()) {
     const dependency = parseWaitRecord(issue.body)?.dependency;
     if (issueNumber(dependency) && !issues.has(dependency)) targets.add(dependency);
   }
@@ -382,6 +383,13 @@ function auditClaim(issue, history, now, repo) {
   };
 }
 
+// Malformed settings could hide work behind an unintended prefix, so they fail closed before any fetch.
+function validSettings(settings) {
+  return settings !== null && typeof settings === 'object' && settings.invalid !== true
+    && Array.isArray(settings.automationTitlePrefixes)
+    && settings.automationTitlePrefixes.every(prefix => typeof prefix === 'string' && prefix.length > 0);
+}
+
 // Optional scope is an independently enumerated complete list of open { id, number } pairs.
 // Settings follow .github/track-work.json; automation-prefixed issues are left out as in claims and backlog.
 export function readQueue({ repo, gh, scope, clock = () => new Date(), settings = DEFAULT_SETTINGS }) {
@@ -389,14 +397,15 @@ export function readQueue({ repo, gh, scope, clock = () => new Date(), settings 
   const beganAt = clock();
   const requests = { graphqlRequests: 0, reportedGraphqlPoints: 0, unreportedGraphqlCosts: 0, restPaginatedInvocations: 0 };
   const read = graphqlReader(gh, requests);
-  const issues = scope === undefined ? openIssues(repo, read) : scopedIssues(repo, read, scope);
   const failed = () => ({ repo, beganAt: beganAt.toISOString(), endedAt: clock().toISOString(),
     coverage: 'population-unknown', open: null, rows: [], requests });
-  if (!issues || settings.invalid) return failed();
+  if (!validSettings(settings)) return failed();
+  const issues = scope === undefined ? openIssues(repo, read) : scopedIssues(repo, read, scope);
+  if (!issues) return failed();
   // Excluded issues stay in the full map so they still resolve as wait targets.
   const queued = new Map([...issues].filter(([, issue]) => !isAutomationIssue(issue, settings)));
   fillClaimHistory(queued, repo, read);
-  const waitTargets = readWaitTargets(issues, repo, read);
+  const waitTargets = readWaitTargets(queued, issues, repo, read);
   const readRest = endpoint => {
     requests.restPaginatedInvocations++;
     return gh(['api', endpoint, '--paginate']);
