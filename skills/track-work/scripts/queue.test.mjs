@@ -304,3 +304,39 @@ test('a duplicated reopen on a continuation cannot establish complete custody', 
   assert.equal(snapshot.rows[0].ready, null);
   assert.equal(snapshot.requests.restPaginatedInvocations, 1);
 });
+
+test('automation-title prefixes leave matching issues out of the queue, as claims and backlog do', () => {
+  const staleGrant = comment(2, 5000000101, claimBody);
+  const open = () => page([issue(1), history(2, [staleGrant], { title: '[run-log] nightly sync' }), issue(3, { title: 'Fix [run-log] parser' })]);
+
+  const skipped = readQueue({ repo, gh: open, clock, settings: { automationTitlePrefixes: ['[run-log]'], invalid: false } });
+  assert.equal(skipped.coverage, 'complete');
+  assert.equal(skipped.open, 2);
+  assert.deepEqual(skipped.rows.map(row => row.number), [1, 3]);
+  assert.equal(skipped.rows[1].ready, true);
+
+  for (const settings of [undefined, { automationTitlePrefixes: [], invalid: false }]) {
+    const plain = readQueue({ repo, gh: open, clock, settings });
+    assert.equal(plain.open, 3);
+    assert.deepEqual(plain.rows.map(row => row.number), [1, 2, 3]);
+    assert.equal(plain.rows[1].custody, 'held');
+    assert.equal(plain.rows[1].ready, false);
+    assert.deepEqual(plain.rows[2], skipped.rows[1]);
+  }
+
+  const invalid = readQueue({ repo, gh: open, clock, settings: { automationTitlePrefixes: [], invalid: true } });
+  assert.equal(invalid.coverage, 'population-unknown');
+  assert.deepEqual(invalid.rows, []);
+});
+
+test('an excluded automation issue still resolves as a wait target without an extra lookup', () => {
+  const calls = [];
+  const snapshot = readQueue({ repo, clock, settings: { automationTitlePrefixes: ['[run-log]'], invalid: false }, gh: args => {
+    calls.push(args);
+    return page([issue(1, { title: '[run-log] nightly' }), issue(2, { body: 'Waiting: Needs: #1' })]);
+  } });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(snapshot.rows.map(row => row.number), [2]);
+  assert.equal(snapshot.rows[0].eligibility.eligible, false);
+  assert.equal(snapshot.coverage, 'complete');
+});

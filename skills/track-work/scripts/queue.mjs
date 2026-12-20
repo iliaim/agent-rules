@@ -1,12 +1,15 @@
 #!/usr/bin/env node
 // Advisory queue inventory. Fetch current evidence in batches without changing issue or claim state.
 
-import { realpathSync } from 'node:fs';
+import * as nodeFs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { evaluateIssueEligibility, parseReviewInstant, parseWaitRecord } from './eligibility-core.mjs';
 import { isIssueComment, isTimelineEvent, processSucceeded, readPaginated } from './github-response.mjs';
 import { commentsAfterLatestReopen, currentClaimComments, latestReopenEpoch } from './issue-history.mjs';
+import { isAutomationIssue } from './issue-backlog.mjs';
+import { findRepoRoot, loadRepoSettings, localGitHubRepo } from './issue-gh.mjs';
 import { readNextState } from './issue-log.mjs';
+import { DEFAULT_SETTINGS } from './issue-shared.mjs';
 import { activeClaimStatus, claimCustodyMetadata, isClaimComment, leaseProjection } from './lease.mjs';
 import { resolveGhBin, runProcess } from './issue-runtime.mjs';
 
@@ -380,7 +383,8 @@ function auditClaim(issue, history, now, repo) {
 }
 
 // Optional scope is an independently enumerated complete list of open { id, number } pairs.
-export function readQueue({ repo, gh, scope, clock = () => new Date() }) {
+// Settings follow .github/track-work.json; automation-prefixed issues are left out as in claims and backlog.
+export function readQueue({ repo, gh, scope, clock = () => new Date(), settings = DEFAULT_SETTINGS }) {
   if (!REPOSITORY.test(repo)) throw new TypeError('expected a GitHub owner/name');
   const beganAt = clock();
   const requests = { graphqlRequests: 0, reportedGraphqlPoints: 0, unreportedGraphqlCosts: 0, restPaginatedInvocations: 0 };
@@ -388,8 +392,10 @@ export function readQueue({ repo, gh, scope, clock = () => new Date() }) {
   const issues = scope === undefined ? openIssues(repo, read) : scopedIssues(repo, read, scope);
   const failed = () => ({ repo, beganAt: beganAt.toISOString(), endedAt: clock().toISOString(),
     coverage: 'population-unknown', open: null, rows: [], requests });
-  if (!issues) return failed();
-  fillClaimHistory(issues, repo, read);
+  if (!issues || settings.invalid) return failed();
+  // Excluded issues stay in the full map so they still resolve as wait targets.
+  const queued = new Map([...issues].filter(([, issue]) => !isAutomationIssue(issue, settings)));
+  fillClaimHistory(queued, repo, read);
   const waitTargets = readWaitTargets(issues, repo, read);
   const readRest = endpoint => {
     requests.restPaginatedInvocations++;
@@ -397,7 +403,7 @@ export function readQueue({ repo, gh, scope, clock = () => new Date() }) {
   };
   const now = clock();
   const rows = [];
-  for (const issue of issues.values()) {
+  for (const issue of queued.values()) {
     const eligibility = issueEligibility(issue, issues, waitTargets, repo, now);
     const history = graphHistory(issue, repo) || restHistory(issue, repo, readRest);
     const audit = auditClaim(issue, history, now, repo);
@@ -417,13 +423,13 @@ export function readQueue({ repo, gh, scope, clock = () => new Date() }) {
   return {
     repo, beganAt: beganAt.toISOString(), evaluatedAt: now.toISOString(), endedAt: clock().toISOString(),
     coverage: unknown ? 'partial' : 'complete',
-    open: issues.size, ready: rows.filter(row => row.ready === true).length, unknown, rows, requests,
+    open: queued.size, ready: rows.filter(row => row.ready === true).length, unknown, rows, requests,
   };
 }
 
 let invokedDirectly = false;
 try {
-  invokedDirectly = Boolean(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+  invokedDirectly = Boolean(process.argv[1]) && nodeFs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
 } catch { /* importing from an entrypoint without a resolved file */ }
 if (invokedDirectly) {
   const [flag, repo, ...extra] = process.argv.slice(2);
@@ -432,7 +438,11 @@ if (invokedDirectly) {
     process.exitCode = 2;
   } else {
     const ghBin = resolveGhBin();
-    const snapshot = readQueue({ repo, gh: args => runProcess(ghBin, args, { timeoutMs: 30000 }) });
+    // Only the target repository's own checkout supplies settings; elsewhere the defaults apply.
+    const deps = { fs: nodeFs, cwd: () => process.cwd(), git: (args, opts) => runProcess('git', args, opts) };
+    const settings = localGitHubRepo(deps) === repo.toLowerCase()
+      ? loadRepoSettings(deps, findRepoRoot(deps), process.stderr) : DEFAULT_SETTINGS;
+    const snapshot = readQueue({ repo, gh: args => runProcess(ghBin, args, { timeoutMs: 30000 }), settings });
     console.log(JSON.stringify(snapshot));
     if (snapshot.coverage !== 'complete') process.exitCode = 6;
   }

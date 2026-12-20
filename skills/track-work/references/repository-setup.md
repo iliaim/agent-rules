@@ -25,8 +25,11 @@ This JSON report covers all open GitHub issues observed during the scan, includi
 It uses Track Work's issue-level rules and current-period claim replay. Each row shows eligibility,
 custody, lease state, prior-start evidence, and advisory `ready`. An unreleased expired claim stays
 out of `ready`, matching the existing ready list's conservative treatment. The exact claim command
-applies lease availability, repository scope and ownership checks before any work starts. Custom
-queue policies, including automation-title exclusions, are evaluated by the consuming repository.
+applies lease availability, repository scope and ownership checks before any work starts. Run from
+the target repository's checkout, the report also applies its `automationTitlePrefixes`: issues with
+those titles are left out of `rows` and `open`, as they are from `claims` and the backlog counts.
+Elsewhere no prefixes apply. Invalid settings yield `population-unknown`. Other custom queue
+policies are evaluated by the consuming repository.
 
 `coverage: "complete"` means all observed rows were resolved over the recorded scan interval.
 `partial` exposes unknown row dimensions and exits 6. `population-unknown` exits 6 without candidate
