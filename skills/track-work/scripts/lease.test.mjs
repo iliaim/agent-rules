@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { activeClaimStatus, claimCustodyMetadata, DEFAULT_IDLE_LEASE_MS, evaluateLeaseAge, evaluateClaimAvailability, claimLeaseFromBody, leaseProjection } from './lease.mjs';
+import { activeClaimStatus, claimCustodyMetadata, DEFAULT_IDLE_LEASE_MS, evaluateLeaseAge, evaluateClaimAvailability, claimLeaseFromBody, leaseProjection, mergedPrForClaim } from './lease.mjs';
 
 test('release-only custody survives advisory deadlines and unmarked incoming claims', () => {
   const at = (minute) => new Date(Date.UTC(2026, 11, 5, 12, minute)).toISOString();
@@ -282,4 +282,25 @@ test('ambiguous model metadata preserves the valid owner tuple', async () => {
   for (const suffix of ['', '\nClaim model: not a model', '\nClaim model: model-a\nClaim model: model-b']) {
     assert.deepEqual(claimOwnerFromBody(body + suffix), { owner, ownerStatus: 'valid' });
   }
+});
+
+test('mergedPrForClaim: only a same-repo PR merged after the active claim opened counts', () => {
+  const active = activeClaimStatus([{ body: 'Log · claimed: holder\nClaim token: t1', created_at: '2026-12-01T10:00:00Z' }]);
+  const xref = (number, mergedAt, fullName, url = `https://github.com/acme/widgets/pull/${number}`) => ({
+    event: 'cross-referenced',
+    source: { issue: { number, repository: fullName ? { full_name: fullName } : undefined, pull_request: { merged_at: mergedAt, html_url: url } } },
+  });
+  assert.equal(mergedPrForClaim([], active), null);
+  assert.equal(mergedPrForClaim(null, active), null);
+  assert.equal(mergedPrForClaim([xref(5, '2026-12-02T00:00:00Z', 'acme/widgets')], null), null);
+  assert.equal(mergedPrForClaim([{ event: 'commented' }, xref(5, null, 'acme/widgets')], active), null, 'unmerged PR');
+  assert.equal(mergedPrForClaim([xref(5, '2026-11-30T00:00:00Z', 'acme/widgets')], active), null, 'merged before claim');
+  assert.equal(mergedPrForClaim([xref(6, '2026-12-02T00:00:00Z', 'other/repo')], active, { repo: 'acme/widgets' }), null, 'other repo by full_name');
+  assert.equal(mergedPrForClaim([xref(7, '2026-12-02T00:00:00Z', null, 'https://github.com/other/repo/pull/7')], active, { repo: 'acme/widgets' }), null, 'other repo by URL');
+  assert.deepEqual(mergedPrForClaim([xref(8, '2026-12-02T00:00:00Z', null)], active, { repo: 'acme/widgets' }), { number: 8, mergedAt: '2026-12-02T00:00:00Z' });
+  assert.deepEqual(
+    mergedPrForClaim([xref(6, '2026-12-02T00:00:00Z', 'other/repo'), xref(9, '2026-12-03T00:00:00Z', 'acme/widgets')], active, { repo: 'acme/widgets' }),
+    { number: 9, mergedAt: '2026-12-03T00:00:00Z' },
+  );
+  assert.deepEqual(mergedPrForClaim([xref(6, '2026-12-02T00:00:00Z', 'other/repo')], active), { number: 6, mergedAt: '2026-12-02T00:00:00Z' }, 'no repo filter');
 });

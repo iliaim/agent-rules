@@ -291,3 +291,27 @@ export function confirmsProtectedRelease(comments, handoff, token) {
   });
   return confirmed;
 }
+
+// A merged PR in the same repo that cross-references a claimed issue after the active claim
+// was opened proves the work landed, so a lease watcher must not treat it as an abandoned claim.
+// `timeline` is the GitHub issue timeline API response; `active` is an activeClaimStatus() result.
+export function mergedPrForClaim(timeline, active, { repo = null } = {}) {
+  if (!Array.isArray(timeline) || !active?.earliest?.created_at) return null;
+  const claimCreatedAt = Date.parse(active.earliest.created_at);
+  if (!Number.isFinite(claimCreatedAt)) return null;
+  for (const event of timeline) {
+    if (event?.event !== 'cross-referenced') continue;
+    const prIssue = event.source?.issue;
+    const mergedAt = prIssue?.pull_request?.merged_at;
+    const mergedMs = typeof mergedAt === 'string' ? Date.parse(mergedAt) : NaN;
+    if (!Number.isFinite(mergedMs) || mergedMs < claimCreatedAt) continue;
+    if (repo) {
+      const fullName = prIssue?.repository?.full_name;
+      const htmlUrl = prIssue?.pull_request?.html_url ?? prIssue?.html_url;
+      if (fullName && fullName !== repo) continue;
+      if (!fullName && typeof htmlUrl === 'string' && !htmlUrl.startsWith(`https://github.com/${repo}/`)) continue;
+    }
+    return { number: Number.isSafeInteger(prIssue?.number) ? prIssue.number : null, mergedAt };
+  }
+  return null;
+}
