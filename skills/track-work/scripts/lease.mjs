@@ -291,3 +291,39 @@ export function confirmsProtectedRelease(comments, handoff, token) {
   });
   return confirmed;
 }
+
+// Advisory signal for downstream lease watchers (library export, no CLI): returns the first event, in
+// timeline order, for a PR that cross-references the issue and merged at or after the active claim
+// was opened. It shows post-claim merged activity only; a cross-reference is not a closing
+// relationship and the merge proves integration of that PR, not that the claimed issue is done.
+// `timeline` is the GitHub issue timeline API response; `active` is an activeClaimStatus() result.
+// With `repo` ("owner/name"), an event counts only with positive same-repo proof (case-insensitive).
+function prInRepo(prIssue, repo) {
+  const expected = repo.toLowerCase();
+  const fullName = prIssue?.repository?.full_name;
+  if (typeof fullName === 'string') return fullName.toLowerCase() === expected;
+  const htmlUrl = prIssue?.pull_request?.html_url ?? prIssue?.html_url;
+  if (typeof htmlUrl !== 'string') return false;
+  let url;
+  try { url = new URL(htmlUrl); } catch { return false; }
+  return url.protocol === 'https:'
+    && url.hostname.toLowerCase() === 'github.com'
+    && url.pathname.toLowerCase().startsWith(`/${expected}/`);
+}
+
+export function mergedPrForClaim(timeline, active, { repo = null } = {}) {
+  if (!Array.isArray(timeline) || typeof active?.earliest?.created_at !== 'string') return null;
+  const claimCreatedAt = Date.parse(active.earliest.created_at);
+  if (!Number.isFinite(claimCreatedAt)) return null;
+  for (const event of timeline) {
+    if (event?.event !== 'cross-referenced') continue;
+    const prIssue = event.source?.issue;
+    if (!Number.isSafeInteger(prIssue?.number) || prIssue.number <= 0) continue;
+    const mergedAt = prIssue.pull_request?.merged_at;
+    const mergedMs = typeof mergedAt === 'string' ? Date.parse(mergedAt) : NaN;
+    if (!Number.isFinite(mergedMs) || mergedMs < claimCreatedAt) continue;
+    if (repo && !prInRepo(prIssue, repo)) continue;
+    return { number: prIssue.number, mergedAt };
+  }
+  return null;
+}

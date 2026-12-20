@@ -48,6 +48,12 @@ an ambiguous mutation or closure audit.
   that wants automated evidence should have its agents claim with `--owner-file`, so its checker can find each
   claim's session. A session that resumes work re-runs `claim N` first: exit 4, or a fresh claim, means its
   earlier claim was released.
+- **Merged PR after a claim (library helper for lease watchers):** `mergedPrForClaim(timeline, active, { repo })`
+  in `scripts/lease.mjs` has no CLI. It takes the issue timeline API response and an `activeClaimStatus()` result
+  and returns `{ number, mergedAt }` for the first cross-referencing PR, in timeline order, merged at or after
+  the claim opened (with `repo`, only on case-insensitive same-repo proof), else `null`. It is an advisory signal
+  of post-claim merged activity, not closure evidence: a cross-reference is not a closing relationship, and the
+  merge proves integration of that PR only.
 - **Quiet is a label.** `claims`, `ready`, `report`, `report --claims-only` and `sweep` mark a claim with no
   claim activity for the repository's `staleClaimDays` (default 3) as quiet (`claims` also marks `idle` after 6
   hours). They read no branch. Quiet labels never release or take over anything; leased claims use their
