@@ -796,6 +796,9 @@ test('configured GitHub wrapper wins over installed system gh and never falls ba
   const missing = resolveGhBin({ TRACK_WORK_GH: '/no/such/track-work-gh' }, () => true);
   assert.equal(runProcess(missing, ['--version']).error.code, 'ENOENT');
   assert.equal(resolveGhBin({}, () => true), '/opt/homebrew/bin/gh');
+  assert.equal(resolveGhBin({ HOME: '/example-home' }, () => true), '/example-home/.local/bin/gh');
+  assert.equal(resolveGhBin({ HOME: '/example-home' }, (path) => path === '/usr/bin/gh'), '/usr/bin/gh');
+  assert.equal(resolveGhBin({ HOME: '/example-home', TRACK_WORK_GH: '/wrap/gh' }, () => true), '/wrap/gh');
   assert.equal(resolveGhBin({ TRACK_WORK_GH: '' }, () => false), 'gh');
   assert.equal(resolveGhBin({ TRACK_WORK_GH: '/wrap/gh' }, () => false), '/wrap/gh');
 });

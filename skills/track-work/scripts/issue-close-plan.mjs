@@ -1,4 +1,5 @@
 import { isCloseComment, processSucceeded, readPaginated } from './github-response.mjs';
+import { parseSupersededPrRelations } from './issue-gh.mjs';
 import { hasLabel, labelName } from './issue-backlog.mjs';
 import {
   canonicalTimelineUrl,
@@ -122,8 +123,11 @@ export function evaluateDoneClosePlan({ issue, number, repo, flags, closureKey, 
   if (!reopen.ok) return reject();
   const evidenceComments = evidenceAfterEpoch(parsedComments.value, reopen);
   const { verifiedACs, verifiedComments, verifiedLines, wordingWarnings } = extractVerifiedEvidence(evidenceComments);
+  // Historical supersession comments remain readable across reopen epochs, apply only to verifiedLines
+  // (never flags.done/flags.success), and never count as acceptance evidence on their own.
+  const supersededBy = parseSupersededPrRelations(parsedComments.value);
   for (const line of verifiedLines) {
-    if (!validatePullRequestPointers(repo, number, line)) return reject();
+    if (!validatePullRequestPointers(repo, number, line, null, { supersededBy })) return reject();
   }
   for (const warning of wordingWarnings) {
     print('stdout', `Warning: evidence wording reads as unfinished — accepted on its pass marker and link (${positiveEvidenceProblem(warning)}), reword it if it is wrong: ${warning}`);

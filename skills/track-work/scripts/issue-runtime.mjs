@@ -135,8 +135,9 @@ export function resolveGhBin(env = process.env, exists = nodeFs.existsSync) {
   // Commissioned hosts may use an authenticated wrapper; never fall back after its failure.
   const configured = env.TRACK_WORK_GH;
   if (configured) return configured;
-  for (const candidate of ['/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/usr/bin/gh']) {
-    if (exists(candidate)) return candidate;
+  const userLocal = env.HOME ? `${env.HOME}/.local/bin/gh` : null;
+  for (const candidate of [userLocal, '/opt/homebrew/bin/gh', '/usr/local/bin/gh', '/usr/bin/gh']) {
+    if (candidate && exists(candidate)) return candidate;
   }
   return 'gh';
 }
