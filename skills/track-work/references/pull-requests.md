@@ -102,6 +102,12 @@ remaining work. Closing an unmerged PR does not complete its issue. A revert or 
 requires checking the original issue contract: reopen for an unmet original contract, or file a
 linked bug for a distinct subsequent regression. Do not infer present success from an old merged PR.
 
+When verified evidence already cites a PR that later closed unmerged because another PR replaced it,
+add an issue comment with the line `Superseded PR #S by PR #R` instead of rewriting the evidence.
+`close --done` then accepts the old pointer only if PR S is closed unmerged and PR R is merged and
+references the issue. Conflicting or self-referencing lines for the same S are refused, and the
+relation never stands in for `--done` or `--success` pointers.
+
 ## Helper evidence limits
 
 The helper validates each cited PR's identity, merge state and positive textual reference to the

@@ -123,6 +123,33 @@ export function linkedChildIssueNumbers(repo, issueNumber, deps, { quiet = false
   };
 }
 
+const SUPERSEDED_PR_LINE = /^Superseded\s+PR\s+#(\d+)\s+by\s+PR\s+#(\d+)$/i;
+
+export function parseSupersededPrRelations(comments) {
+  const relations = new Map();
+  for (const comment of Array.isArray(comments) ? comments : []) {
+    const body = typeof comment?.body === 'string' ? comment.body : '';
+    for (const rawLine of body.split(/\r?\n/)) {
+      const match = rawLine.trim().match(SUPERSEDED_PR_LINE);
+      if (!match) continue;
+      const sourcePr = Number(match[1]);
+      const replacementPr = Number(match[2]);
+      if (!Number.isSafeInteger(sourcePr) || sourcePr < 1 || !Number.isSafeInteger(replacementPr) || replacementPr < 1) continue;
+      if (sourcePr === replacementPr) {
+        relations.set(sourcePr, 'ambiguous');
+        continue;
+      }
+      const existing = relations.get(sourcePr);
+      if (existing === undefined || existing === replacementPr) {
+        relations.set(sourcePr, replacementPr);
+      } else {
+        relations.set(sourcePr, 'ambiguous');
+      }
+    }
+  }
+  return relations;
+}
+
 export function checkPrReference(repo, ref, issueNumber, { request, allowChildIssues = false, getChildren, extraNumbers = [] }) {
   if (ref.host !== 'github.com') return { ok: false, kind: 'foreign-host' };
   if (ref.repo !== repo.toLowerCase()) return { ok: false, kind: 'foreign-repo' };
@@ -132,7 +159,7 @@ export function checkPrReference(repo, ref, issueNumber, { request, allowChildIs
   const parsed = readPullRequestFor(repo, ref.number, result, `PR #${ref.number}`);
   if (!parsed.ok) return { ok: false, kind: 'parse' };
   const pr = parsed.value;
-  if (!pr.merged_at) return { ok: false, kind: 'unmerged' };
+  if (!pr.merged_at) return { ok: false, kind: 'unmerged', pr };
   const prTitle = pr.title || '';
   const prBody = pr.body || '';
   const directNumbers = [issueNumber, ...extraNumbers];
@@ -159,6 +186,40 @@ export function validatePullRequestPointers(repo, issueNumber, text, deps, paren
       request: deps.gh, allowChildIssues: options.allowChildIssues, getChildren, extraNumbers,
     });
     if (check.ok) continue;
+    const sourcePr = Number(ref.number);
+    if (check.kind === 'unmerged' && options.supersededBy instanceof Map && options.supersededBy.has(sourcePr)) {
+      const replacement = options.supersededBy.get(sourcePr);
+      if (replacement === 'ambiguous') {
+        print(deps.stdout, msg(
+          `PR #${ref.number} has an ambiguous historical-to-current supersession relation`,
+          'conflicting or self-referencing `Superseded PR #S by PR #R` lines cannot establish immutable provenance',
+          'record a single unambiguous `Superseded PR #S by PR #R` comment pointing at the merged replacement PR'
+        ));
+        return false;
+      }
+      if (check.pr?.state !== 'closed' || check.pr?.merged_at) {
+        print(deps.stdout, msg(
+          `PR #${ref.number} is not closed-unmerged`,
+          'only a closed-unmerged historical source PR may be accepted via supersession provenance',
+          'link the merged PR that delivered this issue, or wait until the historical PR is closed without merging'
+        ));
+        return false;
+      }
+      const replacementCheck = checkPrReference(repo, { ...ref, number: replacement }, issueNumber, {
+        request: deps.gh, allowChildIssues: options.allowChildIssues, getChildren, extraNumbers,
+      });
+      if (replacementCheck.ok) continue;
+      if (replacementCheck.kind === 'gh') {
+        reportGhFailure(deps, replacementCheck.args, replacementCheck.result);
+      } else if (replacementCheck.kind !== 'children') {
+        print(deps.stdout, msg(
+          `replacement PR #${replacement} for superseded PR #${ref.number} is not valid closure evidence`,
+          `the replacement PR must be merged and reference this issue (got ${replacementCheck.kind})`,
+          'record a `Superseded PR #S by PR #R` comment pointing at a merged PR that references this issue'
+        ));
+      }
+      return false;
+    }
     if (check.kind === 'foreign-host' || check.kind === 'foreign-repo') {
       print(deps.stdout, msg(
         'closure evidence references a different PR repository or host',
@@ -170,9 +231,11 @@ export function validatePullRequestPointers(repo, issueNumber, text, deps, paren
     } else if (check.kind !== 'children') {
       print(deps.stdout, msg(
         `PR #${ref.number} is not valid closure evidence`,
-        options.allowChildIssues
-          ? 'the PR must be merged and reference this epic or a linked child issue'
-          : 'the PR must be merged and reference this issue, or its parent for a comment',
+        check.kind === 'unmerged' && options.supersededBy instanceof Map
+          ? 'the PR is unmerged and no unambiguous `Superseded PR #S by PR #R` relation is recorded'
+          : options.allowChildIssues
+            ? 'the PR must be merged and reference this epic or a linked child issue'
+            : 'the PR must be merged and reference this issue, or its parent for a comment',
         'link the merged PR that delivered this issue, or defer the criterion to Verify'
       ));
     }
