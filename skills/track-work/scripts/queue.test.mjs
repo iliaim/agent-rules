@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -303,4 +303,109 @@ test('a duplicated reopen on a continuation cannot establish complete custody', 
   assert.equal(snapshot.rows[0].custody, 'unknown');
   assert.equal(snapshot.rows[0].ready, null);
   assert.equal(snapshot.requests.restPaginatedInvocations, 1);
+});
+
+test('automation-title prefixes leave matching issues out of the queue, as claims and backlog do', () => {
+  const staleGrant = comment(2, 5000000101, claimBody);
+  const open = () => page([issue(1), history(2, [staleGrant], { title: '[run-log] nightly sync' }), issue(3, { title: 'Fix [run-log] parser' })]);
+
+  const skipped = readQueue({ repo, gh: open, clock, settings: { automationTitlePrefixes: ['[run-log]'], invalid: false } });
+  assert.equal(skipped.coverage, 'complete');
+  assert.equal(skipped.open, 2);
+  assert.deepEqual(skipped.rows.map(row => row.number), [1, 3]);
+  assert.equal(skipped.rows[1].ready, true);
+
+  for (const settings of [undefined, { automationTitlePrefixes: [], invalid: false }]) {
+    const plain = readQueue({ repo, gh: open, clock, settings });
+    assert.equal(plain.open, 3);
+    assert.deepEqual(plain.rows.map(row => row.number), [1, 2, 3]);
+    assert.equal(plain.rows[1].custody, 'held');
+    assert.equal(plain.rows[1].ready, false);
+    assert.deepEqual(plain.rows[2], skipped.rows[1]);
+  }
+
+});
+
+test('invalid or malformed settings fail closed before any GitHub request', () => {
+  for (const settings of [
+    { automationTitlePrefixes: [], invalid: true }, null, {}, { automationTitlePrefixes: '[run-log]' },
+    { automationTitlePrefixes: [''] }, { automationTitlePrefixes: [7] },
+  ]) {
+    for (const scope of [undefined, [{ id: 'I_1', number: 1 }]]) {
+      const snapshot = readQueue({ repo, clock, scope, settings, gh: () => assert.fail('no request expected') });
+      assert.equal(snapshot.coverage, 'population-unknown');
+      assert.equal(snapshot.open, null);
+      assert.deepEqual(snapshot.rows, []);
+      assert.equal(snapshot.requests.graphqlRequests, 0);
+    }
+  }
+});
+
+test('an excluded automation issue triggers no history continuation or wait-target lookup', () => {
+  const calls = [];
+  const longHistory = { ...connection([comment(1, 5000000201, claimBody)], 150), pageInfo: { hasNextPage: true, endCursor: 'more' } };
+  const snapshot = readQueue({ repo, clock, settings: { automationTitlePrefixes: ['[run-log]'], invalid: false }, gh: args => {
+    calls.push(args);
+    return page([
+      issue(1, { title: '[run-log] nightly', body: 'Waiting: Needs: #99', history: longHistory, comments: { totalCount: 150 } }),
+      issue(2),
+    ]);
+  } });
+  assert.equal(calls.length, 1);
+  assert.equal(snapshot.requests.restPaginatedInvocations, 0);
+  assert.equal(snapshot.coverage, 'complete');
+  assert.deepEqual(snapshot.rows.map(row => row.number), [2]);
+});
+
+test('an excluded automation issue still resolves as a wait target without an extra lookup', () => {
+  const calls = [];
+  const snapshot = readQueue({ repo, clock, settings: { automationTitlePrefixes: ['[run-log]'], invalid: false }, gh: args => {
+    calls.push(args);
+    return page([issue(1, { title: '[run-log] nightly' }), issue(2, { body: 'Waiting: Needs: #1' })]);
+  } });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(snapshot.rows.map(row => row.number), [2]);
+  assert.equal(snapshot.rows[0].eligibility.eligible, false);
+  assert.equal(snapshot.coverage, 'complete');
+});
+
+test('the CLI applies prefixes only from the target checkout and exits 6 on invalid settings', () => {
+  const root = mkdtempSync(join(tmpdir(), 'track-work-queue-settings-'));
+  try {
+    const checkout = join(root, 'checkout');
+    const elsewhere = join(root, 'elsewhere');
+    mkdirSync(join(checkout, '.github'), { recursive: true });
+    mkdirSync(elsewhere);
+    const git = args => assert.equal(spawnSync('git', args, { cwd: checkout }).status, 0);
+    git(['init', '-q']);
+    git(['remote', 'add', 'origin', `https://github.com/${repo}.git`]);
+    const fixture = join(root, 'page.json');
+    writeFileSync(fixture, page([issue(1, { title: '[run-log] nightly' }), issue(2)]).stdout);
+    const fakeGh = join(root, 'gh');
+    writeFileSync(fakeGh, `#!/bin/sh\ncat '${fixture}'\n`);
+    chmodSync(fakeGh, 0o755);
+    const script = fileURLToPath(new URL('./queue.mjs', import.meta.url));
+    const run = cwd => spawnSync(process.execPath, [script, '--repo', repo],
+      { cwd, encoding: 'utf8', env: { ...process.env, TRACK_WORK_GH: fakeGh } });
+    const numbers = result => JSON.parse(result.stdout).rows.map(row => row.number);
+    const settingsFile = join(checkout, '.github', 'track-work.json');
+
+    writeFileSync(settingsFile, JSON.stringify({ automationTitlePrefixes: ['[run-log]'] }));
+    const matching = run(checkout);
+    assert.equal(matching.status, 0);
+    assert.deepEqual(numbers(matching), [2]);
+
+    const mismatched = run(elsewhere);
+    assert.equal(mismatched.status, 0);
+    assert.deepEqual(numbers(mismatched), [1, 2]);
+
+    writeFileSync(settingsFile, JSON.stringify({ automationTitlePrefixes: [''] }));
+    const invalid = run(checkout);
+    assert.equal(invalid.status, 6);
+    assert.equal(JSON.parse(invalid.stdout).coverage, 'population-unknown');
+    assert.equal(JSON.parse(invalid.stdout).requests.graphqlRequests, 0);
+    assert.match(invalid.stderr, /track-work settings are incomplete/);
+  } finally {
+    rmSync(root, { recursive: true });
+  }
 });
