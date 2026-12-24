@@ -21,6 +21,7 @@ import {
 } from './issue-text.mjs';
 import {
   expectsAcceptanceCriteria,
+  extractAnswerLine,
   isEmptyOrPlaceholder,
   isVerifyTitle,
   parseAcceptanceCriteria,
@@ -281,7 +282,7 @@ export function evaluateDoneClosePlan({ issue, number, repo, flags, closureKey, 
           requiredACs: [...requiredACs],
           acceptanceDecisionsSection: sections['Acceptance decisions'] ?? null,
           successSection: sections['Success criteria'] ?? null,
-          answerLine: acceptanceDecisions.decisions.size ? ((issue.body || '').match(/^Answer:\s*(.+)$/im)?.[0]?.trim() || null) : null,
+          answerLine: acceptanceDecisions.decisions.size ? extractAnswerLine(issue.body) : null,
           ticked: tickResult.ticked,
           body: tickResult.body,
         }

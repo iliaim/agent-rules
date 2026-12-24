@@ -63,44 +63,18 @@ export function expectsAcceptanceCriteria(title, labelNames, sections) {
 
 // Tick verified `- [ ] ACn:` checkboxes in the last `## Acceptance criteria` section, preserving line endings and prose/fences.
 export function tickAcceptanceCriteria(body, acNumbers) {
-  const source = String(body || "");
+  const source = String(body || '');
   const acSet = acNumbers instanceof Set ? acNumbers : new Set(acNumbers || []);
   if (!acSet.size) return { body: source, changed: false, ticked: [] };
   const parts = source.split(/(\r?\n)/);
   const lines = [];
   for (let i = 0; i < parts.length; i += 2) {
-    lines.push({ text: parts[i], eol: parts[i + 1] ?? "" });
+    lines.push({ text: parts[i], eol: parts[i + 1] ?? '' });
   }
-  let fence = null;
-  let inComment = false;
   let acHeadingIndex = -1;
-  for (let i = 0; i < lines.length; i++) {
-    const rawLine = lines[i].text;
-    if (fence) {
-      const close = rawLine.match(/^\s*(`{3,}|~{3,})\s*$/);
-      if (close && close[1][0] === fence.char && close[1].length >= fence.length) fence = null;
-      continue;
-    }
-    let visible = rawLine;
-    if (inComment) {
-      const end = visible.indexOf("-->");
-      if (end < 0) continue;
-      visible = visible.slice(end + 3);
-      inComment = false;
-    }
-    visible = visible.replace(/<!--[\s\S]*?-->/g, "");
-    if (/^ {0,3}<!--/.test(visible)) {
-      inComment = true;
-      continue;
-    }
-    const open = visible.match(/^\s*(`{3,}|~{3,})(.*)$/);
-    if (open && !(open[1][0] === "`" && open[2].includes("`"))) {
-      fence = { char: open[1][0], length: open[1].length };
-      continue;
-    }
-    const heading = visible.match(/^##\s+(.+?)\s*$/);
-    if (heading && heading[1].trim() === "Acceptance criteria") acHeadingIndex = i;
-  }
+  scanVisibleLines(lines.map((entry) => entry.text), (_line, section, index, isHeading) => {
+    if (isHeading && section === 'Acceptance criteria') acHeadingIndex = index;
+  });
   if (acHeadingIndex < 0) return { body: source, changed: false, ticked: [] };
   const ticked = [];
   for (let i = acHeadingIndex + 1; i < lines.length; i++) {
@@ -117,10 +91,14 @@ export function tickAcceptanceCriteria(body, acNumbers) {
   }
   if (!ticked.length) return { body: source, changed: false, ticked: [] };
   return {
-    body: lines.map((entry) => entry.text + entry.eol).join(""),
+    body: lines.map((entry) => entry.text + entry.eol).join(''),
     changed: true,
     ticked,
   };
+}
+
+export function extractAnswerLine(body) {
+  return String(body || '').match(/^Answer:\s*(.+)$/im)?.[0]?.trim() || null;
 }
 
 export function parseAcceptanceCriteria(body) {
@@ -151,11 +129,12 @@ const GATED_CHECKLIST_SECTIONS = new Set(['Acceptance criteria', 'Success criter
 // Iterate non-fenced, non-HTML-comment lines with their enclosing `## Heading` section.
 // CommonMark fences close only on the same delimiter and at least the opener length.
 // Only a line starting with <!-- opens a multi-line HTML comment; inline/unclosed markers remain visible.
-function forEachVisibleLine(body, onLine) {
+function scanVisibleLines(rawLines, onVisible) {
   let section = null;
   let fence = null;
   let inComment = false;
-  for (const rawLine of String(body || '').split(/\r?\n/)) {
+  for (let i = 0; i < rawLines.length; i++) {
+    const rawLine = rawLines[i];
     if (fence) {
       const close = rawLine.match(/^\s*(`{3,}|~{3,})\s*$/);
       if (close && close[1][0] === fence.char && close[1].length >= fence.length) fence = null;
@@ -181,10 +160,17 @@ function forEachVisibleLine(body, onLine) {
     const heading = line.match(/^##\s+(.+?)\s*$/);
     if (heading) {
       section = heading[1].trim();
+      onVisible(line, section, i, true);
       continue;
     }
-    onLine(line, section);
+    onVisible(line, section, i, false);
   }
+}
+
+function forEachVisibleLine(body, onLine) {
+  scanVisibleLines(String(body || '').split(/\r?\n/), (line, section, _i, isHeading) => {
+    if (!isHeading) onLine(line, section);
+  });
 }
 
 // Unticked task-list items in sections other than Acceptance/Success criteria. Untouched template
