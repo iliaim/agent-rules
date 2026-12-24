@@ -24,6 +24,7 @@ import { labelName } from './issue-backlog.mjs';
 import { evaluateDoneClosePlan } from './issue-close-plan.mjs';
 import {
   expectsAcceptanceCriteria,
+  extractAnswerLine,
   isEmptyOrPlaceholder,
   isUnspecifiedVerifyField,
   isUnspecifiedVerifyTrigger,
@@ -227,6 +228,83 @@ export function doneClosePlanHelpers(deps, repo) {
     verifyParentNumber,
     verifyHint,
   };
+}
+
+function applyDoneBodyEdit(deps, repo, n, issueArgs, bodyEdit) {
+  // Re-read immediately before editing so concurrent body updates are preserved and verified.
+  let latestResult;
+  try { latestResult = deps.gh(issueArgs); } catch { latestResult = null; }
+  if (!processSucceeded(latestResult)) {
+    print(deps.stderr, msg(`issue #${n} changed or became unreadable before AC update`, 'the current canonical body is required to preserve concurrent work', 're-read the issue and retry'));
+    return { ok: false, code: EXIT_CODES.INCOMPLETE };
+  }
+  const latestParsed = readIssueFor(repo, n, latestResult, `issue #${n}`);
+  if (!latestParsed.ok || latestParsed.value.state !== 'open') {
+    print(deps.stderr, msg(`issue #${n} is unavailable immediately before AC update`, latestParsed.ok ? 'the issue is no longer open' : latestParsed.reason, 're-read the issue and retry'));
+    return { ok: false, code: EXIT_CODES.INCOMPLETE };
+  }
+  const latestBody = latestParsed.value.body || '';
+  const latestSections = parseSections(latestBody);
+  const latestLabels = (latestParsed.value.labels || []).map(labelName);
+  const latestACs = parseAcceptanceCriteria(latestBody);
+  if (latestACs.malformed.length) {
+    print(deps.stdout, msg('the issue has malformed acceptance criteria', latestACs.malformed.join('; '), 'repair the acceptance criteria before closing'));
+    return { ok: false, code: EXIT_CODES.INCOMPLETE };
+  }
+  if (expectsAcceptanceCriteria(latestParsed.value.title, latestLabels, latestSections) && !latestACs.numbers.size) {
+    print(deps.stdout, msg('the issue has no parseable acceptance criteria', 'acceptance criteria were removed before closing', 'restore the acceptance criteria before closing'));
+    return { ok: false, code: EXIT_CODES.INCOMPLETE };
+  }
+  const initialRequired = new Set(bodyEdit.requiredACs);
+  const addedACs = [...latestACs.numbers].filter((ac) => !initialRequired.has(ac));
+  const removedACs = bodyEdit.requiredACs.filter((ac) => !latestACs.numbers.has(ac));
+  if (addedACs.length || removedACs.length) {
+    const detail = [...addedACs.map((ac) => 'AC' + ac + ' added'), ...removedACs.map((ac) => 'AC' + ac + ' removed')].join(', ');
+    print(deps.stdout, msg(`acceptance criteria changed before close (${detail})`, 'changed acceptance criteria require re-verification before closing', 're-read the issue, verify the updated criteria, and retry'));
+    return { ok: false, code: EXIT_CODES.INCOMPLETE };
+  }
+  if ((latestSections['Success criteria'] ?? null) !== bodyEdit.successSection) {
+    print(deps.stdout, msg('Success criteria changed before close', 'success criteria were added or altered before closing', 're-read the issue and supply --success or --deferred-to'));
+    return { ok: false, code: EXIT_CODES.INCOMPLETE };
+  }
+  const latestAnswerLine = bodyEdit.answerLine !== null ? extractAnswerLine(latestBody) : null;
+  if ((latestSections['Acceptance decisions'] ?? null) !== bodyEdit.acceptanceDecisionsSection
+    || latestAnswerLine !== bodyEdit.answerLine
+    || parseAcceptanceDecisions(latestBody, latestACs.numbers).malformed.length) {
+    print(deps.stdout, msg('the acceptance decision record changed before close', 'an acceptance decision was added or altered before closing', 're-read the issue and retry'));
+    return { ok: false, code: EXIT_CODES.INCOMPLETE };
+  }
+  const latestUnchecked = uncheckedTaskItems(latestBody);
+  if (latestUnchecked.length) {
+    print(deps.stdout, msg('the issue still has unchecked checklist items', latestUnchecked[0], 'complete or remove each remaining task item before closing'));
+    return { ok: false, code: EXIT_CODES.INCOMPLETE };
+  }
+  const latestTick = tickAcceptanceCriteria(latestBody, new Set(bodyEdit.tickableACs));
+  if (!latestTick.changed) return { ok: true, wrote: false, criteria: latestACs.criteria };
+  const bodyPath = join(deps.tmpdir(), `track-work-close-${n}-${randomUUID()}.md`);
+  deps.fs.writeFileSync(bodyPath, latestTick.body, { mode: 0o600 });
+  let edited;
+  try {
+    edited = execMutation(deps, ['issue', 'edit', String(n), '--repo', repo, '--body-file', bodyPath]);
+  } finally {
+    try { deps.fs.unlinkSync(bodyPath); } catch { /* best effort cleanup */ }
+  }
+  if (!edited.ok) return { ok: false, code: edited.code };
+  return { ok: true, wrote: true, criteria: latestACs.criteria };
+}
+
+function printCloseAcSummary(deps, acSummary, latestCriteria) {
+  if (!acSummary?.length) return;
+  for (const item of acSummary) {
+    const text = latestCriteria?.get(item.ac) || item.text;
+    if (item.status === 'deferred') {
+      print(deps.stdout, `  [ ] AC${item.ac} (deferred to #${item.deferredTo}): ${text}`);
+    } else if (item.status === 'disposed') {
+      print(deps.stdout, `  [ ] AC${item.ac} (${item.disposition}): ${text}`);
+    } else {
+      print(deps.stdout, `  [x] AC${item.ac}: ${text}`);
+    }
+  }
 }
 
 export function cmdClose(args, flags, deps) {
@@ -441,68 +519,10 @@ export function cmdClose(args, flags, deps) {
 
   let priorWrites = 0;
   if (bodyEdit) {
-    // Re-read immediately before editing so concurrent body updates are preserved and verified.
-    let latestResult;
-    try { latestResult = deps.gh(issueArgs); } catch { latestResult = null; }
-    if (!processSucceeded(latestResult)) {
-      print(deps.stderr, msg(`issue #${n} changed or became unreadable before AC update`, 'the current canonical body is required to preserve concurrent work', 're-read the issue and retry'));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    const latestParsed = readIssueFor(repo, n, latestResult, `issue #${n}`);
-    if (!latestParsed.ok || latestParsed.value.state !== 'open') {
-      print(deps.stderr, msg(`issue #${n} is unavailable immediately before AC update`, latestParsed.ok ? 'the issue is no longer open' : latestParsed.reason, 're-read the issue and retry'));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    const latestBody = latestParsed.value.body || '';
-    const latestSections = parseSections(latestBody);
-    const latestLabels = (latestParsed.value.labels || []).map(labelName);
-    const latestACs = parseAcceptanceCriteria(latestBody);
-    latestCriteria = latestACs.criteria;
-    if (latestACs.malformed.length) {
-      print(deps.stdout, msg('the issue has malformed acceptance criteria', latestACs.malformed.join('; '), 'repair the acceptance criteria before closing'));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    if (expectsAcceptanceCriteria(latestParsed.value.title, latestLabels, latestSections) && !latestACs.numbers.size) {
-      print(deps.stdout, msg('the issue has no parseable acceptance criteria', 'acceptance criteria were removed before closing', 'restore the acceptance criteria before closing'));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    const initialRequired = new Set(bodyEdit.requiredACs);
-    const addedACs = [...latestACs.numbers].filter((ac) => !initialRequired.has(ac));
-    const removedACs = bodyEdit.requiredACs.filter((ac) => !latestACs.numbers.has(ac));
-    if (addedACs.length || removedACs.length) {
-      const detail = [...addedACs.map((ac) => 'AC' + ac + ' added'), ...removedACs.map((ac) => 'AC' + ac + ' removed')].join(', ');
-      print(deps.stdout, msg(`acceptance criteria changed before close (${detail})`, 'changed acceptance criteria require re-verification before closing', 're-read the issue, verify the updated criteria, and retry'));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    if ((latestSections['Success criteria'] ?? null) !== bodyEdit.successSection) {
-      print(deps.stdout, msg('Success criteria changed before close', 'success criteria were added or altered before closing', 're-read the issue and supply --success or --deferred-to'));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    const latestAnswerLine = bodyEdit.answerLine !== null ? (latestBody.match(/^Answer:\s*(.+)$/im)?.[0]?.trim() || null) : null;
-    if ((latestSections['Acceptance decisions'] ?? null) !== bodyEdit.acceptanceDecisionsSection
-      || latestAnswerLine !== bodyEdit.answerLine
-      || parseAcceptanceDecisions(latestBody, latestACs.numbers).malformed.length) {
-      print(deps.stdout, msg('the acceptance decision record changed before close', 'an acceptance decision was added or altered before closing', 're-read the issue and retry'));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    const latestUnchecked = uncheckedTaskItems(latestBody);
-    if (latestUnchecked.length) {
-      print(deps.stdout, msg('the issue still has unchecked checklist items', latestUnchecked[0], 'complete or remove each remaining task item before closing'));
-      return EXIT_CODES.INCOMPLETE;
-    }
-    const latestTick = tickAcceptanceCriteria(latestBody, new Set(bodyEdit.tickableACs));
-    if (latestTick.changed) {
-      const bodyPath = join(deps.tmpdir(), `track-work-close-${n}-${randomUUID()}.md`);
-      deps.fs.writeFileSync(bodyPath, latestTick.body, { mode: 0o600 });
-      let edited;
-      try {
-        edited = execMutation(deps, ['issue', 'edit', String(n), '--repo', repo, '--body-file', bodyPath]);
-      } finally {
-        try { deps.fs.unlinkSync(bodyPath); } catch { /* best effort cleanup */ }
-      }
-      if (!edited.ok) return edited.code;
-      priorWrites = 1;
-    }
+    const applied = applyDoneBodyEdit(deps, repo, n, issueArgs, bodyEdit);
+    if (!applied.ok) return applied.code;
+    latestCriteria = applied.criteria;
+    if (applied.wrote) priorWrites = 1;
   }
 
   for (let index = 0; index < writeCommands.length; index++) {
@@ -517,17 +537,6 @@ export function cmdClose(args, flags, deps) {
     }
   }
   print(deps.stdout, `Closed #${n}.`);
-  if (acSummary?.length) {
-    for (const item of acSummary) {
-      const text = latestCriteria?.get(item.ac) || item.text;
-      if (item.status === 'deferred') {
-        print(deps.stdout, `  [ ] AC${item.ac} (deferred to #${item.deferredTo}): ${text}`);
-      } else if (item.status === 'disposed') {
-        print(deps.stdout, `  [ ] AC${item.ac} (${item.disposition}): ${text}`);
-      } else {
-        print(deps.stdout, `  [x] AC${item.ac}: ${text}`);
-      }
-    }
-  }
+  printCloseAcSummary(deps, acSummary, latestCriteria);
   return EXIT_CODES.OK;
 }
